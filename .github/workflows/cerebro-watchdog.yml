@@ -61,6 +61,15 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # Base del Worker del tenant (igual que cerebro-live.yml):
+  # el bootstrap canjea el brain_token en EL Worker que lo emitió.
+  # Sin esto PanelBridge caía en el default (Worker de sebastian)
+  # y el canje de un token de kaez daba 401 "Token del cerebro
+  # inválido": el 27-nov 5 corridas del Vigilante fallaron en
+  # "Credenciales desde el panel" sin reportar nada.
+  PANEL_BASE_URL: ${{ (github.event.client_payload.tenant || inputs.tenant) == 'kaez' && 'https://avc-kaez.clipsultravirales768.workers.dev' || 'https://avc.vikingosfoodspa.workers.dev' }}
+
 jobs:
   watchdog:
     name: Vigilar suministro de clips
