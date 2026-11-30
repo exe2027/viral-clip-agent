@@ -215,15 +215,34 @@ class TestVodFallbackPhase(unittest.TestCase):
         self.assertIn("modo VOD:", bridge.phases[2][1])
 
     def test_con_es_en_vivo_no_reporta_modo_vod(self):
+        # 2026-11-30: el umbral es 2 o más directos (antes 1): con
+        # 2 en vivo no hay fallback y no se reporta modo_vod.
+        bridge = _RecordingBridge()
+        n, _ = vod_run(
+            state_path=self.state, out_root=self.out, bridge=bridge,
+            scan_fn=self._scan([{"name": "rubius",
+                                 "platform": "twitch"},
+                                {"name": "thegrefg",
+                                 "platform": "twitch"}]),
+            latest_vod_fn=lambda entry: (_ for _ in ()).throw(
+                AssertionError("no debe listar VODs con 2 en vivo")))
+        self.assertEqual(n, 0)
+        self.assertEqual(bridge.phases, [])
+
+    def test_con_un_solo_directo_si_reporta_modo_vod(self):
+        # 2026-11-30: con 1 solo directo el fallback entra en modo
+        # VOD igualmente y lo reporta al panel.
         bridge = _RecordingBridge()
         n, _ = vod_run(
             state_path=self.state, out_root=self.out, bridge=bridge,
             scan_fn=self._scan([{"name": "rubius",
                                  "platform": "twitch"}]),
-            latest_vod_fn=lambda entry: (_ for _ in ()).throw(
-                AssertionError("no debe listar VODs con ES en vivo")))
+            latest_vod_fn=lambda entry: None,
+            auto_clips_fn=lambda *a, **k: (_ for _ in ()).throw(
+                AssertionError("sin VOD no debe cortar")))
         self.assertEqual(n, 0)
-        self.assertEqual(bridge.phases, [])
+        self.assertEqual(bridge.phases[0][0], "modo_vod")
+        self.assertEqual(bridge.phases[-1][0], "sin_directos")
 
     def test_dry_run_no_reporta_fase(self):
         vod = {"vod_id": "2932415021",
