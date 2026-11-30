@@ -99,11 +99,14 @@ def build_parser():
                         "camino en vivo era español a la fuerza)")
     p_vodfb = sub.add_parser(
         "vod-fallback",
-        help="Fallback VOD del cerebro: sin ES en vivo en GTA VI, "
-             "corta de los VOD más recientes (Rubius, IlloJuan) y "
-             "encola en el panel SIN publicar")
-    p_vodfb.add_argument("--max-vods", type=int, default=2)
-    p_vodfb.add_argument("--max-clips", type=int, default=2)
+        help="Fallback VOD del cerebro: con como mucho 1 en vivo en "
+             "GTA VI, corta de los VOD más recientes (Rubius, "
+             "IlloJuan) y encola en el panel SIN publicar")
+    p_vodfb.add_argument("--max-vods", type=int, default=3)
+    p_vodfb.add_argument("--max-clips", type=int, default=4)
+    p_vodfb.add_argument("--max-live", type=int, default=1,
+                         help="Directos en GTA VI con los que se entra "
+                              "igual en modo VOD (2026-11-30: 0 o 1)")
     p_vodfb.add_argument("--top-n", type=int, default=2)
     p_vodfb.add_argument("--streamers", default="",
                          help="Canales a considerar, separados por comas "
@@ -413,6 +416,7 @@ def main(argv=None):
         kwargs = {
             "max_vods": args.max_vods,
             "max_clips": args.max_clips,
+            "max_live_for_vod": args.max_live,
             "top_n": args.top_n,
             "only": [s for s in args.streamers.split(",") if s.strip()]
                     or None,
