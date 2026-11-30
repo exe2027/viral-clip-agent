@@ -351,6 +351,23 @@ class PanelBridge:
         return self._request_retry(
             "GET", "/api/influencers").get("influencers") or []
 
+    def create_influencer(self, payload):
+        """POST /api/influencers -> influencer (dict).
+
+        Lo usa la copia de cola entre Workers (clipagent/
+        copy_kaez_queue.py): el POST /api/clips destino resuelve
+        el handle del clip contra los influencers DE ESE panel, y
+        sin la fila el clip es 400. Sin reintento (A4): un POST no
+        es idempotente.
+        """
+        self._ensure_login()
+        res = self._request("POST", "/api/influencers", body=payload)
+        influencer = res.get("influencer") or {}
+        if not influencer.get("id"):
+            raise PanelError(
+                f"POST /api/influencers sin id: {str(res)[:300]}")
+        return influencer
+
     def list_api_accounts(self):
         """GET /api/accounts (cuentas API del tenant, con madurez)."""
         self._ensure_login()
