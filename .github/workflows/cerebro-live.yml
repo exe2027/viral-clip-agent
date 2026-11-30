@@ -47,15 +47,21 @@
 #   la puerta pre-render + revisión de los mejores picos
 #   (clipagent.review) y encola en la Cola LIVE del panel vía
 #   PanelBridge.
-# - job `vod-fallback`: si nadie está en vivo en GTA VI en ningún
-#   idioma (count == 0), cambia solo a modo VOD y corta de los
-#   VOD más recientes con los mismos filtros (viralidad >= 45,
-#   SEO >= 80, 40-60 s). Máx. 2 VODs y 2 clips por corrida, 6 h
-#   de enfriamiento por VOD (estado en el artefacto
+# - job `vod-fallback`: si hay como mucho 1 streamer en vivo en GTA VI
+#   en ningún idioma (count <= 1, 2026-11-30: antes solo con NADIE
+#   en vivo; con 24 streamers en husos distintos casi siempre hay
+#   alguien en vivo y el fallback no corría — en la noche del 29
+#   al 30-nov solo 1 de 26 corridas llegó al modo VOD), cambia
+#   solo a modo VOD y corta de los VOD más recientes con los
+#   mismos filtros (viralidad >= 45, SEO >= 80, 40-60 s). Máx. 3
+#   VODs y 4 clips por corrida (2026-11-30: antes 2 y 2), 6 h de
+#   enfriamiento por VOD (estado en el artefacto
 #   cerebro-live-vod-state-<tenant>, bajado con gh desde la
-#   última corrida completada). Los clips van a la Cola del panel
-#   con el MP4 (origin='vod'), SIN publicar. Nunca baja el VOD
-#   entero (solo el segmento del pico).
+#   última corrida completada; se prueban las 20 últimas corridas
+#   completadas, no solo 5: con corridas cada 15 min, 5 corridas
+#   son ~75 min y el estado se perdía siempre). Los clips van a
+#   la Cola del panel con el MP4 (origin='vod'), SIN publicar.
+#   Nunca baja el VOD entero (solo el segmento del pico).
 # - Fase en vivo: detect reporta buscando_picos / sin_directos,
 #   cut reporta cortando_clip y el fallback modo_vod (y
 #   sin_directos al terminar), todo a POST /api/worker/phase.
@@ -289,7 +295,7 @@ jobs:
   vod-fallback:
     name: Fallback VOD (sin directos en GTA VI)
     needs: detect
-    if: needs.detect.outputs.count == '0' && !github.event.client_payload.youtube_url && !github.event.client_payload.facebook_url
+    if: (needs.detect.outputs.count == '0' || needs.detect.outputs.count == '1') && !github.event.client_payload.youtube_url && !github.event.client_payload.facebook_url
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -344,15 +350,17 @@ jobs:
       # corrida ACTUAL (donde el artefacto aún no existe), así que
       # el restore siempre venía vacío y cada corrida reprocesaba
       # los 2 VODs. Se baja con gh desde la última corrida
-      # completada de este workflow (se prueban las 5 últimas por
-      # si alguna falló antes de subir el estado).
+      # completada de este workflow (2026-11-30: se prueban las 20
+      # últimas, no 5 — con corridas cada 15 min, 5 corridas son
+      # ~75 min y el estado del fallback se perdía siempre, con
+      # lo que el enfriamiento de 6 h no funcionaba).
       - name: Restaurar estado del fallback
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TENANT: ${{ github.event.client_payload.tenant || inputs.tenant }}
         run: |
           mkdir -p runs/vod-fallback
-          for id in $(gh run list --workflow cerebro-live.yml --status completed --limit 5 --json databaseId --jq '.[].databaseId'); do
+          for id in $(gh run list --workflow cerebro-live.yml --status completed --limit 20 --json databaseId --jq '.[].databaseId'); do
             if gh run download "$id" -n "cerebro-live-vod-state-$TENANT" -D runs/vod-fallback 2>/dev/null; then
               echo "estado restaurado de la corrida $id"
               break
@@ -393,8 +401,9 @@ jobs:
           # 2026-11-21: --youtube activado por decisión del usuario
           # (detección de VODs de YouTube, sin API key; el corte
           # automático desde YouTube sigue pendiente, solo detecta).
+          # 2026-11-30: topes 3 VODs / 4 clips (antes 2/2).
           python -m clipagent vod-fallback \
-            --max-vods 2 --max-clips 2 --top-n 2 \
+            --max-vods 3 --max-clips 4 --top-n 2 \
             --youtube \
             --streamers "${{ inputs.streamers || '' }}" \
             ${{ inputs.force == 'true' && '--ignore-cooldown' || '' }}

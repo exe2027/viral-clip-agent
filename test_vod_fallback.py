@@ -20,8 +20,13 @@ módulo no tiene ninguna llamada a publicar.
   puertas (45/80) con subtitles_complete=0 honesto; sin voz +
   bajo puertas no se encola; nunca se inventa texto ni se llama
   a publicar; el payload lleva language ("es"/"en").
-- run: sin directos en GTA VI -> modo VOD (ES y EN); con directos
-  (ES o EN) -> no hace nada.
+- run: con 0 o 1 directos en GTA VI -> modo VOD (ES y EN); con 2 o
+  más directos -> no hace nada (2026-11-30: antes solo con 0, y
+  con 24 streamers casi siempre había alguien en vivo). Por
+  streamer se prueban sus 5 VODs terminados más recientes, no
+  solo el último: si el último es Just Chatting u otro juego, o
+  está en enfriamiento, se prueba el anterior. Máx. 3 VODs y 4
+  clips por corrida (antes 2 y 2).
 - clip_passes_gates: duración 15-60 s (2026-11-25, spec entrada
   Facebook §3.2).
 """
@@ -36,8 +41,12 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from clipagent.vod_fallback import (  # noqa: E402
+    MAX_CLIPS_PER_RUN,
     MAX_DUR_S,
+    MAX_LIVE_FOR_VOD,
+    MAX_VODS_PER_RUN,
     MIN_DUR_S,
+    RECENT_VODS_PER_STREAMER,
     URL_CUT_PRIORITY_MIN,
     already_enqueued,
     burn_and_enqueue,
@@ -50,6 +59,7 @@ from clipagent.vod_fallback import (  # noqa: E402
     live_gta6,
     load_state,
     panel_score,
+    recent_vods_for,
     run,
     save_state,
     title_overlap,
@@ -630,6 +640,54 @@ class TestLatestVodYoutube(unittest.TestCase):
         self.assertIsNone(got)
 
 
+class TestRecentVods(unittest.TestCase):
+    """recent_vods_for (2026-11-30): hasta 5 VODs terminados, del
+    más nuevo al más viejo; latest_vod_for sigue siendo el primero."""
+
+    def setUp(self):
+        self.entry = {"name": "rubius", "platform": "twitch",
+                      "language": "es", "enabled": True,
+                      "estado": "concedido"}
+        self.live_vod = {"vod_id": "LIVE1",
+                         "url": "https://www.twitch.tv/videos/LIVE1",
+                         "title": "GTA 6 EN VIVO",
+                         "category": "Grand Theft Auto VI", "live": True}
+        self.vods = [
+            {"vod_id": f"V{i}",
+             "url": f"https://www.twitch.tv/videos/V{i}",
+             "title": "GTA 6", "category": "Grand Theft Auto VI",
+             "live": False}
+            for i in range(1, 7)
+        ]
+
+    def _fake_twitch(self, vods):
+        client = mock.Mock()
+        client.check.return_value = (None, vods)
+        return client
+
+    def test_devuelve_hasta_5_sin_el_vivo(self):
+        with mock.patch("watcher.twitch_client",
+                        return_value=(self._fake_twitch(
+                            [self.live_vod] + self.vods), "helix")):
+            got = recent_vods_for(self.entry)
+        self.assertEqual([v["vod_id"] for v in got],
+                         ["V1", "V2", "V3", "V4", "V5"])
+        self.assertEqual(len(got), 5)
+
+    def test_latest_sigue_siendo_el_primero(self):
+        with mock.patch("watcher.twitch_client",
+                        return_value=(self._fake_twitch(
+                            [self.live_vod] + self.vods), "helix")):
+            got = latest_vod_for(self.entry)
+        self.assertEqual(got["vod_id"], "V1")
+
+    def test_sin_vods_lista_vacia_y_latest_none(self):
+        with mock.patch("watcher.twitch_client",
+                        return_value=(self._fake_twitch([]), "helix")):
+            self.assertEqual(recent_vods_for(self.entry), [])
+            self.assertIsNone(latest_vod_for(self.entry))
+
+
 class TestRun(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -644,12 +702,17 @@ class TestRun(unittest.TestCase):
                                   "checked": 1, "twitch_mode": "helix"}
 
     def test_con_es_en_vivo_no_hace_nada(self):
+        # 2026-11-30: con 2 o más directos en GTA VI no hay
+        # fallback (el cortador en vivo se encarga). Con 1 solo
+        # sí (ver test_con_un_solo_directo_si_hace_fallback).
         def _latest(entry):
-            raise AssertionError("no debe listar VODs con ES en vivo")
+            raise AssertionError("no debe listar VODs con 2 en vivo")
         bridge = FakeBridge()
         n, summary = run(
             state_path=self.state, out_root=self.out, bridge=bridge,
             scan_fn=self._scan([{"name": "rubius",
+                                 "platform": "twitch"},
+                                {"name": "thegrefg",
                                  "platform": "twitch"}]),
             latest_vod_fn=_latest)
         self.assertEqual(n, 0)
@@ -657,17 +720,156 @@ class TestRun(unittest.TestCase):
 
     def test_con_en_en_vivo_no_hace_nada(self):
         # Fallo 3 (2026-11-19): con EN en vivo en GTA VI tampoco
-        # hay fallback (el cortador en vivo se encarga).
+        # hay fallback (el cortador en vivo se encarga); 2026-11-30:
+        # el umbral es 2 o más directos.
         def _latest(entry):
-            raise AssertionError("no debe listar VODs con EN en vivo")
+            raise AssertionError("no debe listar VODs con 2 en vivo")
         bridge = FakeBridge()
         n, summary = run(
             state_path=self.state, out_root=self.out, bridge=bridge,
             scan_fn=self._scan([{"name": "kaicenat",
-                                 "platform": "twitch"}]),
+                                 "platform": "twitch"},
+                                {"name": "xqc",
+                                 "platform": "kick"}]),
             latest_vod_fn=_latest)
         self.assertEqual(n, 0)
         self.assertEqual(bridge.created, [])
+
+    def test_con_un_solo_directo_si_hace_fallback(self):
+        # 2026-11-30: con 1 solo directo en GTA VI el fallback
+        # corta de VOD igualmente (un solo directo no alimenta
+        # la cola; con 24 streamers, el tope 0 dejaba el modo VOD
+        # en ~1 de 26 corridas).
+        vod = {"vod_id": "2932415022",
+               "url": "https://www.twitch.tv/videos/2932415022",
+               "title": "GTA 6", "category": "Grand Theft Auto VI",
+               "live": False}
+        manifest = {"vod_id": "2932415022", "clips": [_clip()]}
+        seen = {}
+
+        def _auto(url, out_dir, top_n=2, lang="es"):
+            seen["url"] = url
+            return manifest
+
+        def _enqueue(bridge, streamer, vod_id, out_dir, clip,
+                     lang="es"):
+            seen["streamer"] = streamer
+            return 101, ""
+
+        streamers = [
+            {"name": "rubius", "platform": "twitch",
+             "language": "es", "enabled": True,
+             "estado": "concedido"},
+        ]
+        with mock.patch("clipagent.streamers.load_streamers",
+                        return_value=streamers):
+            n, _ = run(
+                max_vods=1, max_clips=2, top_n=2,
+                state_path=self.state, out_root=self.out,
+                bridge=FakeBridge(),
+                scan_fn=self._scan([{"name": "rubius",
+                                     "platform": "twitch"}]),
+                latest_vod_fn=lambda entry: vod,
+                auto_clips_fn=_auto,
+                enqueue_fn=_enqueue)
+        self.assertEqual(n, 1)
+        self.assertEqual(seen["url"], vod["url"])
+        self.assertEqual(seen["streamer"], "rubius")
+
+    def test_vod_mas_reciente_no_gta_prueba_el_anterior(self):
+        # 2026-11-30: el último VOD es Just Chatting (sin mención
+        # de GTA VI); antes el streamer quedaba fuera y su VOD de
+        # GTA VI del día anterior era invisible. Ahora se prueba
+        # el anterior.
+        vod_jc = {"vod_id": "2932415030",
+                  "url": "https://www.twitch.tv/videos/2932415030",
+                  "title": "CHARLANDO CON EL CHAT",
+                  "category": "Just Chatting", "live": False}
+        vod_gta = {"vod_id": "2932415022",
+                   "url": "https://www.twitch.tv/videos/2932415022",
+                   "title": "GTA 6", "category": "Grand Theft Auto VI",
+                   "live": False}
+        manifest = {"vod_id": "2932415022", "clips": [_clip()]}
+        seen = {}
+
+        def _auto(url, out_dir, top_n=2, lang="es"):
+            seen["url"] = url
+            return manifest
+
+        def _enqueue(bridge, streamer, vod_id, out_dir, clip,
+                     lang="es"):
+            return 101, ""
+
+        streamers = [
+            {"name": "rubius", "platform": "twitch",
+             "language": "es", "enabled": True,
+             "estado": "concedido"},
+        ]
+        with mock.patch("clipagent.streamers.load_streamers",
+                        return_value=streamers):
+            n, _ = run(
+                max_vods=1, max_clips=2, top_n=2,
+                state_path=self.state, out_root=self.out,
+                bridge=FakeBridge(),
+                scan_fn=self._scan([]),
+                recent_vods_fn=lambda entry, youtube_enabled=False: [
+                    vod_jc, vod_gta],
+                auto_clips_fn=_auto,
+                enqueue_fn=_enqueue)
+        self.assertEqual(n, 1)
+        self.assertEqual(seen["url"], vod_gta["url"])
+
+    def test_vod_en_enfriamiento_prueba_el_anterior(self):
+        # 2026-11-30: el último VOD está en enfriamiento (6 h);
+        # antes el streamer se saltaba entero. Ahora se prueba
+        # el anterior.
+        vod_new = {"vod_id": "2932415030",
+                   "url": "https://www.twitch.tv/videos/2932415030",
+                   "title": "GTA 6", "category": "Grand Theft Auto VI",
+                   "live": False}
+        vod_old = {"vod_id": "2932415022",
+                   "url": "https://www.twitch.tv/videos/2932415022",
+                   "title": "GTA 6", "category": "Grand Theft Auto VI",
+                   "live": False}
+        manifest = {"vod_id": "2932415022", "clips": [_clip()]}
+        seen = {}
+
+        def _auto(url, out_dir, top_n=2, lang="es"):
+            seen["url"] = url
+            return manifest
+
+        def _enqueue(bridge, streamer, vod_id, out_dir, clip,
+                     lang="es"):
+            return 101, ""
+
+        save_state(self.state, {"vods": {"2932415030": {
+            "attempted_at": 9999999999}}})
+        streamers = [
+            {"name": "rubius", "platform": "twitch",
+             "language": "es", "enabled": True,
+             "estado": "concedido"},
+        ]
+        with mock.patch("clipagent.streamers.load_streamers",
+                        return_value=streamers):
+            n, _ = run(
+                max_vods=1, max_clips=2, top_n=2,
+                state_path=self.state, out_root=self.out,
+                bridge=FakeBridge(),
+                scan_fn=self._scan([]),
+                recent_vods_fn=lambda entry, youtube_enabled=False: [
+                    vod_new, vod_old],
+                auto_clips_fn=_auto,
+                enqueue_fn=_enqueue)
+        self.assertEqual(n, 1)
+        self.assertEqual(seen["url"], vod_old["url"])
+
+    def test_defaults_3_vods_4_clips_1_vivo(self):
+        # 2026-11-30: los topes suben de 2/2 a 3 VODs y 4 clips
+        # por corrida; el fallback entra con 0 o 1 directos.
+        self.assertEqual(MAX_VODS_PER_RUN, 3)
+        self.assertEqual(MAX_CLIPS_PER_RUN, 4)
+        self.assertEqual(MAX_LIVE_FOR_VOD, 1)
+        self.assertEqual(RECENT_VODS_PER_STREAMER, 5)
 
     def test_encola_en_con_lang_en(self):
         # Fallo 3 (2026-11-19): sin directos en ningún idioma, el
