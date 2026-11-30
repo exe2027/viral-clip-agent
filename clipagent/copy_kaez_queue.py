@@ -29,9 +29,14 @@ Credenciales SOLO por entorno (nunca en el repo ni en logs):
 
 Fidelidad por clip: título, start/end, score entero, idioma,
 game GTA VI, platforms, seo_title/description/tags, thumb_text,
-subtitle_style, source_key/source_id, origin, subtitles_complete,
+subtitle_style, source_id, origin, subtitles_complete,
 needs_human_transcription y el objeto `viral` entero (seo_scores,
 viral_score, priority, quality_gate, hold_reason, seo_inputs...).
+`source_key` NO se manda (2026-11-30): la D1 destino es la vieja
+y no tiene esa columna (migración 0044 sin aplicar) — el Worker
+la inserta como "" por su cuenta (db.ts createClip), así que
+quitarla del payload NO basta por sí sola para el 500: hace
+falta el fallback en el Worker o aplicar la 0044 en esa D1.
 Dos concesiones documentadas, no atajos de puertas:
   - Si el SEO máximo medido es < 80, se manda seo_override=true
     SOLO para que el clip entre en la Cola como ya estaba en el
@@ -64,6 +69,19 @@ SRC_DEFAULT = "https://avc-kaez.clipsultravirales768.workers.dev"
 DST_DEFAULT = "https://avc-kaez.vikingosfoodspa.workers.dev"
 MIN_VIRALITY = 45
 MIN_SEO = 80
+
+# Plataformas que POST /api/influencers acepta (Worker): cualquier
+# otra (p. ej. facebook) da 400 y tumba la corrida. Esas filas se
+# SALTAN y se registran como skipped, no como failed: el clip que
+# las referencia igual se copia si su influencer ya existe en
+# destino por otra plataforma, y si no, falla por su lado con su
+# propio motivo (ver informe 2026-11-30: Rubius/facebook).
+VALID_INFLUENCER_PLATFORMS = {"twitch", "youtube", "kick"}
+
+
+def valid_influencer_platform(platform):
+    return (platform or "").strip().lower() in VALID_INFLUENCER_PLATFORMS
+
 
 # Solo estos handles pueden crearse activos con permiso (regla
 # del Worker, POST /api/influencers). El resto se crea
@@ -150,7 +168,9 @@ def build_create_payload(clip, streamer_handle):
         "seo_tags": clip.get("seo_tags") or "",
         "thumb_text": clip.get("thumb_text") or "",
         "subtitle_style": clip.get("subtitle_style") or "simple",
-        "source_key": clip.get("source_key") or "",
+        # source_key NO se manda: la D1 destino (vieja) no tiene
+        # esa columna (migración 0044 sin aplicar). El Worker la
+        # inserta como "" por su cuenta; ver docstring del módulo.
         "origin": clip.get("origin") or "vod",
         "subtitles_complete": 1 if clip.get("subtitles_complete") else 0,
         "needs_human_transcription": 1 if clip.get(
@@ -229,7 +249,7 @@ def copy_queue(src, dst, tmpdir):
         "tenant": "kaez",
         "at": datetime.now(timezone.utc).isoformat(),
         "influencers": {"src": 0, "dst_before": 0, "created": 0,
-                        "failed": []},
+                        "failed": [], "skipped": []},
         "queue": {"src": 0, "dst_before": 0, "created": 0,
                   "already_there": 0, "failed": []},
         "videos": {"with_mp4_src": 0, "copied": 0, "failed": [],
@@ -246,6 +266,17 @@ def copy_queue(src, dst, tmpdir):
         if isinstance(inf.get("id"), int):
             handle_by_id[inf["id"]] = inf.get("handle") or inf.get("name")
     for inf in missing_influencers(src_infs, dst_infs):
+        platform = (inf.get("platform") or "").strip().lower()
+        if not valid_influencer_platform(platform):
+            # Plataforma que el Worker no acepta (p. ej. facebook):
+            # se salta, no se cuenta como fallo ni tumba la corrida.
+            report["influencers"]["skipped"].append({
+                "handle": inf.get("handle") or inf.get("name"),
+                "platform": inf.get("platform"),
+                "reason": "plataforma no aceptada por POST "
+                          "/api/influencers (solo twitch/youtube/kick)",
+            })
+            continue
         try:
             created = dst.create_influencer(build_influencer_payload(inf))
             report["influencers"]["created"] += 1
@@ -352,7 +383,9 @@ def main():
           f"{q['already_there']}, fallidos {len(q['failed'])}")
     print(f"[copy-kaez] influencers creados "
           f"{report['influencers']['created']}, fallidos "
-          f"{len(report['influencers']['failed'])}")
+          f"{len(report['influencers']['failed'])}, saltados "
+          f"(plataforma no aceptada) "
+          f"{len(report['influencers']['skipped'])}")
     print(f"[copy-kaez] MP4: con vídeo en origen {v['with_mp4_src']}, "
           f"copiados {v['copied']}, fallidos {len(v['failed'])}, "
           f"sin MP4 en origen {v['without_mp4_src']}")

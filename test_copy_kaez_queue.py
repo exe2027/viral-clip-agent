@@ -17,8 +17,9 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from clipagent.copy_kaez_queue import (  # noqa: E402
-    build_create_payload, build_influencer_payload, dedupe_key,
-    missing_influencers, parse_platforms,
+    build_create_payload, build_influencer_payload, copy_queue,
+    dedupe_key, missing_influencers, parse_platforms,
+    valid_influencer_platform,
 )
 
 
@@ -69,6 +70,10 @@ def test_payload_basico():
     assert p["viral"]["seo_scores"]["youtube_shorts"] == 92
     assert "seo_override" not in p
     assert "rescue" not in p
+    # Regresión 2026-11-30 (run #3, 96/96 fallidos): la D1 destino
+    # es la vieja y no tiene la columna source_key (migración 0044
+    # sin aplicar) — el payload NO la manda.
+    assert "source_key" not in p
 
 
 def test_payload_seo_bajo_fuerza_solo_entrada():
@@ -157,3 +162,69 @@ def test_build_influencer_payload_activo_solo_permitidos():
     assert build_influencer_payload(inf2)["active"] is False
     inf3 = dict(inf, handle="xokas", url="")
     assert build_influencer_payload(inf3)["url"].startswith("https://")
+
+
+def test_valid_influencer_platform_solo_twitch_youtube_kick():
+    assert valid_influencer_platform("twitch")
+    assert valid_influencer_platform("YouTube")
+    assert valid_influencer_platform("kick")
+    assert not valid_influencer_platform("facebook")
+    assert not valid_influencer_platform("instagram")
+    assert not valid_influencer_platform("")
+
+
+class _FakeBridge:
+    """Bridge mínimo para copy_queue: sin red, sin login."""
+
+    def __init__(self, base_url, influencers, clips):
+        self.base_url = base_url
+        self._influencers = list(influencers)
+        self._clips = list(clips)
+        self.created_influencers = []
+        self.created_clips = []
+
+    def list_influencers(self):
+        return list(self._influencers)
+
+    def list_clips(self):
+        return list(self._clips)
+
+    def list_published(self, limit=500):
+        return []
+
+    def create_influencer(self, payload):
+        created = dict(payload, id=100 + len(self.created_influencers))
+        self.created_influencers.append(created)
+        self._influencers.append(created)
+        return created
+
+    def create_clip(self, payload):
+        created = dict(payload, id=200 + len(self.created_clips))
+        self.created_clips.append(created)
+        self._clips.append(created)
+        return created
+
+
+def test_copy_queue_salta_influencer_facebook_sin_fallar(tmp_path):
+    # Regresión 2026-11-30 (run #3): Rubius/facebook daba 400 y
+    # contaba como failed. Ahora va a skipped y la corrida sigue.
+    src = _FakeBridge("src", [
+        {"id": 1, "handle": "rubius", "platform": "facebook",
+         "url": "https://www.facebook.com/rubius", "language": "es",
+         "permission": True, "active": True, "notes": ""},
+        {"id": 2, "handle": "djmariio", "platform": "twitch",
+         "url": "https://www.twitch.tv/djmariio", "language": "es",
+         "permission": True, "active": True, "notes": ""},
+    ], [base_clip()])
+    dst = _FakeBridge("dst", [], [])
+    report = copy_queue(src, dst, str(tmp_path))
+    assert report["influencers"]["skipped"] == [{
+        "handle": "rubius", "platform": "facebook",
+        "reason": "plataforma no aceptada por POST /api/influencers "
+                  "(solo twitch/youtube/kick)",
+    }]
+    assert report["influencers"]["failed"] == []
+    assert report["influencers"]["created"] == 1
+    assert report["queue"]["created"] == 1
+    # El clip creado no lleva source_key (D1 destino sin columna).
+    assert "source_key" not in dst.created_clips[0]
