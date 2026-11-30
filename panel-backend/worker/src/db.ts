@@ -1998,20 +1998,43 @@ export async function createClip(db: D1Database, tenant: Tenant, data: NewClip):
   const now = nowMs();
   const origin = data.origin === "live" ? "live" : "vod";
   const language = data.language === "en" ? "en" : "es";
-  const res = await db
-    .prepare(
-      "INSERT INTO clips (tenant_id, source_id, influencer_id, title, start_sec, end_sec, score, reason, status, " +
-        "subtitle_style, seo_title, seo_description, seo_tags, thumb_text, platforms, scheduled_for, " +
-        "publish_blocked, needs_human_transcription, subtitles_complete, game, origin, viral, language, source_key, created_at, updated_at) " +
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    )
-    .bind(
-      tenant, data.source_id, data.influencer_id, data.title, data.start_sec, data.end_sec,
-      data.score, data.reason, "en_carpeta", data.subtitle_style, data.seo_title, data.seo_description,
-      data.seo_tags, data.thumb_text, data.platforms, data.scheduled_for,
-      data.publish_blocked, data.needs_human_transcription, data.subtitles_complete, data.game, origin, data.viral ?? "{}", language, data.source_key ?? "", now, now,
-    )
-    .run();
+  // Columnas sin source_key (migraciones base + 0005/0006/0009/0012/0014/0019).
+  const baseColumns = [
+    "tenant_id", "source_id", "influencer_id", "title", "start_sec", "end_sec", "score", "reason", "status",
+    "subtitle_style", "seo_title", "seo_description", "seo_tags", "thumb_text", "platforms", "scheduled_for",
+    "publish_blocked", "needs_human_transcription", "subtitles_complete", "game", "origin", "viral", "language",
+    "created_at", "updated_at",
+  ];
+  const baseValues: unknown[] = [
+    tenant, data.source_id, data.influencer_id, data.title, data.start_sec, data.end_sec,
+    data.score, data.reason, "en_carpeta", data.subtitle_style, data.seo_title, data.seo_description,
+    data.seo_tags, data.thumb_text, data.platforms, data.scheduled_for,
+    data.publish_blocked, data.needs_human_transcription, data.subtitles_complete, data.game, origin, data.viral ?? "{}", language,
+    now, now,
+  ];
+  const placeholders = (n: number) => Array.from({ length: n }, () => "?").join(", ");
+  // Fallback 2026-11-30: la migración 0044 (source_key) nunca se aplicó
+  // a la D1 de kaez (7ce9af3c), así que el INSERT con source_key falla
+  // con "no column named source_key" y la copia de la Cola no encola
+  // nada. Se reintenta sin esa columna; en D1 con 0044 el primer
+  // INSERT guarda source_key como siempre. Cualquier otro error se
+  // propaga tal cual, sin reintento.
+  let res;
+  try {
+    const columns = [...baseColumns.slice(0, -2), "source_key", "created_at", "updated_at"];
+    const values = [...baseValues.slice(0, -2), data.source_key ?? "", now, now];
+    res = await db
+      .prepare(`INSERT INTO clips (${columns.join(", ")}) VALUES (${placeholders(columns.length)})`)
+      .bind(...values)
+      .run();
+  } catch (err) {
+    const message = String((err as Error)?.message ?? err);
+    if (!message.includes("no column named source_key")) throw err;
+    res = await db
+      .prepare(`INSERT INTO clips (${baseColumns.join(", ")}) VALUES (${placeholders(baseColumns.length)})`)
+      .bind(...baseValues)
+      .run();
+  }
   const id = Number(res.meta.last_row_id);
   const row = await getClip(db, id, tenant);
   if (!row) throw new Error("No se pudo leer el clip creado.");
