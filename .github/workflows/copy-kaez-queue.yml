@@ -1,0 +1,85 @@
+name: Copiar Cola kaez a la copia Vikingos
+
+# Copia puntual (2026-11-30): la Cola de kaez vive en la D1
+# nueva e3c4b231 del Worker viejo
+# (https://avc-kaez.clipsultravirales768.workers.dev), mientras el
+# panel lee la copia Vikingos
+# (https://avc-kaez.vikingosfoodspa.workers.dev, D1 7ce9af3c,
+# vacía: 0 clips). Orden del usuario: NO re-apuntar workers.json
+# al Worker viejo, SOLO subir los 84 clips a la cola. No se migra
+# la D1 entera ni se tocan cuentas/credenciales cifradas.
+#
+# Cómo funciona: el script clipagent/copy_kaez_queue.py lee la
+# Cola con GET /api/clips en el Worker viejo y la recrea con POST
+# /api/clips (+ PUT del MP4 cuando el clip lo tiene) en la copia
+# Vikingos, con el MISMO login de kaez (funciona en los dos
+# Workers). Los clips ya publicados NO se copian a la Cola. El
+# dedupe por (título, start, end, idioma) hace la corrida
+# idempotente: se puede re-correr sin duplicar nada.
+#
+# Solo workflow_dispatch manual. Sin cron: es una copia puntual,
+# no un proceso periódico.
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "true = solo listar origen y destino, sin escribir nada"
+        required: false
+        default: "false"
+        type: boolean
+
+concurrency:
+  group: copy-kaez-queue
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  copy:
+    name: Copiar Cola kaez
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    environment: kaez
+    env:
+      PANEL_TENANT: kaez
+      PANEL_USERNAME: ${{ secrets.PANEL_USERNAME }}
+      PANEL_PASSWORD: ${{ secrets.PANEL_PASSWORD }}
+      SRC_BASE_URL: https://avc-kaez.clipsultravirales768.workers.dev
+      DST_BASE_URL: https://avc-kaez.vikingosfoodspa.workers.dev
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Instalar dependencias
+        run: python -m pip install -q -e .
+      - name: Copiar Cola kaez (viejo -> Vikingos)
+        run: |
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            echo "dry-run: este script no tiene modo dry-run; se lista origen y destino sin escribir"
+            python - <<'EOF'
+            import os
+            from clipagent.panel_bridge import PanelBridge
+            for label, base in (("ORIGEN", os.environ["SRC_BASE_URL"]),
+                                ("DESTINO", os.environ["DST_BASE_URL"])):
+                b = PanelBridge(base_url=base,
+                                username=os.environ["PANEL_USERNAME"],
+                                password=os.environ["PANEL_PASSWORD"],
+                                tenant="kaez")
+                clips = b.list_clips()
+                infs = b.list_influencers()
+                print(f"{label} {base}: {len(clips)} en Cola, "
+                      f"{len(infs)} influencers")
+            EOF
+          else
+            python -m clipagent.copy_kaez_queue
+          fi
+      - name: Subir informe de la copia
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: copy-kaez-queue-${{ github.run_id }}
+          path: runs/copy-kaez-queue-*.json
+          if-no-files-found: warn
+          retention-days: 90
