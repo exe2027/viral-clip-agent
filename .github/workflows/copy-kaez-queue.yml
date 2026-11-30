@@ -59,19 +59,19 @@ jobs:
           if [ "${{ inputs.dry_run }}" = "true" ]; then
             echo "dry-run: este script no tiene modo dry-run; se lista origen y destino sin escribir"
             python - <<'EOF'
-            import os
-            from clipagent.panel_bridge import PanelBridge
-            for label, base in (("ORIGEN", os.environ["SRC_BASE_URL"]),
-                                ("DESTINO", os.environ["DST_BASE_URL"])):
-                b = PanelBridge(base_url=base,
-                                username=os.environ["PANEL_USERNAME"],
-                                password=os.environ["PANEL_PASSWORD"],
-                                tenant="kaez")
-                clips = b.list_clips()
-                infs = b.list_influencers()
-                print(f"{label} {base}: {len(clips)} en Cola, "
-                      f"{len(infs)} influencers")
-            EOF
+          import os
+          from clipagent.panel_bridge import PanelBridge
+          for label, base in (("ORIGEN", os.environ["SRC_BASE_URL"]),
+                              ("DESTINO", os.environ["DST_BASE_URL"])):
+              b = PanelBridge(base_url=base,
+                              username=os.environ["PANEL_USERNAME"],
+                              password=os.environ["PANEL_PASSWORD"],
+                              tenant="kaez")
+              clips = b.list_clips()
+              infs = b.list_influencers()
+              print(f"{label} {base}: {len(clips)} en Cola, "
+                    f"{len(infs)} influencers")
+          EOF
           else
             python -m clipagent.copy_kaez_queue
           fi
