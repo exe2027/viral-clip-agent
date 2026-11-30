@@ -1,14 +1,17 @@
 """Fallback VOD del cerebro (2026-11-19, corrección del usuario;
 2026-11-19: también EN, fallo 3 del test de día completo).
 
-Cuando NO hay ningún streamer en directo en GTA VI (ni ES ni EN),
-el cerebro cambia solo a modo VOD y corta de los VOD más recientes
-(ES primero: Rubius, IlloJuan, resto ES; después EN en el orden de
-streamers.yaml), con los mismos filtros de siempre. Lo hace el
-workflow Cerebro — Live Cutter (GitHub Actions, 100% automático):
-nada manual, nada local, y sigue trabajando aunque el usuario se
-desloguee (el cron */15 y el dispatch del panel lo disparan sin
-sesión del usuario).
+Cuando hay COMO MUCHO UN streamer en directo en GTA VI (2026-11-30:
+antes solo con NADIE en vivo; con 24 streamers en husos distintos
+casi siempre hay alguien en vivo y el fallback no corría nunca —
+en la noche del 29 al 30-nov solo 1 de 26 corridas del Live Cutter
+llegó al modo VOD), el cerebro cambia solo a modo VOD y corta de
+los VOD más recientes (ES primero: Rubius, IlloJuan, resto ES;
+después EN en el orden de streamers.yaml), con los mismos filtros
+de siempre. Lo hace el workflow Cerebro — Live Cutter (GitHub
+Actions, 100% automático): nada manual, nada local, y sigue
+trabajando aunque el usuario se desloguee (el dispatch del panel
+lo dispara sin sesión del usuario).
 
 Los VODs EN se procesan con --lang en: títulos, descripción, tags,
 transcripción de subtítulos, revisión y SEO en inglés (auto_clips
@@ -53,10 +56,15 @@ Reglas duras (las del usuario, no se tocan salvo orden suya):
     heatmap) es trabajo posterior, no este flag.
   * Dedup contra el panel: un (VOD, inicio) ya encolado no se
     vuelve a encolar, aunque el estado local se pierda.
-  * Coste acotado: máx. 2 VODs y 2 clips por corrida, y cada VOD
-    tiene 6 h de enfriamiento tras intentarlo. En estado estable
-    (VODs ya intentados) la corrida es solo el barrido + la lectura
-    de estado, ~1-2 min.
+  * Coste acotado: máx. 3 VODs y 4 clips por corrida (2026-11-30:
+    antes 2 y 2; con ~1 corrida VOD por noche, 2 clips/día no
+    llenan ninguna cola), y cada VOD tiene 6 h de enfriamiento
+    tras intentarlo. Por streamer se prueban sus 5 VODs
+    terminados más recientes, no solo el último (2026-11-30: el
+    último VOD de un streamer suele ser Just Chatting u otro
+    juego, y su VOD de GTA VI del día anterior quedaba
+    invisible). En estado estable (VODs ya intentados) la
+    corrida es solo el barrido + la lectura de estado, ~1-2 min.
 
 El estado vive en runs/vod-fallback/state.json y se restaura/guarda
 con el artefacto `cerebro-live-vod-state` del workflow (como el
@@ -83,9 +91,17 @@ MIN_DUR_S = 15
 MAX_DUR_S = 60
 PLATFORMS = ["youtube_shorts", "tiktok", "instagram_reels",
              "facebook_reels"]
-MAX_VODS_PER_RUN = 2
-MAX_CLIPS_PER_RUN = 2
+MAX_VODS_PER_RUN = 3
+MAX_CLIPS_PER_RUN = 4
 TOP_N_PER_VOD = 2
+# Con cuántos directos en GTA VI se entra igual en modo VOD
+# (2026-11-30): 0 o 1. Con 2 o más, el cortador en vivo se encarga
+# y el fallback no compite con él.
+MAX_LIVE_FOR_VOD = 1
+# VODs terminados recientes que se prueban por streamer, del más
+# nuevo al más viejo (2026-11-30): Helix devuelve los últimos 20
+# archivos por canal; se miran los 5 primeros.
+RECENT_VODS_PER_STREAMER = 5
 VOD_COOLDOWN_H = 6
 AUTO_CLIPS_TIMEOUT_S = 1200  # 20 min por VOD
 # Umbral de prioridad al encolar, solo clips de URL única
@@ -514,15 +530,20 @@ def mark_vod_attempted(state, vod_id, enqueued_starts=None):
 # VODs y auto_clips (reutiliza el pipeline aprobado del worker)
 # ---------------------------------------------------------------------------
 
-def latest_vod_for(streamer_entry, youtube_enabled=False):
-    """El VOD archivado más reciente de un streamer (Twitch/Kick/
-    YouTube).
+def recent_vods_for(streamer_entry, limit=RECENT_VODS_PER_STREAMER,
+                    youtube_enabled=False):
+    """Los VODs terminados más recientes de un streamer (Twitch/
+    Kick/YouTube), del más nuevo al más viejo, hasta `limit`.
 
-    Devuelve el dict del watcher (vod_id, url, title, category,
-    live, ...) o None si no hay VODs. No baja nada. YouTube solo
-    con ``youtube_enabled=True`` (flag ``--youtube``; apagado por
-    defecto hasta que se active): sin él, un streamer de YouTube
-    se salta como antes, con motivo visible.
+    Devuelve la lista (vacía si no hay VODs). No baja nada.
+    YouTube solo con ``youtube_enabled=True`` (flag ``--youtube``;
+    apagado por defecto hasta que se active): sin él, un streamer
+    de YouTube se salta como antes, con motivo visible.
+
+    2026-11-30: antes solo se miraba el VOD más reciente
+    (``latest_vod_for``); si ese era Just Chatting u otro juego,
+    o estaba en enfriamiento, el streamer quedaba fuera de la
+    corrida aunque tuviera un VOD de GTA VI del día anterior.
     """
     import watcher as _watcher
     name = streamer_entry["name"]
@@ -540,21 +561,43 @@ def latest_vod_for(streamer_entry, youtube_enabled=False):
         if not youtube_enabled:
             _log(f"{name}: YouTube desactivado por flag (usa "
                  "--youtube para activar); sin VODs en el fallback.")
-            return None
+            return []
         from .youtube import youtube_check
         channel_url = (streamer_entry.get("channel_url") or "").strip()
         if not channel_url:
             _log(f"{name}: sin channel_url de YouTube; sin VODs en "
                  "el fallback.")
-            return None
+            return []
         _live, vods = youtube_check(channel_url)
     else:
         _log(f"{name}: plataforma {platform!r} sin VODs en el fallback.")
-        return None
-    vods = [v for v in (vods or []) if not v.get("live")]
-    if not vods:
-        return None
-    return vods[0]
+        return []
+    finished = [v for v in (vods or []) if not v.get("live")]
+    if limit:
+        return finished[:limit]
+    return finished
+
+
+def latest_vod_for(streamer_entry, youtube_enabled=False):
+    """El VOD archivado más reciente de un streamer (Twitch/Kick/
+    YouTube).
+
+    Devuelve el dict del watcher (vod_id, url, title, category,
+    live, ...) o None si no hay VODs. No baja nada. YouTube solo
+    con ``youtube_enabled=True`` (flag ``--youtube``; apagado por
+    defecto hasta que se active): sin él, un streamer de YouTube
+    se salta como antes. OJO: ``auto_clips.py`` sigue siendo
+    Twitch/Kick (chat + TwitchDownloaderCLI), así que un VOD de
+    YouTube listado llega a ``run_auto_clips`` y falla sin
+    clips; el corte automático desde YouTube (segmento +
+    heatmap) es trabajo posterior, no este flag.
+
+    Compatibilidad: es el primer elemento de
+    ``recent_vods_for``; el barrido usa la lista completa.
+    """
+    recent = recent_vods_for(streamer_entry, limit=1,
+                             youtube_enabled=youtube_enabled)
+    return recent[0] if recent else None
 
 
 _GTA6_TITLE_TOKENS = ("gtavi", "gta6", "grandtheftautovi")
@@ -1459,10 +1502,12 @@ def _run_single_facebook(facebook_url, max_clips, top_n, state_path,
 def run(max_vods=MAX_VODS_PER_RUN, max_clips=MAX_CLIPS_PER_RUN,
         top_n=TOP_N_PER_VOD, only=None, state_path=DEFAULT_STATE_PATH,
         out_root=DEFAULT_OUT_DIR, dry_run=False, bridge=None,
-        scan_fn=None, latest_vod_fn=None, auto_clips_fn=None,
+        scan_fn=None, latest_vod_fn=None, recent_vods_fn=None,
+        auto_clips_fn=None,
         enqueue_fn=None, ignore_cooldown=False, youtube_enabled=False,
         youtube_url=None, youtube_clips_fn=None,
-        facebook_url=None, facebook_clips_fn=None):
+        facebook_url=None, facebook_clips_fn=None,
+        max_live_for_vod=MAX_LIVE_FOR_VOD):
     """Una corrida del fallback. Devuelve (n_enqueued, resumen).
 
     Las funciones *_fn existen para los tests (sin red ni panel).
@@ -1487,8 +1532,10 @@ def run(max_vods=MAX_VODS_PER_RUN, max_clips=MAX_CLIPS_PER_RUN,
             ignore_cooldown)
     from .live_scan import scan_live
     from .streamers import load_streamers
-    # 1. ¿Hay alguien en directo en GTA VI (ES o EN)? Si sí, no hay
-    # fallback: el cortador en vivo se encarga.
+    # 1. ¿Hay alguien en directo en GTA VI (ES o EN)? Con más de
+    # `max_live_for_vod` (2026-11-30: 1) no hay fallback: el
+    # cortador en vivo se encarga. Con 0 o 1, el fallback corta
+    # de VOD igualmente: un solo directo no alimenta la cola.
     try:
         scan = (scan_fn or scan_live)(only=only or None)
     except Exception as e:  # noqa: BLE001 - sin lectura fiable no se
@@ -1497,11 +1544,17 @@ def run(max_vods=MAX_VODS_PER_RUN, max_clips=MAX_CLIPS_PER_RUN,
              "modo VOD a ciegas.")
         return 0, "sin lectura de directos"
     live_any = live_gta6(scan.get("live") or [])
+    if len(live_any) > max_live_for_vod:
+        names = ", ".join(x["name"] for x in live_any)
+        _log(f"Hay {len(live_any)} directos en GTA VI ({names}): sin "
+             f"fallback VOD (tope {max_live_for_vod}).")
+        return 0, f"directos en GTA VI: {names}"
     if live_any:
         names = ", ".join(x["name"] for x in live_any)
-        _log(f"Hay directos en GTA VI ({names}): sin fallback VOD.")
-        return 0, f"directos en GTA VI: {names}"
-    _log("Sin directos en GTA VI: modo VOD.")
+        _log(f"Solo {len(live_any)} directo(s) en GTA VI ({names}): "
+             "modo VOD igualmente.")
+    else:
+        _log("Sin directos en GTA VI: modo VOD.")
     streamers = load_streamers()
     order = fallback_order(streamers, only=only)
     if not order:
@@ -1534,44 +1587,65 @@ def run(max_vods=MAX_VODS_PER_RUN, max_clips=MAX_CLIPS_PER_RUN,
         if enqueued >= max_clips or vods_tried >= max_vods:
             break
         name = entry["name"]
+        # Candidatos: los VODs terminados más recientes del streamer
+        # (2026-11-30: antes solo el último; si ese era Just
+        # Chatting / otro juego o estaba en enfriamiento, el
+        # streamer quedaba fuera aunque tuviera un VOD de GTA VI
+        # del día anterior). Se prueba en orden hasta encontrar uno
+        # procesable; los saltos por enfriamiento o pre-chequeo NO
+        # gastan cupo ni refrescan el enfriamiento. Un streamer
+        # aporta como mucho 1 VOD por corrida (diversidad).
         try:
-            if latest_vod_fn is not None:
-                vod = latest_vod_fn(entry)
+            if recent_vods_fn is not None:
+                candidates = recent_vods_fn(
+                    entry, youtube_enabled=youtube_enabled) or []
+            elif latest_vod_fn is not None:
+                _single = latest_vod_fn(entry)
+                candidates = [_single] if _single else []
             else:
-                vod = latest_vod_for(entry,
-                                     youtube_enabled=youtube_enabled)
+                candidates = recent_vods_for(
+                    entry, youtube_enabled=youtube_enabled)
         except Exception as e:  # noqa: BLE001 - un streamer no tumba
             _log(f"{name}: no se pudo listar sus VODs ({e}); se sigue.")
             continue
+        vod = None
+        for cand in candidates:
+            cand_id = str((cand or {}).get("vod_id") or "")
+            if not cand_id:
+                continue
+            # La categoría Helix del VOD es la del ÚLTIMO tramo
+            # (Rubius 2932415021 termina en Just Chatting tras
+            # horas de GTA VI), así que NO veta el VOD: la puerta
+            # precisa es por pico (capítulos del VOD en
+            # auto_clips) + el juego del manifiesto en
+            # clip_passes_gates. Un VOD entero de Just Chatting no
+            # deja ningún clip que pase esa puerta.
+            if vod_on_cooldown(state, cand_id) and not ignore_cooldown:
+                _log(f"{name}: VOD {cand_id} en enfriamiento "
+                     "(intentado hace <6 h); se prueba el anterior.")
+                continue
+            # Pre-chequeo de VOD (2026-11-19): si el VOD
+            # claramente NO es GTA VI, se salta SIN gastar el cupo
+            # ni refrescar el enfriamiento (auto_clips quemaría
+            # ~20 min en un VOD de GTA IV o Slots que no deja
+            # ningún clip que pase la puerta de juego por pico).
+            # Ante la duda se procesa (fail open: la puerta
+            # precisa sigue siendo el juego del manifiesto en
+            # clip_passes_gates). La categoría Helix es la del
+            # ÚLTIMO tramo, así que por sí sola no veta: hace falta
+            # que el título tampoco mencione GTA VI.
+            skip_reason = vod_clearly_not_gta6(cand)
+            if skip_reason:
+                _log(f"{name}: VOD {cand_id} se salta ({skip_reason}); "
+                     "se prueba el anterior.")
+                continue
+            vod = cand
+            break
         if not vod:
-            _log(f"{name}: sin VOD archivado reciente; se sigue.")
+            _log(f"{name}: sin VOD procesable reciente; se sigue.")
             continue
         vod_id = str(vod.get("vod_id") or "")
         if not vod_id:
-            continue
-        # La categoría Helix del VOD es la del ÚLTIMO tramo (Rubius
-        # 2932415021 termina en Just Chatting tras horas de GTA VI),
-        # así que NO veta el VOD: la puerta precisa es por pico
-        # (capítulos del VOD en auto_clips) + el juego del manifiesto
-        # en clip_passes_gates. Un VOD entero de Just Chatting no
-        # deja ningún clip que pase esa puerta.
-        if vod_on_cooldown(state, vod_id) and not ignore_cooldown:
-            _log(f"{name}: VOD {vod_id} en enfriamiento (intentado "
-                 "hace <6 h); se sigue.")
-            continue
-        # Pre-chequeo de VOD (2026-11-19): si el VOD claramente NO
-        # es GTA VI, se salta SIN gastar el cupo de 2 VODs ni
-        # refrescar el enfriamiento (auto_clips quemaría ~20 min en
-        # un VOD de GTA IV o Slots que no deja ningún clip que pase
-        # la puerta de juego por pico). Ante la duda se procesa
-        # (fail open: la puerta precisa sigue siendo el juego del
-        # manifiesto en clip_passes_gates). La categoría Helix es
-        # la del ÚLTIMO tramo, así que por sí sola no veta: hace
-        # falta que el título tampoco mencione GTA VI.
-        skip_reason = vod_clearly_not_gta6(vod)
-        if skip_reason:
-            _log(f"{name}: VOD {vod_id} se salta ({skip_reason}); "
-                 "sin gastar cupo ni enfriamiento.")
             continue
         vods_tried += 1
         # Fase en vivo: se refresca al empezar cada VOD (un VOD
@@ -1628,13 +1702,17 @@ def run(max_vods=MAX_VODS_PER_RUN, max_clips=MAX_CLIPS_PER_RUN,
 
 def main(argv=None):
     p = argparse.ArgumentParser(
-        description="Fallback VOD: sin directos en GTA VI (ni ES ni "
-                    "EN), corta de los VOD más recientes (ES primero: "
-                    "Rubius, IlloJuan; después EN) y encola en el "
-                    "panel sin publicar.")
+        description="Fallback VOD: con como mucho 1 directo en GTA VI "
+                    "(ni ES ni EN), corta de los VOD más recientes (ES "
+                    "primero: Rubius, IlloJuan; después EN) y encola en "
+                    "el panel sin publicar.")
     p.add_argument("--max-vods", type=int, default=MAX_VODS_PER_RUN)
     p.add_argument("--max-clips", type=int, default=MAX_CLIPS_PER_RUN)
     p.add_argument("--top-n", type=int, default=TOP_N_PER_VOD)
+    p.add_argument("--max-live", type=int, default=MAX_LIVE_FOR_VOD,
+                   help="Directos en GTA VI con los que se entra "
+                        "igual en modo VOD (2026-11-30: 0 o 1; con "
+                        "2 o más, el cortador en vivo se encarga)")
     p.add_argument("--streamers", default="",
                    help="Canales a considerar, separados por comas "
                         "(vacío = todos: ES primero, luego EN)")
@@ -1670,7 +1748,8 @@ def main(argv=None):
         ignore_cooldown=args.ignore_cooldown,
         youtube_enabled=args.youtube,
         youtube_url=args.youtube_url or None,
-        facebook_url=args.facebook_url or None)
+        facebook_url=args.facebook_url or None,
+        max_live_for_vod=args.max_live)
     return 0
 
 
