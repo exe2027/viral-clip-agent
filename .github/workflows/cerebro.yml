@@ -64,6 +64,17 @@ permissions:
   # con `gh api` usando GITHUB_TOKEN.
   actions: read
 
+# URL del Worker del tenant (2026-11-30, mismo arreglo que el
+# Vigilante en el PR #3): el token de un solo uso vive SOLO en la
+# D1 del Worker que lo emitió. Sin esto PanelBridge caía en el
+# default (Worker de sebastian) y el canje de un token de kaez
+# daba 401 "Token del cerebro inválido": las pasadas diarias de
+# kaez fallaban en ~1 min en "Credenciales desde el panel" (runs
+# #8, #9 y #10, 27-29 nov), así que la revisión diaria de VODs
+# de kaez no corría. Para sebastian sigue siendo avc.
+env:
+  PANEL_BASE_URL: ${{ (github.event.client_payload.tenant || inputs.tenant) == 'kaez' && 'https://avc-kaez.clipsultravirales768.workers.dev' || 'https://avc.vikingosfoodspa.workers.dev' }}
+
 jobs:
   vod-check-and-publish:
     runs-on: ubuntu-latest
