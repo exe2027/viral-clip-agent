@@ -22,7 +22,7 @@
 import type { Env } from "../cloudflare";
 import type { Tenant } from "../auth";
 import { decryptCredential } from "../crypto";
-import { clipLanguage, evidenceUrl, getApiAccount, getClip, languageName, listApiAccounts, listSocialAccounts, panelPlatformLabel, type ClipLanguage, type PanelPlatform } from "../db";
+import { clipLanguage, evidenceUrl, getApiAccount, getClip, getSabiasQue, languageName, listApiAccounts, listSocialAccounts, panelPlatformLabel, type ClipLanguage, type PanelPlatform } from "../db";
 import { classifyGateBlock, recheckPublishGate, reservePublishSlot, retryAtForGateBlock } from "../gate";
 import type { JobRow } from "../jobs";
 import { facebookStep } from "./facebook";
@@ -167,7 +167,13 @@ export async function resolveCreds(
  *  es solo una alternativa. Aquí quedan en processing con el motivo,
  *  sin fingir avance. */
 export async function dispatchPublishStep(env: Env, job: JobRow): Promise<PublishResult> {
-  if (job.kind !== "publish" || !job.platform) {
+  // 0046: los jobs kind='publish_sabias_que' se ejecutan por el
+  // MISMO camino que los clips: el MP4 (job.r2_key), el título y
+  // el caption ya van guardados en el job al encolar, y las
+  // credenciales se resuelven por (plataforma, idioma del job).
+  // Lo único que cambia es de dónde sale el idioma y el re-chequeo
+  // del gate (que resuelve la fila sabias_que; ver gate.ts).
+  if ((job.kind !== "publish" && job.kind !== "publish_sabias_que") || !job.platform) {
     return {
       mode: "processing",
       resumeData: {},
@@ -183,8 +189,17 @@ export async function dispatchPublishStep(env: Env, job: JobRow): Promise<Publis
   // job trae otra cuenta, o no hay cuenta en ese idioma, queda en
   // draft con el motivo — nunca se publica en el canal del otro
   // idioma, aunque la cuenta ES esté conectada y la EN no.
-  const clip = job.clip_id ? await getClip(env.DB, job.clip_id, job.tenant_id) : null;
-  const lang = clipLanguage(clip ?? {});
+  // 0046: en un job "sabías que" el idioma es el de la fila
+  // sabias_que (fresco, no el guardado en el job).
+  let lang: ClipLanguage;
+  if (job.sabias_que_id) {
+    const sq = await getSabiasQue(env.DB, job.sabias_que_id, job.tenant_id).catch(() => null);
+    if (!sq) return { mode: "draft", reason: "sabías que no encontrado: vuelve a encolarlo desde Sabías que." };
+    lang = sq.idioma === "en" ? "en" : "es";
+  } else {
+    const clip = job.clip_id ? await getClip(env.DB, job.clip_id, job.tenant_id) : null;
+    lang = clipLanguage(clip ?? {});
+  }
   if (job.api_account_id) {
     const acc = await getApiAccount(env.DB, job.api_account_id, job.tenant_id);
     if (!acc) {
@@ -238,11 +253,18 @@ export async function dispatchPublishStep(env: Env, job: JobRow): Promise<Publis
   // already_published en el diario; el volcado lo marca en D1.
   // Una subida multi-step en curso no se re-comprueba en cada chunk.
   const isFresh = !job.resume_data;
+  // 0046: el chequeo de duplicado necesita clip_id (marca
+  // [clip:<id>] en la plataforma); los "sabías que" no lo tienen
+  // y lo saltan. La INTENCIÓN B1 sí se escribe también para ellos
+  // (clip_id null; el job se identifica por job_id + key): sin
+  // ella, una subida con D1 caída no se podría reconciliar.
   if (isFresh && job.clip_id) {
     const dup = await checkDuplicateBeforeUpload(env, job, creds).catch(() => null);
     if (dup?.duplicate && dup.platformId && dup.evidenceUrl) {
       return { mode: "posted", platformId: dup.platformId, evidenceUrl: dup.evidenceUrl, alreadyPublished: true };
     }
+  }
+  if (isFresh) {
     // B1 — INTENCIÓN en el diario ANTES de subir (solo-agregar,
     // nunca tumba la subida si R2 falla). Sin intención no hay
     // resultado que volcar: el registro en D1 puede esperar a que

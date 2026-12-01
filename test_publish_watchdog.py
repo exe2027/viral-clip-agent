@@ -16,6 +16,7 @@ import pytest  # noqa: E402
 
 import clipagent.retry as _retry  # noqa: E402
 from clipagent.d1_client import D1QuotaError  # noqa: E402
+from clipagent.panel_bridge import PanelError  # noqa: E402
 from clipagent.publish_watchdog import (  # noqa: E402
     _build_simulate_clients,
     build_context,
@@ -197,10 +198,14 @@ def test_plan_republish():
     assert plan is not None
     assert plan["repub_n"] == 1
     assert plan["target_day"] == "2026-11-22"
-    assert plan["next_run_at"] == santiago_ms_for("2026-11-22",
-                                                  "12:00")
-    assert plan["idempotency_key"] == repub_key(
-        51, "youtube_shorts", 2, "2026-11-22", 1)
+    # El plan ya no lleva el INSERT: solo lo que se le pide al
+    # Worker (clip, plataforma, instante programado en ISO).
+    assert plan["clip_id"] == 51
+    assert plan["platform"] == "youtube_shorts"
+    assert plan["tenant_id"] == "sebastian"
+    assert plan["scheduled_for_iso"] == "2026-11-22T15:00:00Z"
+    assert "idempotency_key" not in plan
+    assert "next_run_at" not in plan
     plan2 = plan_republish(job, clip, ["k|repub1", "k|repub2"],
                            "2026-11-22", now_ms)
     assert plan2["repub_n"] == 3
@@ -355,19 +360,153 @@ def test_run_live_simulate(tmp_path):
     report = run(d1=fakes["d1"], bridge=fakes["bridge"],
                  http_get=fakes["http_get"], now_ms=now_ms,
                  live=True, out_dir=str(tmp_path), cfg=WCFG)
-    # Live: 1 ciclo, 1 INSERT de republicación, 1 Telegram
-    # (hay algo sin arreglar: el failed terminal 904).
+    # Live: 1 ciclo, 1 republicación PEDIDA AL WORKER (nunca
+    # INSERT en D1), 1 Telegram (hay algo sin arreglar: el failed
+    # terminal 904).
     assert fakes["bridge"].cycles == 1
-    assert len(fakes["d1"].executed) == 1
-    sql, params = fakes["d1"].executed[0]
-    assert "INSERT INTO jobs" in sql
-    assert params[3] == repub_key(51, "youtube_shorts", 2,
-                                  "2026-11-22", 1)
-    assert params[-1] == "2026-11-22"  # slot_day = mañana
+    assert fakes["d1"].executed == []
+    assert len(fakes["bridge"].republishes) == 1
+    repub = fakes["bridge"].republishes[0]
+    assert repub["clip_id"] == 51
+    assert repub["platform"] == "youtube_shorts"
+    assert repub["scheduled_for"] == "2026-11-22T15:00:00Z"
     assert len(fakes["bridge"].telegrams) == 1
-    assert any("republicación |repub1 creada" in r
+    assert any("republicación |repub1 pedida al Worker" in r
                for r in report["republished"])
     assert any("ciclo run-once" in r for r in report["repaired"])
+
+
+def _moment_clip_query(orig_query, kaez_clip):
+    """Envuelve FakeD1.query para dar momento al clip 51 y un
+    duplicado en kaez (dedup cross-tenant)."""
+    def query(sql, params=None):
+        if "LOWER(TRIM(i.name))" in sql:
+            return [dict(kaez_clip)]
+        if "WHERE c.id = ?" in sql:
+            rows = orig_query(sql, params)
+            if not rows:
+                return rows
+            return [dict(rows[0], streamer="Rubius",
+                         source_id=123, source_key="",
+                         start_sec=100, end_sec=140)]
+        return orig_query(sql, params)
+    return query
+
+
+def test_run_live_cross_tenant_blocks_republish(tmp_path):
+    """Mismo momento ya publicado en kaez: la republicación se
+    rechaza (ningún vídeo sale en las dos cuentas)."""
+    now_ms = santiago_ms_for(DAY, "14:45")
+    fakes = _build_simulate_clients(now_ms, DAY, down=True)
+    kaez_clip = {"id": 77, "source_id": 123, "source_key": "",
+                 "start_sec": 100, "end_sec": 140,
+                 "language": "es"}
+    fakes["d1"].query = _moment_clip_query(fakes["d1"].query,
+                                           kaez_clip)
+    # Clip 77 de kaez, mismo momento, ya publicado en YT.
+    fakes["jobs"].append({
+        "id": 950, "kind": "publish", "clip_id": 77,
+        "platform": "youtube_shorts", "api_account_id": 9,
+        "state": "posted", "idempotency_key": "sim950",
+        "evidence_url": "https://www.youtube.com/shorts/GOOD950",
+        "title": "clip 77", "caption": "desc #GTA6",
+        "r2_key": "clips/x/77.mp4", "attempts": 0,
+        "last_error": "", "retryable": 0, "next_run_at": None,
+        "posted_day": DAY, "created_at": now_ms - 5 * HOUR,
+        "updated_at": now_ms - 5 * HOUR,
+        "tenant_id": "kaez", "language": "es", "manual": 1,
+        "slot_day": None})
+    report = run(d1=fakes["d1"], bridge=fakes["bridge"],
+                 http_get=fakes["http_get"], now_ms=now_ms,
+                 live=True, out_dir=str(tmp_path), cfg=WCFG)
+    assert fakes["bridge"].republishes == []
+    assert report["republished"] == []
+    assert any("mismo momento ya en kaez" in u and "77" in u
+               for u in report["unfixable"])
+
+
+def test_run_live_cross_tenant_other_vod_ok(tmp_path):
+    """Mismo streamer y ventana pero OTRO VOD en kaez: no es el
+    mismo momento, la republicación se pide igual."""
+    now_ms = santiago_ms_for(DAY, "14:45")
+    fakes = _build_simulate_clients(now_ms, DAY, down=True)
+    kaez_clip = {"id": 77, "source_id": 999, "source_key": "",
+                 "start_sec": 100, "end_sec": 140,
+                 "language": "es"}
+    fakes["d1"].query = _moment_clip_query(fakes["d1"].query,
+                                           kaez_clip)
+    fakes["jobs"].append({
+        "id": 950, "kind": "publish", "clip_id": 77,
+        "platform": "youtube_shorts", "api_account_id": 9,
+        "state": "posted", "idempotency_key": "sim950",
+        "evidence_url": "https://www.youtube.com/shorts/GOOD950",
+        "title": "clip 77", "caption": "desc #GTA6",
+        "r2_key": "clips/x/77.mp4", "attempts": 0,
+        "last_error": "", "retryable": 0, "next_run_at": None,
+        "posted_day": DAY, "created_at": now_ms - 5 * HOUR,
+        "updated_at": now_ms - 5 * HOUR,
+        "tenant_id": "kaez", "language": "es", "manual": 1,
+        "slot_day": None})
+    report = run(d1=fakes["d1"], bridge=fakes["bridge"],
+                 http_get=fakes["http_get"], now_ms=now_ms,
+                 live=True, out_dir=str(tmp_path), cfg=WCFG)
+    assert len(fakes["bridge"].republishes) == 1
+    assert len(report["republished"]) == 1
+
+
+def test_run_live_bridge_tenant_mismatch_no_republish(tmp_path):
+    """La sesión del panel es de otro tenant: no se pide nada,
+    se informa para hacerlo a mano desde el panel correcto."""
+    now_ms = santiago_ms_for(DAY, "14:45")
+    fakes = _build_simulate_clients(now_ms, DAY, down=True)
+    fakes["bridge"].tenant = "kaez"
+    report = run(d1=fakes["d1"], bridge=fakes["bridge"],
+                 http_get=fakes["http_get"], now_ms=now_ms,
+                 live=True, out_dir=str(tmp_path), cfg=WCFG)
+    assert fakes["bridge"].republishes == []
+    assert report["republished"] == []
+    assert any("sesión del panel es de kaez" in u
+               for u in report["unfixable"])
+
+
+def test_run_live_bridge_error_no_republish(tmp_path):
+    """El Worker rechaza (PanelError): no se insiste, queda en
+    unfixable para hacerlo a mano."""
+    now_ms = santiago_ms_for(DAY, "14:45")
+    fakes = _build_simulate_clients(now_ms, DAY, down=True)
+
+    def boom(clip_id, platform, scheduled_for=None):
+        raise PanelError("POST /api/clips/51/publish -> HTTP 400: "
+                         "tope rolling 24 h alcanzado")
+    fakes["bridge"].republish_clip = boom
+    report = run(d1=fakes["d1"], bridge=fakes["bridge"],
+                 http_get=fakes["http_get"], now_ms=now_ms,
+                 live=True, out_dir=str(tmp_path), cfg=WCFG)
+    assert report["republished"] == []
+    assert any("no aceptó la republicación" in u
+               for u in report["unfixable"])
+
+
+def test_run_live_worker_blocks_republish(tmp_path):
+    """El Worker responde sin jobs (gate): queda en unfixable
+    con el motivo del gate, sin reintentar por D1."""
+    now_ms = santiago_ms_for(DAY, "14:45")
+    fakes = _build_simulate_clients(now_ms, DAY, down=True)
+
+    def blocked(clip_id, platform, scheduled_for=None):
+        return {"ok": True, "jobs": [],
+                "blocked": ["youtube_shorts: tope rolling 24 h "
+                            "alcanzado: 5/5"],
+                "warnings": [], "republish": True}
+    fakes["bridge"].republish_clip = blocked
+    report = run(d1=fakes["d1"], bridge=fakes["bridge"],
+                 http_get=fakes["http_get"], now_ms=now_ms,
+                 live=True, out_dir=str(tmp_path), cfg=WCFG)
+    assert fakes["d1"].executed == []
+    assert report["republished"] == []
+    assert any("frenó la republicación" in u
+               and "tope rolling" in u
+               for u in report["unfixable"])
 
 
 def test_stale_unfixable_no_telegram(tmp_path):

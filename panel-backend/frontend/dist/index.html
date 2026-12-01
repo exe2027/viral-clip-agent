@@ -56,6 +56,7 @@
     <button type="button" data-tab="avisos" role="tab" aria-selected="false" aria-controls="tab-avisos" id="tabbtn-avisos">Avisos <span id="unreadBadge" class="badge" role="status" aria-live="polite" hidden></span></button>
     <p class="nav-group" aria-hidden="true">Clips</p>
     <button type="button" data-tab="cola" role="tab" aria-selected="false" aria-controls="tab-cola" id="tabbtn-cola">Cola</button>
+    <button type="button" data-tab="sabiasque" role="tab" aria-selected="false" aria-controls="tab-sabiasque" id="tabbtn-sabiasque">Sabías que</button>
     <button type="button" data-tab="subidos" role="tab" aria-selected="false" aria-controls="tab-subidos" id="tabbtn-subidos">Subidos</button>
     <button type="button" data-tab="editor" role="tab" aria-selected="false" aria-controls="tab-editor" id="tabbtn-editor">Editor</button>
     <button type="button" data-tab="tracking" role="tab" aria-selected="false" aria-controls="tab-tracking" id="tabbtn-tracking">Tracking</button>
@@ -96,6 +97,14 @@
         <div class="metric"><span class="metric-label">Próxima corrida</span><b id="dashMetricNext">—</b></div>
       </div>
     </div>
+      <div class="card" id="countersCard">
+        <h2>Hoy — últimas 24 h</h2>
+        <p class="dim">Cuántos vídeos se subieron y cuántos quedan por subir, por plataforma e idioma y por cola (clips y “sabías que” por separado). Piso 3 y tope 5 por plataforma. Se actualiza al cargar el inicio.</p>
+        <div class="row">
+          <button id="btnCounters" type="button" class="ghost">Actualizar contador</button>
+        </div>
+        <div id="countersBox" aria-live="polite"><p class="dim">Cargando contador…</p></div>
+      </div>
       <div class="card" id="dailyPlanCard">
         <h2>Plan de hoy</h2>
         <p class="dim">Qué se publica hoy, en qué cuenta y a qué hora (hora de Chile), según las reglas 2026-11-19: topes por plataforma, calentamiento, espaciamiento y franjas 12:00–14:00, 18:00–20:00 y 21:00–23:00. Lo que no cabe queda en cola.</p>
@@ -322,6 +331,115 @@
         <div class="row mt-4">
           <button id="btnOpenEditor" type="button" class="ghost">Abrir en el Editor</button>
           <button id="btnCloseDetail" type="button" class="ghost">Cerrar detalle</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-sabiasque" class="hidden" role="tabpanel" aria-labelledby="tabbtn-sabiasque">
+      <div class="card">
+        <h2>Sabías que</h2>
+        <p class="dim">Videos explicados narrados (máx. 60 s, vertical, voz Nandez en español / Adrian en inglés, plantilla Rubius). Regla dura: footage real que concuerde plano por plano con el guion, o no se hace. Nada se publica sin tu sí: solo se encola desde “listo” con “Encolar”.</p>
+        <div class="row">
+          <label for="sq-filter-estado">Estado</label>
+          <select id="sq-filter-estado">
+            <option value="">Todos</option>
+            <option value="borrador">Borrador</option>
+            <option value="en_revision">En revisión</option>
+            <option value="listo">Listo</option>
+            <option value="en_cola">En cola</option>
+            <option value="publicado">Publicado</option>
+            <option value="rechazado">Rechazado</option>
+          </select>
+          <label for="sq-filter-idioma">Idioma</label>
+          <select id="sq-filter-idioma">
+            <option value="">Todos</option>
+            <option value="es">Español</option>
+            <option value="en">Inglés</option>
+          </select>
+          <label for="sq-filter-tipo">Tipo</label>
+          <select id="sq-filter-tipo">
+            <option value="">Todos</option>
+            <option value="tutorial">Tutorial</option>
+            <option value="easter_egg">Easter egg</option>
+            <option value="bug_glitch">Bug / glitch</option>
+            <option value="dato_curioso">Dato curioso</option>
+            <option value="secreto">Secreto</option>
+            <option value="truco">Truco</option>
+            <option value="actualizacion">Actualización</option>
+          </select>
+          <button type="button" id="sq-refresh">Actualizar</button>
+          <button type="button" id="sq-discovery-run" class="ghost" title="Fuerza una pasada del descubridor (YouTube) sin esperar al cron">Buscar temas ahora</button>
+        </div>
+        <p class="dim" id="sq-discovery-note">El descubridor busca temas nuevos cada 3 h (YouTube; TikTok e Instagram no tienen API de búsqueda) y los mete como borradores. Se activa en Ajustes con la clave de YouTube.</p>
+        <div id="sqList" aria-busy="true"></div>
+      </div>
+      <details class="card settings-advanced" id="sqCreateDetails">
+        <summary>Crear sabías que a mano</summary>
+        <p class="dim">Nace en borrador. Después escribe el guion y la verificación plano por plano, apruébalo y encólalo. La voz va ligada al idioma (Nandez en español, Adrian en inglés).</p>
+        <form id="sqCreateForm" novalidate>
+          <label for="sq-tema">Tema</label>
+          <input id="sq-tema" type="text" placeholder="Ej.: El coche volador de GTA 6" required maxlength="200">
+          <label for="sq-tipo">Tipo</label>
+          <select id="sq-tipo">
+            <option value="tutorial">Tutorial</option>
+            <option value="easter_egg">Easter egg</option>
+            <option value="bug_glitch" selected>Bug / glitch</option>
+            <option value="dato_curioso">Dato curioso</option>
+            <option value="secreto">Secreto</option>
+            <option value="truco">Truco</option>
+            <option value="actualizacion">Actualización</option>
+          </select>
+          <label for="sq-idioma">Idioma</label>
+          <select id="sq-idioma">
+            <option value="es" selected>Español (voz Nandez)</option>
+            <option value="en">Inglés (voz Adrian)</option>
+          </select>
+          <label for="sq-fuente-autor">Autor de la fuente</label>
+          <input id="sq-fuente-autor" type="text" maxlength="200" placeholder="Ej.: canal o usuario que lo publicó">
+          <label for="sq-fuente-url">URL de la fuente</label>
+          <input id="sq-fuente-url" type="url" placeholder="https://…">
+          <label for="sq-guion">Guion (narración)</label>
+          <textarea id="sq-guion" maxlength="10000" placeholder="Lo que dice la voz, plano por plano"></textarea>
+          <label for="sq-verificacion">Verificación plano por plano</label>
+          <textarea id="sq-verificacion" maxlength="10000" placeholder="Ej.: 0:00–0:03 el coche despega en el clip original…"></textarea>
+          <button type="submit" id="sq-submit">Crear sabías que</button>
+          <p class="field-error" id="sq-error" role="alert" hidden></p>
+          <p class="dim" id="sq-result" role="status" hidden></p>
+        </form>
+      </details>
+      <div class="card hidden" id="sqDetailCard" aria-busy="false">
+        <div class="clip-detail-head">
+          <h2 id="sqTitle" tabindex="-1">Sabías que</h2>
+          <span class="score-ring lg" id="sqScoreRing" aria-hidden="true">—</span>
+        </div>
+        <div id="sqDetail"></div>
+        <h3>Guion</h3>
+        <pre id="sqGuion" class="dim"></pre>
+        <h3>Verificación plano por plano</h3>
+        <pre id="sqVerificacion" class="dim"></pre>
+        <h3>Publicación por plataforma</h3>
+        <div id="sqJobs"></div>
+        <div class="row">
+          <div class="detail-col">
+            <label for="sqVideoFile">Subir MP4 9:16 (máx. 128 MB)</label>
+            <input type="file" id="sqVideoFile" accept="video/mp4,video/*">
+            <p class="dim">Sin MP4 no se puede encolar.</p>
+            <div class="row">
+              <button id="sqBtnUpload" type="button">Subir MP4 a R2</button>
+            </div>
+          </div>
+          <div class="detail-col">
+            <label>Acciones</label>
+            <p class="dim">Aprobar avanza borrador → en revisión → listo. Encolar (solo desde listo) crea los jobs con sus puertas. Rechazar lo descarta.</p>
+            <div class="row">
+              <button id="sqBtnAprobar" type="button">Aprobar</button>
+              <button id="sqBtnEncolar" type="button">Encolar</button>
+              <button id="sqBtnRechazar" type="button" class="ghost">Rechazar</button>
+            </div>
+          </div>
+        </div>
+        <div class="row mt-4">
+          <button id="sqBtnCloseDetail" type="button" class="ghost">Cerrar detalle</button>
         </div>
       </div>
     </section>
@@ -980,6 +1098,17 @@
               <option value="">Sin cambiar</option>
               <option value="true">Sí</option>
               <option value="false">No (por defecto)</option>
+            </select>
+          </fieldset>
+
+          <fieldset class="settings-section">
+            <legend>Auto-publicación de Sabías que</legend>
+            <p class="dim">Encendida por defecto: el Worker encola solos los "sabías que" en estado listo CON verificación plano por plano aprobada, pasando exactamente el mismo gate que el botón Encolar (topes propios de la cola, espaciamiento, SEO, viralidad...). Sin verificación aprobada no se encola nunca. Apágala aquí para volver al encolado solo manual.</p>
+            <label for="set-sabias-que-auto-publish">Publicar solos los Sabías que listos y verificados</label>
+            <select id="set-sabias-que-auto-publish">
+              <option value="">Sin cambiar</option>
+              <option value="true">Sí (por defecto)</option>
+              <option value="false">No</option>
             </select>
           </fieldset>
 

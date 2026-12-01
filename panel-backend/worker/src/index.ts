@@ -33,10 +33,13 @@ import {
   createEvoGeneration,
   createEvoVariant,
   createInfluencer,
+  createSabiasQue,
   createTelegramLinkCode,
   createWatermarkLogo,
   deleteInfluencer,
   deleteTelegramLinkCode,
+  findSabiasQueBySource,
+  findSameMomentClip,
   deleteWatermarkLogo,
   createTelegramStopConfirmation,
   deleteTelegramStopConfirmation,
@@ -51,6 +54,7 @@ import {
   getInfluencer,
   getLatestVodCheck,
   getLoginUser,
+  getSabiasQue,
   getSettings,
   getTelegramLinkByChat,
   getTelegramLinkByTenant,
@@ -89,6 +93,8 @@ import {
   listPendingCampaignSubmissions,
   listPublishedClips,
   listQueueClips,
+  listSabiasQue,
+  listSabiasQueJobs,
   listWatermarkLogos,
   listSocialAccounts,
   listSources,
@@ -116,6 +122,8 @@ import {
   revokeToken,
   santiagoWeekKey,
   saveSettings,
+  setSabiasQueEstado,
+  sabiasQuePlatformsForLanguage,
   daysPerWeekFor,
   tiktokHandleFromEvidence,
   toApiPlatform,
@@ -128,6 +136,8 @@ import {
   updateEvoGeneration,
   updateEvoVariant,
   updateInfluencer,
+  updateSabiasQue,
+  validateSabiasQueInput,
   validateSettingsInput,
   accountPausedUntilMs,
   isRestDayEffective,
@@ -137,6 +147,8 @@ import {
   type ClipStatRow,
   type InfluencerRow,
   type ApiAccountRow,
+  type SabiasQueEstado,
+  type SabiasQueRow,
   type SocialAccountRow,
   type JobStateFilter,
   type NewClip,
@@ -159,8 +171,10 @@ import {
   seoForPlatform,
   setWorkerRunning,
   tryEnqueueClipPublish,
+  tryEnqueueSabiasQuePublish,
   type JobRow,
 } from "./jobs";
+import { maybeRunSabiasQueDiscovery, runSabiasQueDiscovery } from "./discover";
 import { dispatchRetryAllowed, isD1QuotaError, isQuotaBreakerOpen, noteDispatchFailure, tripQuotaBreaker } from "./retry";
 import { GOOGLE_SCOPES, META_SCOPES } from "./publish/oauth-scopes";
 import {
@@ -184,8 +198,10 @@ import {
 } from "./cycle-gate";
 import { HeavyDispatchBudget } from "./subrequest-budget";
 import { buildDailyPlanForTenant } from "./daily-plan";
+import { computeDailyCounters } from "./counters";
 import {
   r2KeyForClip,
+  r2KeyForSabiasQue,
   r2KeyForWatermark,
   signWatermarkUrl,
   uploadClipMp4,
@@ -246,53 +262,11 @@ import {
   type EvoVariantParams,
 } from "./evolution";
 
-const json = (data: unknown, status = 200, headers: Record<string, string> = {}) =>
-  new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json", ...headers } });
+import { err, json, readJson } from "./routes/http";
+import { handleAuthRoutes, requireSession } from "./routes/auth";
+import { handlePublishClip } from "./routes/publish";
 
-const err = (message: string, status = 400) => json({ ok: false, error: message }, status);
 
-async function readJson(req: Request): Promise<Record<string, unknown>> {
-  try {
-    return (await req.json()) as Record<string, unknown>;
-  } catch {
-    return {};
-  }
-}
-
-async function requireSession(req: Request, env: Env): Promise<SessionPayload | null> {
-  // Cookie o Authorization: Bearer <token> (Brave iOS bloquea la
-  // cookie cross-site; el Bearer es la vía alternativa). La sesión
-  // solo vale si su tenant es el de ESTE Worker (env.TENANT):
-  // una sesión válida del otro tenant da 401 aquí.
-  // B1 (Frente 2): un token revocado por logout no vale aunque su
-  // firma HMAC siga siendo válida: se comprueba su huella en
-  // revoked_tokens (0015). Se prueba cada vía por separado: una
-  // cookie revocada no invalida un Bearer nuevo válido, ni al revés.
-  const tenant = requireTenant(env);
-  const cookie = req.headers.get("Cookie");
-  const auth = req.headers.get("Authorization");
-  const cookieMatch = /(?:^|;\s*)panel-session=([^;]+)/.exec(cookie ?? "");
-  const bearerMatch = /^Bearer\s+(.+)$/i.exec((auth ?? "").trim());
-  for (const raw of [cookieMatch?.[1] ?? null, bearerMatch?.[1] ?? null]) {
-    if (!raw) continue;
-    const payload = await verifySessionToken(raw, env.SESSION_SECRET, tenant);
-    if (!payload) continue;
-    if (await isRevoked(env, raw)) continue;
-    return payload;
-  }
-  return null;
-}
-
-/** ¿Está revocado este token? Un fallo de D1 no cierra la sesión:
- *  sin D1 nada más funciona tampoco, y la migración 0015 se aplica
- *  antes de desplegar este código. */
-async function isRevoked(env: Env, token: string): Promise<boolean> {
-  try {
-    return await isTokenRevoked(env.DB, await tokenFingerprint(token));
-  } catch {
-    return false;
-  }
-}
 
 /** Tenant del puente (X-Bridge-Tenant): obligatorio y el de ESTE
  *  Worker (env.TENANT). Un header con el otro tenant no vale. */
@@ -1081,6 +1055,18 @@ function statOut(r: ClipStatRow) {
  *  (contrato 2026-11-18): seo_scores, viral_breakdown, hype_score,
  *  priority, score_kind y thumb_text. Sin dato, null = "sin medir"
  *  en el front; nunca se inventa un número. */
+/** Salida API de un "sabías que" (0046): la fila tal cual, con el
+ *  desglose de publicación por plataforma (jobs) cuando el
+ *  llamador lo pide (GET /:id). */
+function sabiasQueOut(s: SabiasQueRow) {
+  return {
+    ...s,
+    platforms: parsePlatforms(s.platforms),
+    voz_esperada: s.idioma === "en" ? "adrian" : "nandez",
+    plataformas_disponibles: sabiasQuePlatformsForLanguage(s.idioma),
+  };
+}
+
 function clipOut(c: ClipRow) {
   const viral = parseViralJson(c.viral);
   return {
@@ -2031,10 +2017,12 @@ export async function maybeAlertWorkerStopped(env: Env, tenant: Tenant, nowMs: n
 
 /** Alerta de Worker atascado (validador de suministro, 2026-11-18):
  *  la llama el cron cada minuto por tenant. Si el validador dice
- *  ok, stopped o no_live_es (sin directos ES: espera, no atasco),
- *  pone la marca de última alerta a 0 (el próximo atasco vuelve a
- *  avisar). Si dice blocked o stuck, avisa UNA vez por episodio:
- *  como mucho 1 vez cada 6 h mientras siga atascado.
+ *  ok, stopped, no_live_es (sin directos ES: espera, no atasco) o
+ *  unknown_live (no se pudo comprobar si hay directos: sin
+ *  veredicto, no atasco), pone la marca de última alerta a 0 (el
+ *  próximo atasco vuelve a avisar). Si dice blocked o stuck, avisa
+ *  UNA vez por episodio: como mucho 1 vez cada 6 h mientras siga
+ *  atascado. unknown_live NUNCA dispara esta alerta.
  *  Desde 2026-11-19 la alerta DEJA DE SER UNA PREGUNTA: el
  *  vigilante (cerebro) es quien diagnostica y avisa por Telegram
  *  vía POST /api/bridge/notify, y cada aviso suyo queda en
@@ -2053,7 +2041,7 @@ export async function maybeAlertWorkerStuck(env: Env, tenant: Tenant, nowMs: num
     const validation = await collectWorkerSupply(env.DB, tenant, nowMs, { env }).catch(() => null);
     if (!validation) return;
     const settings = await getSettings(env.DB, tenant).catch(() => ({} as Record<string, unknown>));
-    if (validation.status === "ok" || validation.status === "stopped" || validation.status === "no_live_es") {
+    if (validation.status === "ok" || validation.status === "stopped" || validation.status === "no_live_es" || validation.status === "unknown_live") {
       if (settings[TELEGRAM_WORKER_STUCK_ALERT_KEY]) {
         await saveSettings(env.DB, tenant, { ...settings, [TELEGRAM_WORKER_STUCK_ALERT_KEY]: 0 }).catch(() => {});
       }
@@ -2304,56 +2292,10 @@ async function handleFetch(req: Request, env: Env, _ctx: ExecutionContext): Prom
       return json({ ok: true });
     }
 
-    // --- Auth: login por usuario (username + contraseña, panel_users).
-    // El hash vive en D1 (sembrado con scripts/seed-users.sql); nunca
-    // por chat ni en el repo. Cada usuario ve solo su tenant.
-    if (path === "/api/auth/login" && method === "POST") {
-      const body = await readJson(req);
-      const username = typeof body.username === "string" ? body.username.trim() : "";
-      const password = typeof body.password === "string" ? body.password : "";
-      const user = username ? await getLoginUser(env.DB, username).catch(() => null) : null;
-      if (!user || !password || !(await verifyPassword(password, user.password_hash))) {
-        return err("Usuario o contraseña incorrectos.", 401);
-      }
-      // Un Worker = un tenant: el usuario existe pero es del OTRO
-      // tenant -> mismo 401 genérico (sin revelar que existe).
-      if (user.tenant !== requireTenant(env)) {
-        return err("Usuario o contraseña incorrectos.", 401);
-      }
-      // El token se devuelve ADEMÁS de la cookie (mismo valor
-      // body.sig, generado una sola vez): Brave iOS bloquea la
-      // cookie cross-site y el front reenvía el token como
-      // Authorization: Bearer. La cookie se mantiene tal cual.
-      const token = await createSessionToken(user.username, user.tenant, env.SESSION_SECRET);
-      const cookie = sessionCookieHeader(token);
-      return json({ ok: true, tenant: user.tenant, token }, 200, { "Set-Cookie": cookie });
-    }
-    if (path === "/api/auth/logout" && method === "POST") {
-      // B1 (Frente 2): el logout REVOCA el token en D1 (tabla
-      // revoked_tokens, 0015). Sin esto el Bearer seguía valiendo
-      // 30 días aunque la cookie se borrara. Se revoca el token que
-      // llegue (cookie o Bearer); si no llega ninguno, igual se
-      // limpia la cookie. Un fallo al revocar no impide el logout.
-      const raw = extractSessionToken(req.headers.get("Cookie"), req.headers.get("Authorization"));
-      if (raw) {
-        try {
-          const payload = await verifySessionToken(raw, env.SESSION_SECRET, requireTenant(env));
-          // Sin payload válido no se puede atribuir el token a
-          // ningún tenant: no se revoca nada (nunca se inventa
-          // "sebastian" como tenant del token).
-          if (payload) {
-            await revokeToken(env.DB, await tokenFingerprint(raw), payload.sub, payload.tenant, payload.exp);
-          }
-        } catch {
-          // Logout best-effort: la cookie se limpia igual.
-        }
-      }
-      return json({ ok: true }, 200, { "Set-Cookie": clearSessionCookie() });
-    }
-    if (path === "/api/auth/me" && method === "GET") {
-      const session = await requireSession(req, env);
-      if (!session) return err("Sin sesión.", 401);
-      return json({ ok: true, tenant: session.tenant, sub: session.sub });
+    // --- Auth: login/logout/me (viven en routes/auth.ts) ---
+    {
+      const authRes = await handleAuthRoutes(env, req, path, method);
+      if (authRes) return authRes;
     }
 
     // --- Puente publisher-bridge (token, no sesión de usuario) ---
@@ -3125,6 +3067,16 @@ async function handleFetch(req: Request, env: Env, _ctx: ExecutionContext): Prom
           429,
         );
       }
+      // Dedup DE MOMENTO dentro del tenant (regla 2026-11-30
+      // 13:19): el mismo momento no entra dos veces en la Cola.
+      // El dedup ENTRE tenants lo hace el cerebro antes de
+      // cortar (el Worker no ve la D1 del otro tenant).
+      const sameMoment = await findSameMomentClip(env.DB, tenant, parsed).catch(() => null);
+      if (sameMoment) {
+        const reason = `Momento ya en la Cola: el clip #${sameMoment.id} («${(sameMoment.title ?? "").slice(0, 60)}», ${sameMoment.start_sec}–${sameMoment.end_sec} s, ${sameMoment.language}) es el mismo momento (mismo streamer, mismo origen, ventana solapada).`;
+        await logWorkerEvent(env.DB, "rechazo", `Clip rechazado al encolar («${String(body.title ?? "").slice(0, 60) || "sin título"}»): ${reason}`, tenant).catch(() => {});
+        return err(reason, 409);
+      }
       const clip = await createClip(env.DB, tenant, parsed);
       await logClipEvent(env.DB, clip.id, "detectado", session.sub,
         `Clip creado en la Cola: ${clip.title} (${clip.start_sec}–${clip.end_sec} s, ${parsePlatforms(clip.platforms).join(", ")}).`,
@@ -3253,6 +3205,15 @@ async function handleFetch(req: Request, env: Env, _ctx: ExecutionContext): Prom
     if (path === "/api/analytics" && method === "GET") {
       const { platforms, channels, unmeasured } = await computeAnalytics(env, tenant);
       return json({ ok: true, platforms, channels, unmeasured });
+    }
+    // --- Contador "Hoy" (2026-11-30): cuántos vídeos se subieron
+    // en las últimas 24 h y cuántos quedan por subir, por
+    // plataforma + idioma y por cola (clips / "sabías que"), con
+    // el total del tenant. Misma sesión que el resto de /api/* y
+    // misma fuente que el gate (jobs posted, ver counters.ts).
+    if (path === "/api/counters" && method === "GET") {
+      const counters = await computeDailyCounters(env.DB, tenant);
+      return json({ ok: true, ...counters });
     }
     // --- Telegram v2 (2026-11-18): resumen diario de analíticas
     // DESDE LA WEB, multi-tenant. El Worker envía; Muse no
@@ -3436,7 +3397,7 @@ async function handleFetch(req: Request, env: Env, _ctx: ExecutionContext): Prom
           // Sin franjas desde 2026-11-26 (SPEC quitar-franjas v2):
           // entre dos publicaciones de la misma cuenta+plataforma
           // pasan 90–180 min, sorteados; el rolling 24 h nunca
-          // pasa de 3 por cuenta (6 en YouTube).
+          // pasa de 5 por cuenta (CUOTAS 2026-11-30 13:18).
           min_spacing_minutes: MIN_PUBLISH_SPACING_MINUTES,
           max_spacing_minutes: MAX_PUBLISH_SPACING_MINUTES,
           rolling_24h_max: eff.rolling_24h_max,
@@ -3448,118 +3409,10 @@ async function handleFetch(req: Request, env: Env, _ctx: ExecutionContext): Prom
       return json({ ok: true, channels });
     }
 
-    // --- Publicar ahora / Programar (encola; el Worker o el puente lo sube) ---
-    // El encolado con gates vive en tryEnqueueClipPublish (jobs.ts):
-    // ES EL MISMO camino que usa el auto-enqueue de tops medidos,
-    // para que el botón y el automático nunca discrepen. Desde la
-    // orden 09:25 (2026-11-21, SIN AMONTONAR) "Publicar ahora" ya
-    // NO salta ningún freno anti-baneo: respeta franja, tope
-    // diario, espaciamiento, cross-platform 15 min, 1-por-franja,
-    // calentamiento y rolling igual que la automática. Desde el
-    // refuerzo del validador (2026-11-21) TAMPOCO salta el
-    // veredicto de calidad: un clip sin validar no se publica por
-    // ningún camino (hay que validarlo o ver el preview). Solo
-    // sigue saltando el día libre (planificación, no freno de
-    // seguridad). Los avisos vuelven en `warnings` para que el
-    // front los muestre.
-    //
-    // PROGRAMACIÓN (regla 2026-11-21 14:17: "la programación vive
-    // en el panel, no en mis crons"): el body acepta `scheduled_for`
-    // (ISO 8601) y `platforms` (opcional). Con `scheduled_for`
-    // futuro, los jobs nacen con next_run_at = ese instante (o el
-    // ajustado al piso de 90 min, ver tryEnqueueClipPublish) y el
-    // gate se evalúa EN ESE INSTANTE; el ciclo los toma cuando
-    // llegue la hora y el re-chequeo vuelve a aplicar todo al
-    // ejecutar. Sin `platforms`, las plataformas son la unión
-    // de las del clip y las de sus cuentas vinculadas (regla
-    // 14:10); con `platforms`, solo esas. El `scheduled_for` del
-    // clip se guarda como registro visible de lo programado; la
-    // fuente de verdad de la ejecución es el next_run_at del job.
-    // REPUBLICACIÓN (P0 #5): el body acepta `republish: true`
-    // para publicar DE NUEVO el mismo clip en la misma plataforma
-    // el mismo día (la plataforma borró el vídeo): solo salta la
-    // puerta "mismo clip hoy" y el job nuevo lleva key |repubN.
+    // POST /api/clips/:id/publish (vive en routes/publish.ts).
     const publishMatch = /^\/api\/clips\/(\d+)\/publish$/.exec(path);
     if (publishMatch && method === "POST") {
-      const clipId = Number(publishMatch[1]);
-      const clip = await getClip(env.DB, clipId, tenant);
-      if (!clip) return err("Clip no encontrado.", 404);
-      if (clip.archived) return err("Clip archivado: no se publica.", 400);
-      if (clip.status === "publicado") return err("Este clip ya está publicado.", 400);
-      const pubBody = await readJson(req);
-      // Plataformas explícitas (opcional): solo esas.
-      let platforms: PanelPlatform[] | undefined;
-      if (pubBody.platforms !== undefined && pubBody.platforms !== null) {
-        if (!Array.isArray(pubBody.platforms)) return err("platforms debe ser una lista (youtube_shorts, tiktok, instagram_reels, facebook_reels).", 400);
-        const list = (pubBody.platforms as unknown[]).map((p) => String(p).trim());
-        for (const p of list) {
-          if (!(PANEL_PLATFORMS as readonly string[]).includes(p)) return err(`Plataforma inválida en platforms: ${p}. Usa youtube_shorts, tiktok, instagram_reels o facebook_reels.`, 400);
-        }
-        platforms = list as PanelPlatform[];
-      }
-      // Instante programado (opcional): ISO 8601 y futuro. Sin
-      // franjas desde 2026-11-26 (SPEC quitar-franjas v2): se
-      // acepta cualquier hora futura; si viola el piso de 90 min
-      // de alguna plataforma, tryEnqueueClipPublish la mueve
-      // hacia adelante y el resultado trae el instante efectivo.
-      // Sin él, publicación inmediata.
-      let scheduledForMs: number | null = null;
-      let scheduledForIso: string | null = null;
-      if (pubBody.scheduled_for !== undefined && pubBody.scheduled_for !== null && pubBody.scheduled_for !== "") {
-        if (typeof pubBody.scheduled_for !== "string") return err("scheduled_for debe ser una fecha ISO 8601.", 400);
-        const ms = Date.parse(pubBody.scheduled_for.trim());
-        if (!Number.isFinite(ms)) return err("scheduled_for debe ser una fecha válida (ISO 8601).", 400);
-        if (ms <= Date.now()) return err("scheduled_for debe ser una fecha futura.", 400);
-        scheduledForMs = ms;
-        scheduledForIso = new Date(ms).toISOString();
-      }
-      // Republicación explícita (P0 #5, auditoría #11): publicar
-      // DE NUEVO el mismo clip en la misma plataforma el mismo
-      // día (la plataforma borró el vídeo, como el 168 en FB).
-      // Solo salta la puerta "mismo clip hoy"; el resto sigue
-      // frenando igual y el job nuevo lleva la key con sufijo
-      // |repubN. Sin este flag, un clip ya publicado hoy en esa
-      // plataforma se devuelve tal cual (dedup).
-      const republish = pubBody.republish === true;
-      // force_now (orden del usuario 2026-11-22 01:07, "sube
-      // vídeos ahora"): antes saltaba SOLO la puerta de franja.
-      // Sin franjas desde 2026-11-26 ya no tiene efecto y se
-      // ignora (se sigue aceptando en el body por compatibilidad
-      // con el panel); "Publicar ahora" encola con next_run_at
-      // null y el ciclo lo toma de inmediato, con el resto de
-      // puertas anti-baneo (tope, calentamiento, piso 90 min,
-      // rolling, calidad, SEO) frenando igual.
-      const { jobs, blocked, warnings, scheduledForMs: effectiveScheduledForMs } = await tryEnqueueClipPublish(env, tenant, clip, { actor: session.sub, manual: true, platforms, scheduledForMs, republish, logToWorkerEvents: true });
-      // P0 (2026-11-27, MP4 visible): el MP4 solo se detectaba
-      // en ejecución (el job nacía sin r2_key y quedaba en draft
-      // sin que el botón dijera nada: el caso del #93). Aquí se
-      // comprueba el MP4 efectivo (el del clip o el de un job
-      // previo, mismo fallback que tryEnqueueClipPublish): sin
-      // MP4, el 400 dice que falta, y si se crearon jobs, el
-      // aviso va en warnings para que el panel lo muestre.
-      const mp4Key = clip.video_r2_key || (await env.DB.prepare(
-        "SELECT r2_key FROM jobs WHERE clip_id = ? AND tenant_id = ? AND r2_key IS NOT NULL LIMIT 1",
-      ).bind(clipId, tenant).first<{ r2_key: string }>())?.r2_key || null;
-      const mp4Note = " Sin MP4 todavía: sube el MP4 desde el Editor antes de publicar.";
-      if (jobs.length === 0) {
-        return err(`Ninguna plataforma pudo encolarse: ${blocked.join(" · ")}${mp4Key ? "" : mp4Note}`, 400);
-      }
-      if (!mp4Key) {
-        warnings.push("Sin MP4 todavía: el job quedará en draft hasta que subas el MP4 desde el Editor.");
-      }
-      // El scheduled_for del clip es el registro visible de lo
-      // programado (la ejecución la manda el next_run_at del job).
-      // Se guarda el instante EFECTIVO (el pedido, o el ajustado
-      // al piso de 90 min) y se informa si hubo ajuste.
-      const effectiveScheduledForIso = effectiveScheduledForMs !== null && effectiveScheduledForMs !== undefined
-        ? new Date(effectiveScheduledForMs).toISOString()
-        : scheduledForIso;
-      if (effectiveScheduledForIso !== null) {
-        await env.DB.prepare("UPDATE clips SET scheduled_for = ?, updated_at = ? WHERE id = ? AND tenant_id = ?")
-          .bind(effectiveScheduledForIso, Date.now(), clipId, tenant)
-          .run();
-      }
-      return json({ ok: true, jobs: jobs.map((j) => ({ id: j.id, platform: j.platform, state: j.state, next_run_at: j.next_run_at })), blocked, warnings, manual: true, scheduled_for: effectiveScheduledForIso, scheduled_for_adjusted: scheduledForIso !== null && effectiveScheduledForIso !== scheduledForIso, republish });
+      return handlePublishClip(env, tenant, req, Number(publishMatch[1]), session.sub);
     }
 
     // --- Subida del MP4 a R2 ---
@@ -3599,6 +3452,184 @@ async function handleFetch(req: Request, env: Env, _ctx: ExecutionContext): Prom
             .first<{ r2_key: string }>();
       if (!row) return err("Este clip no tiene MP4 en R2.", 404);
       const obj = await env.CLIPS_BUCKET.get(row.r2_key);
+      if (!obj) return err("El MP4 ya no está en R2.", 404);
+      return new Response(obj.body, { headers: { "Content-Type": obj.httpMetadata?.contentType ?? "video/mp4" } });
+    }
+
+    // --- "SABÍAS QUE" (0046, 2026-11-30) --------------------------------
+    // Videos explicados narrados (máx. 60 s, vertical, voz Nandez/
+    // Adrian, plantilla Rubius). Misma auth de sesión que /api/clips
+    // (el tenant viene de la sesión, nunca del cuerpo).
+    // Estados: borrador -> en_revision -> listo -> en_cola ->
+    // publicado (o rechazado en cualquier punto antes de en_cola).
+    // La GUARDA "nada sin verificación" (orden 2026-11-30 13:02,
+    // reemplaza al sí por pieza): solo POST /:id/encolar crea jobs
+    // a mano, y solo desde listo; el ciclo del Worker solo encola
+    // un "sabías que" SOLO si está en `listo` CON verificación
+    // plano por plano aprobada y con sabias_que_auto_publish
+    // encendido (autoEnqueueSabiasQue en jobs.ts). Sin
+    // verificación aprobada no se encola nunca, ni a mano ni solo.
+    if (path === "/api/sabias-que" && method === "GET") {
+      const items = await listSabiasQue(env.DB, tenant, {
+        estado: url.searchParams.get("estado") ?? undefined,
+        idioma: url.searchParams.get("idioma") ?? undefined,
+        tipo: url.searchParams.get("tipo") ?? undefined,
+      });
+      return json({ ok: true, items: items.map(sabiasQueOut) });
+    }
+    if (path === "/api/sabias-que" && method === "POST") {
+      const body = await readJson(req);
+      const parsed = validateSabiasQueInput(body);
+      if (typeof parsed === "string") return err(parsed, 400);
+      // Dedup por fuente dentro del tenant (regla 2026-11-30
+      // 13:19): la misma fuente en el mismo idioma no se crea
+      // dos veces. El dedup ENTRE tenants lo hace el cerebro
+      // antes de crear el borrador.
+      const sameSource = await findSabiasQueBySource(
+        env.DB, tenant, parsed.fuente_url, parsed.idioma).catch(() => null);
+      if (sameSource) {
+        return err(`Fuente ya usada en otro sabías que: el #${sameSource.id} («${(sameSource.tema ?? "").slice(0, 60)}», ${sameSource.idioma}) tiene la misma fuente_url.`, 409);
+      }
+      const row = await createSabiasQue(env.DB, tenant, parsed);
+      await logWorkerEvent(env.DB, "sabias_que", `Sabías que #${row.id} creado en borrador («${row.tema.slice(0, 60)}», ${row.tipo}, ${row.idioma}).`, tenant);
+      return json({ ok: true, item: sabiasQueOut(row) }, 201);
+    }
+    // Descubridor: pasada manual (sin esperar al throttle del cron).
+    // La pasada del cron (scheduled) usa maybeRunSabiasQueDiscovery
+    // con su throttle; esta ruta fuerza la pasada (útil para probar
+    // que la clave de YouTube funciona antes de activar el cron).
+    if (path === "/api/sabias-que/discovery/run" && method === "POST") {
+      const result = await runSabiasQueDiscovery(env, tenant);
+      const settings = await getSettings(env.DB, tenant);
+      await saveSettings(env.DB, tenant, { ...settings, sabias_que_discovery_last_run: Date.now() }).catch(() => undefined);
+      return json({ ok: true, discovery: result });
+    }
+    const sabiasQueMatch = /^\/api\/sabias-que\/(\d+)$/.exec(path);
+    if (sabiasQueMatch && method === "GET") {
+      const row = await getSabiasQue(env.DB, Number(sabiasQueMatch[1]), tenant);
+      if (!row) return err("Sabías que no encontrado.", 404);
+      const jobs = await listSabiasQueJobs(env.DB, row.id, tenant);
+      return json({ ok: true, item: sabiasQueOut(row), jobs });
+    }
+    if (sabiasQueMatch && method === "PATCH") {
+      const id = Number(sabiasQueMatch[1]);
+      const row = await getSabiasQue(env.DB, id, tenant);
+      if (!row) return err("Sabías que no encontrado.", 404);
+      if (row.estado === "en_cola" || row.estado === "publicado") {
+        return err(`Un sabías que ${row.estado} no se edita: los jobs ya están en curso o publicados.`, 400);
+      }
+      const body = await readJson(req);
+      // Validar el conjunto resultante (no solo el parche): se
+      // reconstruye el cuerpo completo con los valores actuales y
+      // se valida igual que al crear (voz ligada al idioma, tipo
+      // válido, plataformas del idioma...).
+      const merged: Record<string, unknown> = {
+        tema: row.tema, tipo: row.tipo, idioma: row.idioma,
+        fuente_autor: row.fuente_autor, fuente_url: row.fuente_url, fuente_credito: row.fuente_credito,
+        guion: row.guion, voz: row.voz, video_r2_key: row.video_r2_key, verificacion: row.verificacion,
+        seo_title: row.seo_title, seo_description: row.seo_description, seo_tags: row.seo_tags,
+        score: row.score, seo_score: row.seo_score, platforms: parsePlatforms(row.platforms),
+        ...body,
+      };
+      const parsed = validateSabiasQueInput(merged);
+      if (typeof parsed === "string") return err(parsed, 400);
+      const updated = await updateSabiasQue(env.DB, id, tenant, {
+        tema: parsed.tema, tipo: parsed.tipo, idioma: parsed.idioma,
+        fuente_autor: parsed.fuente_autor, fuente_url: parsed.fuente_url, fuente_credito: parsed.fuente_credito,
+        guion: parsed.guion, voz: parsed.voz, video_r2_key: parsed.video_r2_key,
+        verificacion: parsed.verificacion, seo_title: parsed.seo_title,
+        seo_description: parsed.seo_description, seo_tags: parsed.seo_tags,
+        score: parsed.score, seo_score: parsed.seo_score, platforms: parsed.platforms,
+      });
+      if (!updated) return err("Sabías que no encontrado.", 404);
+      return json({ ok: true, item: sabiasQueOut(updated) });
+    }
+    const sabiasQueActionMatch = /^\/api\/sabias-que\/(\d+)\/(aprobar|rechazar|encolar)$/.exec(path);
+    if (sabiasQueActionMatch && method === "POST") {
+      const id = Number(sabiasQueActionMatch[1]);
+      const action = sabiasQueActionMatch[2] as "aprobar" | "rechazar" | "encolar";
+      const row = await getSabiasQue(env.DB, id, tenant);
+      if (!row) return err("Sabías que no encontrado.", 404);
+      if (action === "aprobar") {
+        // Aprobar = pasar a listo. Desde borrador hay que pasar
+        // por en_revision (revisión del guion + verificación plano
+        // por plano); desde en_revision, directo a listo.
+        const next: SabiasQueEstado = row.estado === "en_revision" ? "listo" : row.estado === "borrador" ? "en_revision" : row.estado;
+        if (row.estado !== "borrador" && row.estado !== "en_revision") {
+          return err(`No se puede aprobar un sabías que ${row.estado}.`, 400);
+        }
+        // Para llegar a listo (desde en_revision) el guion y la
+        // verificación plano por plano son obligatorios: sin ellos
+        // no hay nada que aprobar.
+        if (next === "listo" && (!row.guion.trim() || !row.verificacion.trim())) {
+          return err("Para aprobar hace falta el guion y la verificación plano por plano.", 400);
+        }
+        const updated = await setSabiasQueEstado(env.DB, id, tenant, next);
+        await logWorkerEvent(env.DB, "sabias_que", `Sabías que #${id} → ${next} («${row.tema.slice(0, 60)}»).`, tenant);
+        return json({ ok: true, item: sabiasQueOut(updated!) });
+      }
+      if (action === "rechazar") {
+        if (row.estado === "en_cola" || row.estado === "publicado") {
+          return err(`Un sabías que ${row.estado} no se rechaza: los jobs ya están en curso o publicados.`, 400);
+        }
+        const updated = await setSabiasQueEstado(env.DB, id, tenant, "rechazado");
+        await logWorkerEvent(env.DB, "sabias_que", `Sabías que #${id} rechazado («${row.tema.slice(0, 60)}»).`, tenant);
+        return json({ ok: true, item: sabiasQueOut(updated!) });
+      }
+      // Encolar: SOLO desde listo. Crea jobs kind='publish_sabias_que'
+      // (uno por plataforma según idioma) pasando por publishGate con
+      // los mismos límites que los clips (rolling, min_virality,
+      // min_seo, topes). Si NINGUNA plataforma pasa, el estado queda
+      // en listo y el motivo viene en blocked.
+      if (row.estado !== "listo") {
+        return err(`Solo se encola un sabías que listo (ahora: ${row.estado}).`, 400);
+      }
+      const body = await readJson(req).catch(() => ({} as Record<string, unknown>));
+      let platforms: PanelPlatform[] | undefined;
+      if (body.platforms !== undefined && body.platforms !== null) {
+        if (!Array.isArray(body.platforms)) return err("platforms debe ser una lista.", 400);
+        const list = (body.platforms as unknown[]).map((p) => String(p).trim());
+        for (const p of list) {
+          if (!(PANEL_PLATFORMS as readonly string[]).includes(p)) return err(`Plataforma inválida en platforms: ${p}.`, 400);
+        }
+        platforms = list as PanelPlatform[];
+      }
+      const { jobs, blocked, warnings } = await tryEnqueueSabiasQuePublish(env, tenant, row, { actor: session.sub, platforms });
+      if (jobs.length === 0) {
+        return err(`Ninguna plataforma pudo encolarse: ${blocked.join(" · ")}`, 400);
+      }
+      const updated = await setSabiasQueEstado(env.DB, id, tenant, "en_cola");
+      await logWorkerEvent(env.DB, "sabias_que", `Sabías que #${id} encolado en ${jobs.map((j) => j.platform).join(", ")} («${row.tema.slice(0, 60)}»).`, tenant);
+      return json({
+        ok: true,
+        item: sabiasQueOut(updated!),
+        jobs: jobs.map((j) => ({ id: j.id, platform: j.platform, state: j.state, next_run_at: j.next_run_at })),
+        blocked,
+        warnings,
+      });
+    }
+    // Subida del MP4 a R2 (mismo patrón que PUT /api/clips/:id/video).
+    const sabiasQueVideoMatch = /^\/api\/sabias-que\/(\d+)\/video$/.exec(path);
+    if (sabiasQueVideoMatch && method === "PUT") {
+      const id = Number(sabiasQueVideoMatch[1]);
+      const row = await getSabiasQue(env.DB, id, tenant);
+      if (!row) return err("Sabías que no encontrado.", 404);
+      if (row.estado === "publicado") return err("Un sabías que publicado no cambia de MP4.", 400);
+      const contentType = req.headers.get("Content-Type") ?? "";
+      if (!contentType.startsWith("video/")) return err("El archivo debe ser video/mp4.", 400);
+      const filename = url.searchParams.get("filename") || `sabias_que_${id}.mp4`;
+      const key = r2KeyForSabiasQue(id, filename, tenant);
+      const size = await uploadClipMp4(env, key, req.body as ReadableStream, contentType);
+      if (size > 128 * 1024 * 1024) return err("El video supera 128 MB (límite del Worker).", 400);
+      await updateSabiasQue(env.DB, id, tenant, { video_r2_key: key });
+      return json({ ok: true, r2_key: key, size, video_url: `/api/sabias-que/${id}/video` });
+    }
+    if (sabiasQueVideoMatch && method === "GET") {
+      const id = Number(sabiasQueVideoMatch[1]);
+      const row = await getSabiasQue(env.DB, id, tenant);
+      if (!row) return err("Sabías que no encontrado.", 404);
+      if (!row.video_r2_key) return err("Este sabías que no tiene MP4 en R2.", 404);
+      const obj = await env.CLIPS_BUCKET.get(row.video_r2_key);
       if (!obj) return err("El MP4 ya no está en R2.", 404);
       return new Response(obj.body, { headers: { "Content-Type": obj.httpMetadata?.contentType ?? "video/mp4" } });
     }
@@ -4793,6 +4824,17 @@ export default {
         // dice que toca (r.gate.revalidateDue); con su propio
         // catch: nunca bloquea el ciclo.
         if ((r.ran || r.gate.revalidateDue) && dispatchBudget.allow("revalidate")) await maybeDispatchRevalidate(env, tenant, event.scheduledTime).catch(() => {});
+        // Descubridor "SABÍAS QUE" (0046, 2026-11-30): búsqueda
+        // continua de temas (glitches, tutoriales, easter eggs,
+        // datos curiosos, secretos, trucos, actualizaciones) con
+        // su propio throttle (cada 3 h por defecto) y su propio
+        // interruptor en settings (por defecto OFF: sin
+        // YOUTUBE_API_KEY no hay nada que buscar). Los hallazgos
+        // entran como borradores: NUNCA se auto-encolan ni se
+        // auto-publican. Corre aunque el Worker esté parado (es
+        // solo lectura + candidatos, no publicación) y nunca
+        // tumba el ciclo: cualquier fallo queda en worker_events.
+        await maybeRunSabiasQueDiscovery(env, tenant, event.scheduledTime).catch(() => {});
         // Caducidad nocturna de eventos (A2, 03:00 Santiago):
         // borra eventos de más de 14 días en lotes pequeños, solo
         // si el día va frío (<70% del límite). Corre aunque el

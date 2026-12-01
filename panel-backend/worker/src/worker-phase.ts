@@ -9,9 +9,11 @@
 // ATASCADO sigue siendo SOLO el veredicto del validador
 // (worker-validate.ts): hay directos activos en GTA VI y aun así no
 // llega ningún clip en 60 min. La fase nunca cambia ese veredicto:
-// solo dice qué está pasando. Sin fase reciente no se inventa una:
-// se muestra la última con su edad, y si tiene más de 20 min se
-// marca desactualizada (un ciclo del cerebro son 15 min).
+// solo dice qué está pasando. "unknown_live" (no se pudo comprobar
+// si hay directos) tampoco es ATASCADO: no dispara su alerta.
+// Sin fase reciente no se inventa una: se muestra la última con su
+// edad, y si tiene más de 20 min se marca desactualizada (un ciclo
+// del cerebro son 15 min).
 import type { D1Database } from "./cloudflare";
 import type { Tenant } from "./auth";
 import { logWorkerEvent } from "./db";

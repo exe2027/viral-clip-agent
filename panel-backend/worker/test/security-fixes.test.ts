@@ -169,6 +169,15 @@ class FakeD1 {
     if (cols === "*") return rows;
     const countMatch = /^COUNT\(\*\) AS (\w+)$/i.exec(cols);
     if (countMatch) return [{ [countMatch[1] as string]: rows.length }];
+    // Agregado combinado COUNT + MIN (countPublishedLast24h,
+    // db.ts): publicados en 24 h + el más viejo de la ventana.
+    // Sin filas, el MIN es null.
+    const countMinMatch = /^COUNT\(\*\) AS (\w+),\s*MIN\((\w+)\) AS (\w+)$/i.exec(cols);
+    if (countMinMatch) {
+      const [, countAlias, minCol, minAlias] = countMinMatch as [string, string, string, string];
+      const vals = rows.map((r) => r[minCol]).filter((v): v is number => typeof v === "number");
+      return [{ [countAlias as string]: rows.length, [minAlias as string]: vals.length === 0 ? null : Math.min(...vals) }];
+    }
     // Agregados MAX/MIN (retryAtForGateBlock, F2): la subida más
     // reciente / más vieja de una ventana. Sin filas, null.
     const aggMatch = /^(MAX|MIN)\((\w+)\) AS (\w+)$/i.exec(cols);
@@ -503,17 +512,17 @@ const EVIL = "https://evil.example";
 // M1 — el gate se re-evalúa en ejecución
 // ---------------------------------------------------------------------------
 describe("M1 gate re-check en ejecución (dispatchPublishStep)", () => {
-  test("4º clip resto con 3/día ya cubierto → retry (reprogramado), no publica [F2]", async () => {
+  test("6º clip resto con 5/día ya cubierto → retry (reprogramado), no publica [F2]", async () => {
     const db = new FakeD1();
     seedAccount(db);
     db.seed("clips", clipRow({ id: 1 }));
-    // 3 publicados hoy hace 3 h (espaciamiento 2 h ya cumplido):
+    // 5 publicados hoy hace 3 h (espaciamiento 2 h ya cumplido):
     // el freno es el plan, no el espaciamiento.
     const today = santiagoDayKey();
     const postedAt = Date.now() - 3 * 3600_000;
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 5; i++) {
       db.seed("jobs", {
-        id: 90 + i, tenant_id: "sebastian", clip_id: 900 + i, platform: "tiktok",
+        id: 90 + i, tenant_id: "sebastian", kind: "publish", clip_id: 900 + i, platform: "tiktok",
         api_account_id: 10, state: "posted", language: "es", posted_day: today,
         updated_at: postedAt, created_at: postedAt,
       });
@@ -526,10 +535,10 @@ describe("M1 gate re-check en ejecución (dispatchPublishStep)", () => {
     // manda a draft: reprograma al momento en que la ventana de
     // 24 h libera (el posted más viejo + 24 h).
     expect(result.mode).toBe("retry");
-    // Plan 3 = rolling 3: el rolling se chequea antes que el plan (gate.ts:258),
+    // Plan 5 = rolling 5: el rolling se chequea antes que el plan (gate.ts:258),
     // así que el que frena es el rolling. El comportamiento (no publica) es el mismo.
     expect(String((result as { reason?: string }).reason ?? "")).toContain("tope rolling 24 h alcanzado");
-    expect(String((result as { reason?: string }).reason ?? "")).toContain("3/3");
+    expect(String((result as { reason?: string }).reason ?? "")).toContain("5/5");
     expect((result as { retryAtMs?: number }).retryAtMs).toBe(postedAt + 24 * 3600_000);
   });
 
@@ -560,19 +569,19 @@ describe("M1 gate re-check en ejecución (dispatchPublishStep)", () => {
 });
 
 describe("M1 gate re-check en runWorkerCycle", () => {
-  test("3 clips resto encolados con 3/día cubierto: los 3 se reprograman (retry), ninguno publica [F2]", async () => {
+  test("5 clips resto encolados con 5/día cubierto: los 5 se reprograman (retry), ninguno publica [F2]", async () => {
     const db = new FakeD1();
     seedAccount(db);
     db.seed("worker_state", { tenant_id: "sebastian", running: 1, started_at: 1, last_note: "", updated_at: 1 });
-    for (let i = 1; i <= 3; i++) {
+    for (let i = 1; i <= 5; i++) {
       db.seed("clips", clipRow({ id: i }));
       seedJob(db, { id: i, clip_id: i, created_at: 1000 + i });
     }
     const today = santiagoDayKey();
     const postedAt = Date.now() - 3 * 3600_000;
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 5; i++) {
       db.seed("jobs", {
-        id: 90 + i, tenant_id: "sebastian", clip_id: 900 + i, platform: "tiktok",
+        id: 90 + i, tenant_id: "sebastian", kind: "publish", clip_id: 900 + i, platform: "tiktok",
         api_account_id: 10, state: "posted", language: "es", posted_day: today,
         updated_at: postedAt, created_at: postedAt,
       });
@@ -582,9 +591,9 @@ describe("M1 gate re-check en runWorkerCycle", () => {
     const env = makeEnv(db, bucket);
     const r = await runWorkerCycle(env, "sebastian");
     expect(r.ran).toBe(true);
-    expect(r.processed).toBe(3);
+    expect(r.processed).toBe(5);
     const jobs = db.tables["jobs"] ?? [];
-    for (let i = 1; i <= 3; i++) {
+    for (let i = 1; i <= 5; i++) {
       const j = jobs.find((x) => x.id === i);
       // F2 (spec 2026-11-24): el freno transitorio (rolling) ya no
       // manda a draft: el job queda scheduled con next_run_at = el
@@ -596,7 +605,7 @@ describe("M1 gate re-check en runWorkerCycle", () => {
       expect(j?.next_run_at).toBe(postedAt + 24 * 3600_000);
       expect(String(j?.last_error ?? "")).toContain("tope rolling 24 h alcanzado");
     }
-    expect(jobs.filter((j) => j.state === "posted")).toHaveLength(3);
+    expect(jobs.filter((j) => j.state === "posted")).toHaveLength(5);
   });
 
   test("clip archivado en cola → el ciclo lo deja en draft", async () => {
@@ -865,6 +874,6 @@ describe("publishGate sin cambios", () => {
   test("61 s, SEO < 80 y tope diario siguen frenando igual (puerta única 45/80, P0 #3)", () => {
     expect(publishGate("tiktok", gateCtx({ clip: gateClip({ end_sec: 61 }) }))).toMatch(/duración/);
     expect(publishGate("tiktok", gateCtx({ seoScore: 79 }))).toMatch(/SEO 79/);
-    expect(publishGate("tiktok", gateCtx({ publishedToday: 3 }))).toMatch(/tope diario/);
+    expect(publishGate("tiktok", gateCtx({ publishedToday: 5 }))).toMatch(/tope diario/);
   });
 });

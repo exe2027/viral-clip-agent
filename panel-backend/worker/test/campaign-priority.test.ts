@@ -270,7 +270,7 @@ describe("buildDailyPlan — piso 3/día (SPEC piso-3-por-dia v2 §3)", () => {
     const eff = effectiveSettings({});
     const plan = buildDailyPlan({
       fecha: "2026-11-23",
-      accounts: [acc({ publishedToday: 0, publishedLast24h: 3, lastPublishedAtMs: null })],
+      accounts: [acc({ publishedToday: 0, publishedLast24h: 5, lastPublishedAtMs: null })], // rolling 5 lleno (CUOTAS 2026-11-30 13:18)
       queue: [clipInput(1, 95), clipInput(2, 90), clipInput(3, 85)],
       eff,
       nowMs: now,
@@ -292,5 +292,31 @@ describe("buildDailyPlan — piso 3/día (SPEC piso-3-por-dia v2 §3)", () => {
     });
     expect(plan.publicaciones).toHaveLength(0);
     expect(plan.alertas.join(" ")).not.toContain("piso");
+  });
+});
+
+describe("buildDailyPlan — auto_publish_top visible (2026-11-30 noche)", () => {
+  test("default ON: effectiveSettings({}).auto_publish_top es true y el plan lo trae, sin alerta de apagada", () => {
+    expect(effectiveSettings({}).auto_publish_top).toBe(true);
+    const plan = buildDailyPlan({
+      fecha: "2026-11-23",
+      accounts: [acc()],
+      queue: [clipInput(1, 95)],
+      eff: effectiveSettings({}),
+      nowMs: now,
+    });
+    expect(plan.auto_publish_top).toBe(true);
+    expect(plan.alertas.join(" ")).not.toContain("APAGADA");
+  });
+  test("apagado explícito: el plan trae auto_publish_top false y alerta APAGADA", () => {
+    const plan = buildDailyPlan({
+      fecha: "2026-11-23",
+      accounts: [acc()],
+      queue: [clipInput(1, 95)],
+      eff: effectiveSettings({ auto_publish_top: false }),
+      nowMs: now,
+    });
+    expect(plan.auto_publish_top).toBe(false);
+    expect(plan.alertas.join(" ")).toContain("Auto-publicación de tops APAGADA");
   });
 });

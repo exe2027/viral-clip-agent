@@ -464,6 +464,23 @@ def enrich_candidate(candidate, vcfg, runner=None, now=None, sleep=None):
         "channel_id": str(meta.get("channel_id") or ""),
         "uploader_id": str(meta.get("uploader_id") or ""),
     })
+    # Clasificador de tipos (2026-11-30, "sabías que"): solo con
+    # título + descripción (sin fotogramas ni transcripción aún):
+    # el puntaje de imagen es 0 y casi todo va al juez; la
+    # clasificación se rehace en process_candidate con la
+    # transcripción real. Nunca tumba el enriquecimiento.
+    try:
+        from .clasificador import classify_text
+        enriched["clasificacion"] = classify_text(
+            " ".join([str(candidate.get("title") or ""),
+                      str(meta.get("description") or "")]),
+            # La fuente es un streamer de la lista (permiso ya
+            # dado): fuente verificable. Sin ella, el clasificador
+            # es fail-closed y ningún hecho sale "real".
+            real={"fuente_verificable": True},
+            idioma=str(candidate.get("language") or "es"))
+    except Exception:  # noqa: BLE001 - sin clasificación, no tumba
+        enriched["clasificacion"] = None
     return enriched
 
 
@@ -656,6 +673,37 @@ def process_candidate(bridge, candidate, out_dir, cfg, vcfg, tenant,
         transcript, _info = transcribe_audio(
             segment, language=lang, cfg=cfg)
         no_speech = bool((transcript or {}).get("no_speech"))
+        # Clasificador de tipos (2026-11-30, "sabías que"): con la
+        # transcripción real del segmento. Este camino solo re-hace
+        # a rubius (webcam en la fuente, ver abajo): el formato
+        # siempre sale "clip" aquí, pero el TIPO queda registrado
+        # en el report: si el tipo es de "sabías que" y el hecho
+        # es verificable, el vídeo es candidato a rehacerse sin
+        # webcam + narración (ese render va por otro camino; este
+        # no lo produce). Nunca tumba el proceso.
+        report["clasificacion"] = None
+        try:
+            from .clasificador import (classify,
+                                       load_clasificador_config)
+            from .llm import get_llm_client
+            _ccfg = load_clasificador_config(cfg)
+            _llm = (get_llm_client()
+                    if _ccfg.get("juez_gemini") else None)
+            report["clasificacion"] = classify(
+                {
+                    "transcript": _transcript_text(transcript),
+                    "texto_pantalla": title,
+                    "visual": {},
+                    "chat": [],
+                    "has_webcam": True,
+                    "ai": {},
+                    "real": {"fuente_verificable": True},
+                    "idioma": lang,
+                },
+                llm_client=_llm, umbral=_ccfg["umbral"],
+                margen=_ccfg["margen_minimo"])
+        except Exception:  # noqa: BLE001 - sin clasificación, no tumba
+            report["clasificacion"] = None
         srt_path = os.path.join(cdir, "subs.srt")
         has_srt, _n = generate_srt(
             transcript, 0, duration, srt_path,

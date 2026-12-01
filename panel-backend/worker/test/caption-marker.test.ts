@@ -13,7 +13,7 @@
 // arreglo. Comprobado con mutación temporal de hasOwnClipMarker
 // (return false): los tests de helper y de los 4 puntos pasan a
 // rojo; al deshacer, verde (ver reporte del trabajo).
-import { describe, expect, test, afterEach } from "bun:test";
+import { describe, expect, test, afterEach, beforeEach } from "bun:test";
 import { Database } from "bun:sqlite";
 import { encryptCredential } from "../src/crypto";
 import type { D1Database, Env, R2Bucket } from "../src/cloudflare";
@@ -211,6 +211,25 @@ async function zFakeDbWithAccount(extra: string) {
 }
 
 describe("V4 — punto 1: dispatchPublishStep rechaza la marca propia antes de despachar", () => {
+  // El re-chequeo del gate corre ANTES que la marca: en el día
+  // libre rotativo de la cuenta (acc-3) el dispatch devuelve
+  // "retry" sin llegar al caption. Hoy (2026-11-30) ES día libre
+  // de acc-3, así que sin congelar la hora estos 3 tests fallan
+  // 1 día de cada 7. Se congela a un sábado que no es día libre
+  // (2026-11-21 12:30 Santiago, como SLOT_NOW_MS en
+  // clip-language): el día libre es determinista por cuenta +
+  // semana, así que congelado el resultado no depende del día
+  // real en que corre la suite.
+  const FROZEN_NOW_MS = Date.UTC(2026, 10, 21, 15, 30, 0);
+  let realNow: () => number;
+  beforeEach(() => {
+    realNow = Date.now;
+    Date.now = () => FROZEN_NOW_MS;
+  });
+  afterEach(() => {
+    Date.now = realNow;
+  });
+
   test("caption con [clip:7] del propio clip 7 → error no reintentable, sin llamar a ninguna plataforma", async () => {
     const db = await zFakeDbWithAccount(JSON.stringify({ via: "zernio", account_id: Z_ACCOUNT_ID }));
     const env = { ...zFakeEnv(), DB: db, CREDENTIAL_ENCRYPTION_KEY: Z_KEY } as unknown as Env;

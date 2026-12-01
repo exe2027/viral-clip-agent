@@ -261,7 +261,7 @@ async function doLogin(ev) {
 }
 
 // --- Tabs con hash ---
-const TAB_NAMES = ["worker", "onboarding", "cola", "subidos", "cuentas", "editor", "canales", "tracking", "analiticas", "engagement", "usuarios", "influencers", "fuentes", "avisos", "ajustes"];
+const TAB_NAMES = ["worker", "onboarding", "cola", "sabiasque", "subidos", "cuentas", "editor", "canales", "tracking", "analiticas", "engagement", "usuarios", "influencers", "fuentes", "avisos", "ajustes"];
 function switchTab(name, fromHash) {
   if (!TAB_NAMES.includes(name)) name = "worker";
   if (name !== "ajustes" && currentTab === "ajustes" && settingsDirty) {
@@ -289,9 +289,10 @@ function switchTab(name, fromHash) {
 async function loadTab(name) {
   try {
     if (name !== "editor") stopEditorVideo();
-    if (name === "worker") { await loadWorker(); await checkOnboardingBanner(); }
+    if (name === "worker") { await loadWorker(); await loadCounters(); await checkOnboardingBanner(); }
     if (name === "onboarding") await loadOnboarding();
     if (name === "cola") await loadClips();
+    if (name === "sabiasque") await loadSabiasQue();
     if (name === "subidos") await loadPublished();
     if (name === "cuentas") { switchCuentasSubtab("apis", false); await loadDailyValidationHeader(); await loadSocialAccounts(); await loadAccounts(); }
     if (name === "editor") await loadEditor();
@@ -421,6 +422,9 @@ async function loadWorker() {
       `<li><span class="dot ${i === 0 ? (s.running ? "ok" : "") : ""}" aria-hidden="true"></span><time datetime="${new Date(Number(a.at)).toISOString()}">${fmtDate(a.at)}</time><span class="tl-kind">${esc(a.kind)}</span> <span class="tl-msg">— ${esc(a.message)}</span></li>`).join("")
       : `<li class="empty-state"><b>Sin actividad todavía.</b><br><span class="dim">Cuando el Worker haga algo, aparecerá aquí con su fecha y hora. Ejecuta un ciclo o inicia el Worker para ver la primera actividad.</span></li>`;
     await loadJobs();
+    // Contador "Hoy": se actualiza con cada refresco del inicio
+    // (carga, botón Actualizar y refresco de 60 s).
+    await loadCounters();
   } catch (e) {
     list.setAttribute("aria-busy", "false");
     renderWorkerState("offline", null, $("wNote").textContent);
@@ -438,8 +442,15 @@ async function loadJobs() {
     const jobs = data.jobs || [];
     setDashMetric("dashMetricJobs", String(jobs.length));
     list.setAttribute("aria-busy", "false");
-    list.innerHTML = jobs.length ? jobs.map((j) =>
-      `<li><span class="dot" aria-hidden="true"></span><time>${fmtDate(j.created_at)}</time><span class="tl-kind">${esc(j.kind || "")}${j.platform ? " / " + esc(j.platform) : ""}</span> <span class="tl-msg">— ${esc(j.state || "")}${j.last_error ? ": " + esc(j.last_error) : ""}</span></li>`).join("")
+    // P0 (2026-11-27, visibilidad): mostrar la próxima ejecución
+    // (next_run_at, la trae /api/jobs) y marcar VENCIDO un job
+    // scheduled/processing cuya hora ya pasó: antes un job vencido
+    // era indistinguible de uno en espera.
+    list.innerHTML = jobs.length ? jobs.map((j) => {
+      const overdue = (j.state === "scheduled" || j.state === "processing") && j.next_run_at && j.next_run_at < Date.now();
+      const nextTxt = j.next_run_at ? ` · próxima: ${fmtDate(j.next_run_at)}${overdue ? " (VENCIDO)" : ""}` : "";
+      return `<li><span class="dot" aria-hidden="true"></span><time>${fmtDate(j.created_at)}</time><span class="tl-kind">${esc(j.kind || "")}${j.platform ? " / " + esc(j.platform) : ""}</span> <span class="tl-msg">— ${esc(j.state || "")}${j.last_error ? ": " + esc(j.last_error) : ""}${nextTxt}</span></li>`;
+    }).join("")
       : `<li class="empty-state"><b>Sin jobs todavía.</b><br><span class="dim">Cuando se encole una publicación, aparecerá aquí.</span></li>`;
   } catch (e) {
     list.setAttribute("aria-busy", "false");
@@ -987,6 +998,168 @@ async function loadClips() {
     showMsg(e.message, "err");
   }
 }
+// --- Sabías que (0046, 2026-11-30) --------------------------------------
+// Lista con filtros, detalle con guion + verificación plano por plano,
+// acciones aprobar/rechazar/encolar y estado de publicación por
+// plataforma (jobs). Sigue el patrón de la pestaña Cola.
+const SQ_TIPO_LABEL = { tutorial: "Tutorial", easter_egg: "Easter egg", bug_glitch: "Bug / glitch", dato_curioso: "Dato curioso", secreto: "Secreto", truco: "Truco", actualizacion: "Actualización" };
+const SQ_ESTADO_LABEL = { borrador: "Borrador", en_revision: "En revisión", listo: "Listo", en_cola: "En cola", publicado: "Publicado", rechazado: "Rechazado" };
+let selectedSabiasQueId = null;
+let sabiasQueById = new Map();
+function sqFilters() {
+  const q = new URLSearchParams();
+  const e = $("sq-filter-estado").value, l = $("sq-filter-idioma").value, t = $("sq-filter-tipo").value;
+  if (e) q.set("estado", e);
+  if (l) q.set("idioma", l);
+  if (t) q.set("tipo", t);
+  const s = q.toString();
+  return s ? "?" + s : "";
+}
+async function loadSabiasQue() {
+  const list = $("sqList");
+  list.setAttribute("aria-busy", "true");
+  list.innerHTML = skeletons(3, 80);
+  try {
+    const data = await api("/api/sabias-que" + sqFilters());
+    const items = data.items || [];
+    sabiasQueById.clear();
+    items.forEach((it) => sabiasQueById.set(it.id, it));
+    list.setAttribute("aria-busy", "false");
+    if (!items.length) {
+      list.innerHTML = `<div class="empty-state"><h3>Sin sabías que</h3><p class="dim">Crea uno a mano abajo o deja que el descubridor traiga candidatos como borradores.</p></div>`;
+      return;
+    }
+    list.innerHTML = items.map((it) => `
+      <div class="queue-item" role="button" tabindex="0" data-sq="${it.id}">
+        <div class="queue-item-main">
+          <b>${esc(it.tema)}</b>
+          <span class="dim">${esc(SQ_TIPO_LABEL[it.tipo] || it.tipo)} · ${it.idioma === "en" ? "Inglés (Adrian)" : "Español (Nandez)"} · ${esc(it.fuente_autor || "sin fuente")}</span>
+        </div>
+        <span class="pill">${esc(SQ_ESTADO_LABEL[it.estado] || it.estado)}</span>
+        ${it.score !== null && it.score !== undefined ? `<span class="score-ring">${esc(String(it.score))}</span>` : ""}
+      </div>`).join("");
+    list.querySelectorAll("[data-sq]").forEach((el) => {
+      el.addEventListener("click", () => selectSabiasQue(Number(el.dataset.sq)));
+      el.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); selectSabiasQue(Number(el.dataset.sq)); } });
+    });
+  } catch (e) {
+    list.setAttribute("aria-busy", "false");
+    list.innerHTML = `<p><b>No se pudo cargar Sabías que.</b></p><p class="dim">${esc(e.message)}</p><button type="button" id="sqRetry">Reintentar</button>`;
+    $("sqRetry").addEventListener("click", loadSabiasQue);
+    showMsg(e.message, "err");
+  }
+}
+async function selectSabiasQue(id) {
+  selectedSabiasQueId = id;
+  const card = $("sqDetailCard");
+  card.classList.remove("hidden");
+  card.setAttribute("aria-busy", "true");
+  try {
+    const data = await api("/api/sabias-que/" + id);
+    const it = data.item;
+    sabiasQueById.set(it.id, it);
+    $("sqTitle").textContent = it.tema;
+    $("sqScoreRing").textContent = it.score !== null && it.score !== undefined ? String(it.score) : "—";
+    const jobs = data.jobs || [];
+    const jobHtml = jobs.length
+      ? jobs.map((j) => `<div class="queue-item"><div class="queue-item-main"><b>${esc(j.platform || "?")}</b><span class="dim">${esc(j.state)}${j.last_error ? " — " + esc(j.last_error) : ""}</span></div>${j.evidence_url ? `<a href="${esc(j.evidence_url)}" target="_blank" rel="noopener">Ver</a>` : ""}</div>`).join("")
+      : `<p class="dim">Sin jobs todavía. ${it.estado === "listo" ? "Encola para crearlos." : it.estado === "en_cola" ? "En cola: los jobs se crean al encolar." : ""}</p>`;
+    $("sqDetail").innerHTML = `
+      <p><span class="pill">${esc(SQ_ESTADO_LABEL[it.estado] || it.estado)}</span> ${esc(SQ_TIPO_LABEL[it.tipo] || it.tipo)} · ${it.idioma === "en" ? "Inglés · voz Adrian" : "Español · voz Nandez"}</p>
+      <p class="dim">Fuente: ${it.fuente_url ? `<a href="${esc(it.fuente_url)}" target="_blank" rel="noopener">${esc(it.fuente_autor || it.fuente_url)}</a>` : esc(it.fuente_autor || "sin fuente")}</p>
+      ${it.fuente_credito ? `<p class="dim">Crédito: ${esc(it.fuente_credito)}</p>` : ""}
+      <p class="dim">MP4: ${it.video_r2_key ? `<span class="pill ok">subido</span> <span class="mono">${esc(it.video_r2_key)}</span>` : `<span class="pill">sin MP4</span> — súbelo abajo antes de encolar`}</p>
+      ${it.seo_title ? `<p><b>SEO:</b> ${esc(it.seo_title)}</p><p class="dim">${esc(it.seo_description || "")}</p>` : ""}`;
+    $("sqGuion").textContent = it.guion || "(sin guion todavía)";
+    $("sqVerificacion").textContent = it.verificacion || "(sin verificación todavía)";
+    $("sqJobs").innerHTML = jobHtml;
+    $("sqBtnAprobar").disabled = !(it.estado === "borrador" || it.estado === "en_revision");
+    $("sqBtnEncolar").disabled = it.estado !== "listo";
+    $("sqBtnRechazar").disabled = it.estado === "en_cola" || it.estado === "publicado";
+    $("sqTitle").focus();
+  } catch (e) {
+    showMsg(e.message, "err");
+  } finally {
+    card.setAttribute("aria-busy", "false");
+  }
+}
+async function sqAction(action) {
+  if (!selectedSabiasQueId) return;
+  const btn = action === "aprobar" ? $("sqBtnAprobar") : action === "encolar" ? $("sqBtnEncolar") : $("sqBtnRechazar");
+  setLoading(btn, true, "…");
+  try {
+    const data = await api(`/api/sabias-que/${selectedSabiasQueId}/${action}`, { method: "POST", body: JSON.stringify({}) });
+    const estado = data.item ? data.item.estado : "";
+    showMsg(action === "encolar"
+      ? `Encolado en ${(data.jobs || []).map((j) => j.platform).join(", ")}.${data.blocked && data.blocked.length ? " Frenos: " + data.blocked.join(" · ") : ""}`
+      : `Sabías que → ${estado}.`, "ok");
+    await loadSabiasQue();
+    await selectSabiasQue(selectedSabiasQueId);
+  } catch (e) {
+    showMsg(e.message, "err");
+  } finally {
+    setLoading(btn, false);
+  }
+}
+async function submitSabiasQue(ev) {
+  ev.preventDefault();
+  const btn = $("sq-submit");
+  setLoading(btn, true, "Creando…");
+  $("sq-error").hidden = true;
+  $("sq-result").hidden = true;
+  try {
+    const data = await api("/api/sabias-que", {
+      method: "POST",
+      body: JSON.stringify({
+        tema: $("sq-tema").value.trim(),
+        tipo: $("sq-tipo").value,
+        idioma: $("sq-idioma").value,
+        fuente_autor: $("sq-fuente-autor").value.trim(),
+        fuente_url: $("sq-fuente-url").value.trim(),
+        guion: $("sq-guion").value.trim(),
+        verificacion: $("sq-verificacion").value.trim(),
+      }),
+    });
+    $("sq-result").hidden = false;
+    $("sq-result").textContent = `Creado en borrador (#${data.item.id}).`;
+    $("sqCreateForm").reset();
+    showMsg("Sabías que creado en borrador.", "ok");
+    await loadSabiasQue();
+  } catch (e) {
+    $("sq-error").hidden = false;
+    $("sq-error").textContent = e.message;
+    showMsg(e.message, "err");
+  } finally {
+    setLoading(btn, false);
+  }
+}
+function uploadSabiasQueVideo() {
+  if (!selectedSabiasQueId) return;
+  const f = $("sqVideoFile").files[0];
+  if (!f) { showMsg("Elige un archivo MP4 primero.", "err"); $("sqVideoFile").focus(); return; }
+  const btn = $("sqBtnUpload");
+  setLoading(btn, true, "Subiendo…");
+  const xhr = new XMLHttpRequest();
+  xhr.open("PUT", API + "/api/sabias-que/" + selectedSabiasQueId + "/video?filename=" + encodeURIComponent(f.name), true);
+  xhr.withCredentials = true;
+  xhr.setRequestHeader("Content-Type", f.type || "video/mp4");
+  { const h = authHeaders(); if (h.Authorization) xhr.setRequestHeader("Authorization", h.Authorization); }
+  xhr.onload = () => {
+    setLoading(btn, false);
+    if (xhr.status === 401) { showLogin(); showMsg("Sesión caducada, entra de nuevo.", "err"); return; }
+    if (xhr.status < 200 || xhr.status >= 300) {
+      let m = "HTTP " + xhr.status;
+      try { const d = JSON.parse(xhr.responseText); if (d.error) m = d.error; } catch {}
+      showMsg(m, "err");
+      return;
+    }
+    showMsg("MP4 subido.", "ok");
+    selectSabiasQue(selectedSabiasQueId);
+  };
+  xhr.onerror = () => { setLoading(btn, false); showMsg("No se pudo subir el MP4.", "err"); };
+  xhr.send(f);
+}
+
 function renderBrakes() {
   const box = $("clipBrakes");
   const list = $("brakeList");
@@ -1065,7 +1238,12 @@ async function publishSelected() {
     const r = await api("/api/clips/" + selectedClipId + "/publish", { method: "POST", body: JSON.stringify({ force_now: true }) });
     currentBlocked = r.blocked || [];
     const warnings = r.warnings || [];
-    showMsg("Encolado: " + (r.jobs || []).map((j) => j.platform + " (" + j.state + ")").join(", ") + (currentBlocked.length ? " · Frenado: " + currentBlocked.join(" · ") : "") + (warnings.length ? " · Publicado a mano pese al freno: " + warnings.join(" · ") : ""), "info");
+    // P0 (2026-11-27, MP4 visible): un aviso "Sin MP4" se muestra
+    // como error persistente (con botón de cierre), no como info
+    // que se borra a los 5 s: antes el usuario no veía que el job
+    // quedaba en draft por falta de MP4.
+    const pubMsg = "Encolado: " + (r.jobs || []).map((j) => j.platform + " (" + j.state + ")").join(", ") + (currentBlocked.length ? " · Frenado: " + currentBlocked.join(" · ") : "") + (warnings.length ? " · Publicado a mano pese al freno: " + warnings.join(" · ") : "");
+    showMsg(pubMsg, /Sin MP4/.test(pubMsg) ? "err" : "info");
     await selectClip(selectedClipId, { keepBrakes: true, noScroll: true });
     if (!currentBlocked.length) {
       $("clipBrakes").classList.remove("hidden");
@@ -2115,7 +2293,10 @@ async function publishFromEditor() {
     const r = await api("/api/clips/" + selectedClipId + "/publish", { method: "POST", body: JSON.stringify({ force_now: true }) });
     const blocked = r.blocked || [];
     const warnings = r.warnings || [];
-    showMsg("Encolado: " + (r.jobs || []).map((j) => j.platform + " (" + j.state + ")").join(", ") + (blocked.length ? " · Frenado: " + blocked.join(" · ") : "") + (warnings.length ? " · Publicado a mano pese al freno: " + warnings.join(" · ") : ""), "info");
+    // P0 (2026-11-27, MP4 visible): igual que en publishSelected:
+    // un aviso "Sin MP4" persiste como error, no se borra a los 5 s.
+    const edMsg = "Encolado: " + (r.jobs || []).map((j) => j.platform + " (" + j.state + ")").join(", ") + (blocked.length ? " · Frenado: " + blocked.join(" · ") : "") + (warnings.length ? " · Publicado a mano pese al freno: " + warnings.join(" · ") : "");
+    showMsg(edMsg, /Sin MP4/.test(edMsg) ? "err" : "info");
     await loadEditor();
     renderEditorBrakes(blocked);
   } catch (e) { showMsg(e.message, "err"); }
@@ -2442,7 +2623,7 @@ async function loadChannels() {
         <div><dt>Cuenta API</dt><dd>${hasData ? channelAccountHtml(ch) : `<span class="dim">No se pudieron cargar las cuentas API.</span>`}</dd></div>
         <div><dt>Cuota de hoy</dt><dd>${hasData ? `Usada hoy: ${ch.used_today} · Restante: ${ch.remaining_today} · Tope: ${ch.daily_cap} al día (por idioma: ES y EN tienen su propio tope)` : "Usada hoy: sin datos · Restante: sin datos · Tope: sin datos"}</dd></div>
         <div><dt>Publicados</dt><dd>${hasData ? `Total: ${ch.published_total} · Últimos 7 días: ${ch.published_last_7d}` : "Total: sin datos · Últimos 7 días: sin datos"}</dd></div>
-        <div><dt>Ventana de publicación</dt><dd>${hasData ? `${esc(ch.publish_window)} (hora de Chile) · Espaciamiento mínimo: ${ch.min_spacing_hours} h entre subidas · Rolling 24 h: máx ${ch.rolling_24h_max ?? 3} por cuenta` : "Franjas Chile 12:00–14:00, 18:00–20:00, 21:00–23:00 · Espaciamiento mínimo: 3 h (YouTube 4 h) entre subidas · Rolling 24 h: máx 3 por cuenta"}</dd></div>
+        <div><dt>Ventana de publicación</dt><dd>${hasData ? `${esc(ch.publish_window)} (hora de Chile) · Espaciamiento mínimo: ${ch.min_spacing_hours} h entre subidas · Rolling 24 h: máx ${ch.rolling_24h_max ?? 5} por cuenta` : "Franjas Chile 12:00–14:00, 18:00–20:00, 21:00–23:00 · Espaciamiento mínimo: 3 h (YouTube 4 h) entre subidas · Rolling 24 h: máx 5 por cuenta"}</dd></div>
       </dl>
       <p class="dim channel-note">${hasData ? esc(ch.health_note || "Sin datos de salud para este canal. El Worker aún no expone la salud por plataforma.") : "Sin datos de salud para este canal. Cuando el Worker exponga la salud por plataforma, aparecerá aquí la última comprobación, los errores y la última publicación."}</p>
       <div class="row"><button type="button" class="ghost" data-goto-cuentas>Ir a Cuentas</button></div>
@@ -3069,6 +3250,8 @@ function fillSettingsForm(s) {
   $("set-require-preview").value = rp === true ? "true" : rp === false ? "false" : "";
   const apt = s.auto_publish_top;
   $("set-auto-publish-top").value = apt === true ? "true" : apt === false ? "false" : "";
+  const sqap = s.sabias_que_auto_publish;
+  $("set-sabias-que-auto-publish").value = sqap === true ? "true" : sqap === false ? "false" : "";
   const eng = s.engagement_enabled;
   $("set-engagement-enabled").value = eng === true ? "true" : eng === false ? "false" : "";
   const wmEn = s.watermark_enabled;
@@ -3124,6 +3307,8 @@ function formToSettings() {
   if (rp !== "") out.require_preview = rp === "true";
   const apt = $("set-auto-publish-top").value;
   if (apt !== "") out.auto_publish_top = apt === "true";
+  const sqap = $("set-sabias-que-auto-publish").value;
+  if (sqap !== "") out.sabias_que_auto_publish = sqap === "true";
   const eng = $("set-engagement-enabled").value;
   if (eng !== "") out.engagement_enabled = eng === "true";
   const wmEn = $("set-watermark-enabled").value;
@@ -3338,6 +3523,42 @@ async function loadMaturity() {
   } catch (e) {
     list.setAttribute("aria-busy", "false");
     list.innerHTML = `<p><b>No se pudo cargar el estado de las cuentas.</b></p><p class="dim">${esc(e.message)}</p>`;
+  }
+}
+// --- Contador "Hoy" (2026-11-30, GET /api/counters) ---
+// Cuántos vídeos se subieron en las últimas 24 h y cuántos quedan
+// por subir, por plataforma + idioma y por cola (clips y
+// "sabías que" por separado). Solo lectura: no encola nada.
+async function loadCounters() {
+  const box = $("countersBox");
+  if (!box) return;
+  box.setAttribute("aria-busy", "true");
+  box.innerHTML = `<p class="dim">Cargando contador…</p>`;
+  try {
+    const d = await api("/api/counters");
+    const channels = d.channels || [];
+    const t = d.totals || {};
+    const tot = (q) => {
+      const x = t[q] || { published: 0, floor: 0, cap: 0, remaining_to_floor: 0, remaining_to_cap: 0 };
+      return `${esc(String(x.published))} subidos · faltan ${esc(String(x.remaining_to_floor))} para el mínimo (${esc(String(x.floor))}) · ${esc(String(x.remaining_to_cap))} hasta el tope (${esc(String(x.cap))})`;
+    };
+    box.innerHTML =
+      `<p><b>Total clips:</b> ${tot("clips")}</p>` +
+      `<p><b>Total “sabías que”:</b> ${tot("sabias_que")}</p>` +
+      `<p><b>Total (clips + “sabías que”):</b> ${tot("combined")}</p>` +
+      (channels.length
+        ? `<div>${channels.map((c) => {
+            const row = (q, name) => {
+              const x = (c.queues || {})[q] || { published: 0, floor: 0, cap: 0, remaining_to_floor: 0, remaining_to_cap: 0 };
+              return `<p class="dim user-meta">${esc(name)}: ${esc(String(x.published))}/${esc(String(x.floor))}–${esc(String(x.cap))} · faltan ${esc(String(x.remaining_to_floor))} para el mínimo, ${esc(String(x.remaining_to_cap))} hasta el tope</p>`;
+            };
+            return `<div class="user-row"><div class="user-text"><p class="user-name">${esc(c.label || "")}</p>${row("clips", "Clips")}${row("sabias_que", "“Sabías que”")}</div></div>`;
+          }).join("")}</div>`
+        : `<p class="dim">Sin cuentas conectadas ni publicaciones en las últimas 24 h.</p>`);
+  } catch (e) {
+    box.innerHTML = `<p><b>No se pudo cargar el contador.</b></p><p class="dim">${esc(e.message)}</p>`;
+  } finally {
+    box.setAttribute("aria-busy", "false");
   }
 }
 // --- Plan de hoy (reglas 2026-11-19, GET /api/daily-plan) ---
@@ -3671,6 +3892,7 @@ $("btnUpload").addEventListener("click", uploadSelected);
 // America/Santiago; al pulsar se calcula con GET /api/daily-plan.
 $("dailyPlanDate").value = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Santiago", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
 $("btnDailyPlan").addEventListener("click", loadDailyPlan);
+$("btnCounters").addEventListener("click", loadCounters);
 // Crear clip a mano (Cola): el formulario se carga (influencers +
 // cuentas) la primera vez que se abre; el idioma re-filtra las
 // plataformas por cuenta conectada.
@@ -3687,6 +3909,31 @@ $("btnCloseDetail").addEventListener("click", () => {
   currentBlocked = [];
   const btn = id ? document.querySelector(`[data-clip="${id}"]`) : null;
   if (btn) btn.focus();
+});
+// --- Sabías que (0046) ---
+$("sq-filter-estado").addEventListener("change", loadSabiasQue);
+$("sq-filter-idioma").addEventListener("change", loadSabiasQue);
+$("sq-filter-tipo").addEventListener("change", loadSabiasQue);
+$("sq-refresh").addEventListener("click", loadSabiasQue);
+$("sq-discovery-run").addEventListener("click", async () => {
+  const btn = $("sq-discovery-run");
+  setLoading(btn, true, "Buscando…");
+  try {
+    const r = await api("/api/sabias-que/discovery/run", { method: "POST", body: JSON.stringify({}) });
+    const d = r.discovery || {};
+    showMsg(d.ran ? `Descubridor: ${d.found} hallazgos, ${d.inserted} candidatos nuevos, ${d.skippedDup} duplicados.${d.error ? " Aviso: " + d.error : ""}` : "Descubridor sin correr.", d.error ? "err" : "ok");
+    await loadSabiasQue();
+  } catch (e) { showMsg(e.message, "err"); }
+  finally { setLoading(btn, false); }
+});
+$("sqCreateForm").addEventListener("submit", submitSabiasQue);
+$("sqBtnAprobar").addEventListener("click", () => sqAction("aprobar"));
+$("sqBtnEncolar").addEventListener("click", () => sqAction("encolar"));
+$("sqBtnRechazar").addEventListener("click", () => sqAction("rechazar"));
+$("sqBtnUpload").addEventListener("click", uploadSabiasQueVideo);
+$("sqBtnCloseDetail").addEventListener("click", () => {
+  $("sqDetailCard").classList.add("hidden");
+  selectedSabiasQueId = null;
 });
 // --- Fase 2: Editor / Canales / Tracking / Analíticas ---
 $("btnOpenEditor").addEventListener("click", () => { if (selectedClipId) switchTab("editor"); });

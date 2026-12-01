@@ -126,7 +126,12 @@ describe("facebook: reconciliación del offset con el servidor", () => {
     expect(r.mode).toBe("processing");
     expect(ruploadCalls).toHaveLength(1);
     expect(ruploadCalls[0].offsetHeader).toBe("0");
-    expect(ruploadCalls[0].bodyLen).toBe(CHUNK);
+    // Estrategia 2026-11-20 (job 8 clip 11: el trozo fijo de 8 MB
+    // lo rechazó Meta con "Partial request"): el POST lleva el
+    // RESTO del archivo (offset → EOF), no un trozo fijo. Desde 0
+    // son los 9 MB; el servidor confirma 8 MB (end_offset) y el
+    // paso avanza a offset CHUNK para el resto.
+    expect(ruploadCalls[0].bodyLen).toBe(TOTAL);
     if (r.mode !== "processing") throw new Error("modo inesperado");
     expect(r.resumeData).toMatchObject({ offset: CHUNK });
   });
@@ -190,9 +195,10 @@ describe("facebook: reconciliación del offset con el servidor", () => {
     expect(msg).toContain("servidor: http 200 offset 0");
   });
 
-  test("camino feliz multi-chunk: chunk 1 y chunk 2 hasta finish", async () => {
+  test("camino feliz: resto del archivo en 2 pasos (servidor confirma 8 MB, luego 200 + confirmación → finish)", async () => {
     const bucket = new FakeR2Range(new Uint8Array(TOTAL));
-    // Chunk 1 (offset 0, sin reconciliación).
+    // Paso 1 (offset 0, sin reconciliación): el POST lleva el
+    // resto (9 MB); el servidor confirma 8 MB (end_offset).
     const first = makeCtx({ step: "upload", videoId: "VID1", offset: 0, totalBytes: TOTAL }, bucket);
     installFetch({
       statusQueue: [],
@@ -202,10 +208,12 @@ describe("facebook: reconciliación del offset con el servidor", () => {
     expect(r1.mode).toBe("processing");
     if (r1.mode !== "processing") throw new Error("modo inesperado");
     expect(r1.resumeData).toMatchObject({ offset: CHUNK });
-    // Chunk 2 (offset 8388608, el servidor confirma): 200 → finish.
+    // Paso 2 (offset 8388608, el servidor confirma): el POST lleva
+    // el resto (1 MB) y el 200 sin end_offset exige confirmación
+    // del servidor — la 2ª respuesta de status dice TOTAL → finish.
     const second = makeCtx({ step: "upload", videoId: "VID1", offset: CHUNK, totalBytes: TOTAL }, bucket);
     const { ruploadCalls } = installFetch({
-      statusQueue: [CHUNK],
+      statusQueue: [CHUNK, TOTAL],
       rupload: (offset) => {
         expect(offset).toBe(String(CHUNK));
         return { status: 200, body: {} };

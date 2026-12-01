@@ -136,12 +136,26 @@ WHOOSH_AT_PUNCH = True
 GAME_ZOOM_FACTOR = 1.15
 GAME_ZOOM_WINDOW = (18, 24)
 # Subtitulos palabra por palabra sobre el gameplay.
+# OJO (correccion del usuario 2026-11-30 19:49): esto es SOLO para
+# rubius CON webcam (clips). En rubius_sin_webcam ("sabias que")
+# los subtitulos NO van sobre el gameplay: van BAJO el video, en
+# la banda y 1720-1820, fuera del gameplay (que termina ~1264) y
+# del banner (811-1099). Ver SUBS_*_SIN_WEBCAM y
+# make_word_ass_sin_webcam(); en v7-v10 salian AL MEDIO (y 900-1020,
+# tapando al personaje) y el usuario lo corrigio.
 SUBS_FONT = "Arial Black"
 SUBS_FONT_SIZE = 100  # px reales (medido: "QUE" 234 px -> ~100)
 SUBS_OUTLINE = 10  # px reales (contorno negro grueso)
 SUBS_ALIGN = 8  # arriba, centrado
 SUBS_MARGIN_V = 900  # zona y 900-1020 (parte superior del gameplay)
 SUBS_MIN_WORD_S = 0.22  # piso de legibilidad por palabra
+# Subtitulos "sabias que" (sin webcam): BAJO el video, nunca sobre
+# el gameplay. Alignment 2 = abajo, centrado; MarginV 100 con letra
+# 100 px -> texto y ~1720-1820 (1920-100-100). La banda esta en el
+# fondo desenfocado bajo el gameplay 16:9 (y 656-1264), no tapa nada.
+SUBS_ALIGN_SIN_WEBCAM = 2  # abajo, centrado
+SUBS_MARGIN_V_SIN_WEBCAM = 100  # zona y ~1720-1820, bajo el gameplay
+SUBS_ZONE_SIN_WEBCAM = (1720, 1820)  # replica config.yaml (subs_zone)
 
 
 def load_rubius_recipe(cfg=None):
@@ -335,12 +349,18 @@ def make_word_ass(
     outline=SUBS_OUTLINE,
     max_end=None,
     banner_show=BANNER_SHOW,
+    align=SUBS_ALIGN,
+    margin_v=SUBS_MARGIN_V,
 ):
     """ASS palabra por palabra (UNA palabra a la vez, blanca).
 
-    Estilo rubius: Arial Black 100 px reales, contorno negro
-    grueso (10), BLANCA, centrada ARRIBA (Alignment 8,
-    MarginV 900: y 900-1020, parte superior del gameplay).
+    Estilo rubius (CON webcam): Arial Black 100 px reales,
+    contorno negro grueso (10), BLANCA, centrada ARRIBA
+    (Alignment 8, MarginV 900: y 900-1020, parte superior del
+    gameplay). Para "sabias que" (sin webcam) NO usar estos
+    defaults: usar make_word_ass_sin_webcam(), que pone los
+    subtitulos BAJO el video (Alignment 2, MarginV 100:
+    y ~1720-1820, fuera del gameplay).
     Un evento Dialogue por palabra, con los tiempos del
     reparto de split_block_words. Las llaves se neutralizan:
     en ASS serian etiquetas de anulacion. Sin titulo: el
@@ -386,7 +406,7 @@ def make_word_ass(
         f"{white},{white},"
         f"{black},{transparent},-1,0,0,0,100,100,0,0,1,"
         f"{ass_font_size(outline)},"
-        f"0,{SUBS_ALIGN},10,10,{SUBS_MARGIN_V},1\n"
+        f"0,{align},10,10,{margin_v},1\n"
         "\n"
         "[Events]\n"
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, "
@@ -421,6 +441,22 @@ def make_word_ass(
                 f"0,0,0,,{clean}\n"
             )
     return "".join(lines)
+
+
+def make_word_ass_sin_webcam(blocks, duration=None, **kw):
+    """ASS palabra por palabra para "sabias que" (sin webcam).
+
+    Misma palabra blanca, misma letra, mismo reparto; la UNICA
+    diferencia es la posicion: BAJO el video (Alignment 2,
+    MarginV 100: y ~1720-1820), fuera del gameplay y del banner.
+    Correccion del usuario 2026-11-30 19:49: en v7-v10 los
+    subtitulos salian AL MEDIO (y 900-1020, tapando la accion).
+    Los gen_rubius.py de los "sabias que" deben llamar a esta
+    funcion, nunca a make_word_ass() con sus defaults.
+    """
+    kw.setdefault("align", SUBS_ALIGN_SIN_WEBCAM)
+    kw.setdefault("margin_v", SUBS_MARGIN_V_SIN_WEBCAM)
+    return make_word_ass(blocks, duration=duration, **kw)
 
 
 def make_word_ass_from_transcript(transcript, duration=None, **kw):

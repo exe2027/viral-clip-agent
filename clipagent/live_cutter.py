@@ -4,8 +4,10 @@
 Antes de este módulo, el vivo solo detectaba picos y avisaba
 (``clipagent/live.py``: "BLOQUEADO (grabación)"). Este módulo es
 el cutter que faltaba: graba el directo mientras pasa, detecta el
-pico por ráfaga de chat, corta el clip (objetivo 40 s, sin mínimo,
-tope duro 60 s), le pone subtítulos
+pico por ráfaga de chat, corta el clip (duración VARIABLE:
+inicio fijo 20 s antes del pico, fin cuando se acaba el hype,
+tope 60 s; regla del usuario 2026-11-30, ver
+``clipagent/clip_window.py``), le pone subtítulos
 completos, lo empaqueta y lo encola en la Cola LIVE del panel, sin
 aprobación humana por clip y con las puertas de seguridad intactas.
 
@@ -14,7 +16,8 @@ Flujo por pico (todo automático, cada paso con tracking):
     IRC en vivo -> detector de picos (hype v2 por ráfaga) ->
     GATE DE CATEGORÍA (solo GTA VI, ver abajo) ->
     esperar la cola del vídeo (pico + 20 s) ->
-    extraer la ventana [pico-20, pico+20] (40 s) del ring buffer ->
+    extraer la ventana [pico-20, pico+fin-del-hype] (tope 60 s)
+    del ring buffer ->
     corte vertical split (render) -> subtítulos quemados completos
     (faster-whisper; sin voz verificable = BLOQUEADO, nunca se
     inventa texto) -> título validado (anti-clickbait) -> paquete
@@ -46,7 +49,8 @@ los últimos 12 = 12 min; los viejos se borran). El clip se corta
 de esos segmentos: nunca se baja el VOD entero. La latencia HLS
 (~10-15 s entre lo que pasa y lo que llega por HLS) se compensa
 con ``latency_s`` (12 s por defecto): la ventana de corte es
-[pico-20+latencia, pico+20+latencia] en tiempo de grabación.
+[pico-20+latencia, pico+fin-del-hype+latencia] en tiempo de
+grabación (tope pico+40+latencia).
 
 Dónde corre: GitHub Actions (workflow cerebro-live.yml), el mismo
 compute $0 del cerebro. Cloudflare Workers no puede correr
@@ -78,7 +82,10 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SEGMENT_S = 60            # cada segmento grabado dura 60 s
 KEEP_SEGMENTS = 12        # ring buffer: últimos 12 segmentos (12 min)
 CLIP_PRE_S = 20           # pre-roll antes del pico (regla del usuario)
-CLIP_DURATION_S = 40      # objetivo 40 s (20 pre + 20 post); sin mínimo
+CLIP_DURATION_S = 40      # FALLBACK: 40 s cuando no se conoce el fin del
+                          # hype; la duración real es VARIABLE [pico-20,
+                          # pico+40] (regla 2026-11-30, clip_window.py)
+CLIP_POST_MAX_S = 40      # tope tras el pico (ver clip_window)
 DEFAULT_LATENCY_S = 12    # latencia HLS Twitch (chat vs vídeo)
 CATEGORY_REFRESH_S = 60   # re-leer la categoría como mucho cada 60 s
 
@@ -510,7 +517,8 @@ def _pattern_pack_for_lang(lang, base_dir=None):
 
 def _definitive_package(n, peak_ts, score, detail, median_score,
                         lang, streamer, rec_start, category, visible,
-                        layout, chat_path, sub, bridge, vod_id):
+                        layout, chat_path, sub, bridge, vod_id,
+                        clip_duration_s=None):
     """Paquete DEFINITIVO post-transcripción (R1.1, §6.1).
 
     Construye la ficha del momento CON la transcripción (SRT +
@@ -534,7 +542,9 @@ def _definitive_package(n, peak_ts, score, detail, median_score,
             game_source="categoría verificada (live)",
             language=lang if lang in ("es", "en") else "es",
             peak_ts_vod=peak_ts, clip_start_vod=rec_start,
-            clip_duration_s=CLIP_DURATION_S, score=score,
+            clip_duration_s=(clip_duration_s
+                             if clip_duration_s is not None
+                             else CLIP_DURATION_S), score=score,
             risas=d.get("risas", 0), hype=d.get("hype", 0),
             median_score=median_score, vod_id=vod_id,
             category=category)
@@ -898,7 +908,7 @@ class LiveCutterSession(LiveSession):
     def _rerender_after_gate(self, final_review, final_clip, sub,
                              work_dir, video_for_cut, cut_start,
                              title, n, hype_s=None, plantilla=None,
-                             avatar=False):
+                             avatar=False, clip_duration_s=None):
         """UN re-render tras un fallo de la puerta dura (2026-11-19).
 
         ``avatar``: flag de la decisión §4.3 del clip (4º elemento
@@ -940,7 +950,9 @@ class LiveCutterSession(LiveSession):
         sin_webcam = False
         if "cara" in hard:
             found = find_facecam_box_in_source(
-                video_for_cut, CLIP_DURATION_S, self.cfg)
+                video_for_cut,
+                (clip_duration_s if clip_duration_s is not None
+                 else CLIP_DURATION_S), self.cfg)
             if found:
                 face_box = found["box"]
             # Sin caja: ya NO se va directo a revisión humana —
@@ -953,7 +965,9 @@ class LiveCutterSession(LiveSession):
                 decide_template_for_segment)
             try:
                 _dec = decide_template_for_segment(
-                    video_for_cut, CLIP_DURATION_S, cfg=self.cfg)
+                    video_for_cut,
+                    (clip_duration_s if clip_duration_s is not None
+                     else CLIP_DURATION_S), cfg=self.cfg)
             except Exception:  # noqa: BLE001 - sin decisión,
                 # revisión humana, como hoy.
                 _dec = ("rubius", None, "ambiguo", False)
@@ -988,7 +1002,9 @@ class LiveCutterSession(LiveSession):
             cfg2["facecam_box"] = face_box
         raw2 = os.path.join(work_dir, f"clip_{n:02d}_r1.mp4")
         try:
-            cut_clip(video_for_cut, cut_start, CLIP_DURATION_S,
+            cut_clip(video_for_cut, cut_start,
+                     (clip_duration_s if clip_duration_s is not None
+                      else CLIP_DURATION_S),
                      raw2,
                      layout_mode="game" if sin_webcam else "auto",
                      cfg=cfg2, hype_s=hype_s)
@@ -1050,6 +1066,84 @@ class LiveCutterSession(LiveSession):
             review2["needs_human_review"] = True
         return review2, final2, sub2
 
+    def _clip_duration_for_peak(self, peak_ts):
+        """(duración, hype_end_ts) VARIABLE del clip (regla 2026-11-30).
+
+        Inicio fijo pico-20; fin cuando se acaba el hype del chat,
+        tope pico+40 (60 s totales). En vivo se espera a que el
+        chat se calme (poll cada 5 s sobre el detector) o al tope;
+        en replay/VOD el chat ya está completo y se calcula de una
+        vez, sin espera en tiempo real. Sin detector o sin chat,
+        fallback 40 s. El payoff sigue en el segundo 20 del clip.
+        """
+        from .clip_window import (CLIP_POST_MAX_S, clip_window_for_peak,
+                                  hype_end_from_chat)
+        detector = getattr(self, "detector", None)
+        if detector is None:
+            return float(CLIP_DURATION_S), None
+        try:
+            scores, detail, _median = detector._scores()
+        except Exception:  # noqa: BLE001 - sin chat, fallback
+            return float(CLIP_DURATION_S), None
+        if not scores and not detail:
+            return float(CLIP_DURATION_S), None
+        hype_end = None
+        if getattr(self.gate, "mode", "live") == "vod":
+            # Replay: el chat ya está completo; el fin del hype se
+            # lee de una vez (sin espera en tiempo real: el
+            # FileRecorder ya tiene todo el vídeo).
+            last_ts = None
+            try:
+                msgs = list(getattr(detector, "messages", []) or [])
+                last_ts = max((m[2] for m in msgs), default=None)
+            except Exception:  # noqa: BLE001 - sin último ts, sin tope
+                last_ts = None
+            hype_end = hype_end_from_chat(
+                scores, detail, peak_ts,
+                up_to=last_ts if last_ts is not None else None)
+        else:
+            # En vivo: esperar como mínimo a pico+20 (el vídeo
+            # tiene que cubrir el payoff) y luego hasta que el
+            # chat se calme o hasta pico+40. El cutter corre en
+            # su propio hilo: la espera no frena el bombeo del
+            # chat ni la detección de otros picos.
+            if self.recorder is not None:
+                self.recorder.wait_until(
+                    peak_ts + CLIP_PRE_S + self.latency_s, timeout=180)
+            deadline = float(peak_ts) + float(CLIP_POST_MAX_S)
+            while True:
+                now_chat = time.time() - float(detector.t0)
+                # Solo ventanas ya terminadas (10 s completas):
+                # la última ventana a medias puede parecer fría
+                # sin ser el fin del hype.
+                hype_end = hype_end_from_chat(
+                    scores, detail, peak_ts, up_to=now_chat - 10)
+                if hype_end is not None or now_chat >= deadline:
+                    break
+                time.sleep(5)
+                try:
+                    scores, detail, _median = detector._scores()
+                except Exception:  # noqa: BLE001 - con lo último, al tope
+                    break
+            if hype_end is not None and self.recorder is not None:
+                try:
+                    self.recorder.wait_until(
+                        hype_end + self.latency_s, timeout=120)
+                except Exception:  # noqa: BLE001 - el vídeo hasta
+                    # pico+20 ya está grabado: recortar el fin a lo
+                    # grabado en vez de fallar el clip.
+                    try:
+                        available = (self.recorder.rel_now()
+                                     - self.latency_s)
+                    except Exception:  # noqa: BLE001 - sin rel_now
+                        available = None
+                    window = clip_window_for_peak(
+                        peak_ts, hype_end_ts=hype_end,
+                        available_until=available)
+                    return window["duration"], hype_end
+        window = clip_window_for_peak(peak_ts, hype_end_ts=hype_end)
+        return window["duration"], hype_end
+
     # -- el corte de UN pico -------------------------------------------
     def process_peak(self, peak):
         """Pico (ts, score, multiple, detail) -> clip + cola + publish.
@@ -1057,7 +1151,7 @@ class LiveCutterSession(LiveSession):
         Devuelve el registro del clip, o None si se descartó (con
         el motivo en self.skipped).
         """
-        from .workers import (CLIP_DURATION_S, cut_clip,
+        from .workers import (cut_clip,
                               ensure_shorts_fifth, package_clip_step,
                               subtitle_clip, write_held_package)
         peak_ts, score, multiple, detail = peak
@@ -1092,11 +1186,80 @@ class LiveCutterSession(LiveSession):
                  "viral_auto": viral_auto,
                  "at": datetime.now(timezone.utc).isoformat()})
             return None
-        # 3. Ventana 40 s con pre-roll 20 s (+ latencia HLS en vivo).
+        # 3. Ventana VARIABLE (regla 2026-11-30): inicio fijo
+        # pico-20 s, fin cuando se acaba el hype (chat), tope
+        # pico+40 s (60 s totales). La espera al fin del hype
+        # vive en _clip_duration_for_peak (en vivo espera en
+        # tiempo real; en replay lee el chat ya completo).
         rec_start = max(0.0, peak_ts - CLIP_PRE_S + self.latency_s)
-        if self.recorder is not None:
-            self.recorder.wait_until(peak_ts + CLIP_PRE_S
-                                     + self.latency_s, timeout=180)
+        clip_duration, hype_end_ts = self._clip_duration_for_peak(
+            peak_ts)
+        # 3b. DEDUP ENTRE TENANTS (regla del usuario 2026-11-30
+        # 13:19): el mismo momento no se corta para los dos
+        # tenants. Se comprueba ANTES de extraer la ventana (sin
+        # gastar render) y solo cuando esta corrida encola en el
+        # panel (con bridge). Fail-open: si el otro tenant no está
+        # configurado o no responde, se sigue y queda registrado.
+        if self.bridge is not None:
+            from .cross_tenant import (
+                check_moment_other_tenant, moment_key)
+            _key = moment_key(
+                self.streamer, self.vod_id, None,
+                rec_start, rec_start + clip_duration, self.lang,
+                source=(f"live:{self.stream_id}"
+                        if not self.vod_id and self.stream_id
+                        else None))
+            _dup, _verificado, _motivo = check_moment_other_tenant(_key)
+            if _dup is not None:
+                _reason = (f"mismo momento ya en el otro tenant: "
+                           f"{_motivo}")
+                self.skipped.append(
+                    {"ts": peak_ts, "reason": _reason,
+                     "at": datetime.now(timezone.utc).isoformat()})
+                return None
+            # 3c. COLA COMPARTIDA (regla del usuario 2026-11-30
+            # 13:57): una sola cola para seba y kaez, reparto por
+            # turno. El dueño por turno lo calculan igual las dos
+            # corridas; sin cupo el momento pasa al otro tenant.
+            # Fail-open: sin contadores o sin bridge del otro
+            # tenant, el reparto sigue solo por turno.
+            try:
+                from .cross_tenant import other_tenant_bridge
+                from .shared_pool import (
+                    TENANTS, TenantCapacity, decide_moment)
+                _my_tenant = self.bridge.tenant
+                if _my_tenant not in TENANTS:
+                    raise ValueError("sin tenant en el bridge")
+                _my_cap = TenantCapacity()
+                _other_cap = None
+                _other_bridge = None
+                try:
+                    _my_cap = TenantCapacity(
+                        self.bridge.get_counters())
+                except Exception:  # noqa: BLE001 - fail-open
+                    pass
+                try:
+                    _other_bridge, _ = other_tenant_bridge()
+                    if _other_bridge is not None:
+                        _other_cap = TenantCapacity(
+                            _other_bridge.get_counters())
+                except Exception:  # noqa: BLE001 - fail-open
+                    pass
+                _decision, _why = decide_moment(
+                    _key, "clips", _my_tenant, _my_cap,
+                    other_capacity=_other_cap,
+                    in_other_queue=False, in_my_queue=False)
+                if _decision in ("del_otro", "sin_cupo"):
+                    self.skipped.append(
+                        {"ts": peak_ts,
+                         "reason": f"cola compartida: {_why}",
+                         "at": datetime.now(timezone.utc).isoformat()})
+                    return None
+            except Exception:  # noqa: BLE001 - fail-open
+                pass
+            # Sin verificar (otro tenant sin configurar o sin
+            # respuesta): fail-open, se sigue sin registrar un
+            # descarte — el clip no se descartó.
         self._clip_n += 1
         n = self._clip_n
         clip_id = (f"live:{self.streamer}:{self.stream_id}"
@@ -1106,7 +1269,7 @@ class LiveCutterSession(LiveSession):
         window_path = os.path.join(work_dir, "window.mp4")
         if self.recorder is not None:
             _w, offset = self.recorder.extract_window(
-                rec_start, CLIP_DURATION_S, window_path)
+                rec_start, clip_duration, window_path)
             cut_start = offset
             video_for_cut = window_path
         else:
@@ -1186,14 +1349,14 @@ class LiveCutterSession(LiveSession):
             from .template_decision import (
                 decide_template_for_segment)
             _dec = decide_template_for_segment(
-                video_for_cut, CLIP_DURATION_S, cfg=self.cfg)
+                video_for_cut, clip_duration, cfg=self.cfg)
             if _dec[0] == "rubius_sin_webcam":
                 layout_mode = "game"
                 plantilla_decidida = "rubius_sin_webcam"
             avatar_decidido = bool(_dec[3])
         except Exception:  # noqa: BLE001 - sin decisión, rubius
             layout_mode = "auto"
-        cut = cut_clip(video_for_cut, cut_start, CLIP_DURATION_S,
+        cut = cut_clip(video_for_cut, cut_start, clip_duration,
                        raw_clip, layout_mode=layout_mode, cfg=self.cfg,
                        hype_s=hype_s)
         layout = cut.get("layout") or {}
@@ -1240,7 +1403,8 @@ class LiveCutterSession(LiveSession):
                 lang=self.lang, streamer=self.streamer,
                 rec_start=rec_start, category=category,
                 visible=visible, layout=layout, chat_path=chat_path,
-                sub=sub1, bridge=self.bridge, vod_id=self.vod_id)
+                sub=sub1, bridge=self.bridge, vod_id=self.vod_id,
+                clip_duration_s=clip_duration)
         best_title = (pub_pkg or {}).get("best_title")
         # Un clip SIN VOZ con transcript no_speech NO es retención
         # automática: si package_clip dio título honesto, sigue la
@@ -1418,8 +1582,8 @@ class LiveCutterSession(LiveSession):
             "clip_id": clip_id, "streamer": self.streamer,
             "platform": self.platform, "vod_id": self.vod_id,
             "peak_ts": peak_ts, "start_sec": int(rec_start),
-            "end_sec": int(rec_start + CLIP_DURATION_S),
-            "duration_s": CLIP_DURATION_S,
+            "end_sec": int(rec_start + clip_duration),
+            "duration_s": clip_duration,
             "plantilla": plantilla,
             "category": category, "category_source": source,
             "game": "GTA 6", "origin": "live",
@@ -1468,6 +1632,40 @@ class LiveCutterSession(LiveSession):
                 for p, s in statuses.items()},
             "at": datetime.now(timezone.utc).isoformat(),
         }
+        # 7a. Clasificador de tipos (2026-11-30, "sabías que"):
+        # con la transcripción del segmento + la plantilla
+        # (rubius = hay webcam; rubius_sin_webcam = gameplay
+        # solo). La clasificación viaja en el record (el run y
+        # el panel la registran); el directo NO crea borradores
+        # en el panel (un clip en vivo es un clip; el "sabías
+        # que" se produce después con otro render + narración).
+        # Sin señales visuales aquí (el juez de final_review ya
+        # vio los fotogramas; conectar sus respuestas es un
+        # pendiente, ver CLASIFICADOR.md) y sin textos de chat
+        # (solo el múltiplo, que ya está en viralidad). Nunca
+        # tumba el corte.
+        record["clasificacion"] = None
+        try:
+            from .clasificador import classify, load_clasificador_config
+            from .llm import get_llm_client
+            _ccfg = load_clasificador_config(self.cfg)
+            _llm = (get_llm_client()
+                    if _ccfg.get("juez_gemini") else None)
+            record["clasificacion"] = classify(
+                {
+                    "transcript": _transcript_text or "",
+                    "texto_pantalla": title,
+                    "visual": {},
+                    "chat": [],
+                    "has_webcam": plantilla != "rubius_sin_webcam",
+                    "ai": {},
+                    "real": {"fuente_verificable": True},
+                    "idioma": self.lang,
+                },
+                llm_client=_llm, umbral=_ccfg["umbral"],
+                margen=_ccfg["margen_minimo"])
+        except Exception:  # noqa: BLE001 - sin clasificación, no tumba
+            record["clasificacion"] = None
         if blocked and not needs_human_review:
             # Sin voz y bajo las puertas: el descarte se reporta
             # aquí (antes que el de SEO del paso 9, que
@@ -1523,7 +1721,8 @@ class LiveCutterSession(LiveSession):
             final_review, final_clip, sub = self._rerender_after_gate(
                 final_review, final_clip, sub, work_dir,
                 video_for_cut, cut_start, burned_title, n, hype_s,
-                plantilla=plantilla, avatar=avatar_decidido)
+                plantilla=plantilla, avatar=avatar_decidido,
+                clip_duration_s=clip_duration)
             record["clip"] = final_clip
             package["clip"] = final_clip
             record["rerendered"] = bool(

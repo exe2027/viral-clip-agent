@@ -1,11 +1,11 @@
 // Reglas de publicación 2026-11-19 (reemplazan las del 2026-11-18):
-// topes por plataforma (TikTok 3/3, Instagram 3/3, YouTube 6/6,
-// Facebook 3/3; orden usuario 2026-11-21 21:09: IG/FB a 3 y
-// YouTube a 6), calentamiento nuevo (<14 días o <20 publicaciones;
-// semana 1/2: plan de calentamiento, semana 3: plan, establecida: plan+máx),
-// rolling 24 h máx 3 (6 YouTube), día libre semanal determinista,
-// backoff 1/5/15/60 (máx 3 reintentos/día, A4) y spam -> pausa 48 h
-// sin reintento, y plan diario JSON.
+// topes por plataforma (CUOTAS 2026-11-30 13:18, orden del usuario:
+// 3–5 por plataforma/cuenta en 24 h: TikTok 5/5, Instagram 5/5,
+// YouTube 5/5, Facebook 5/5), calentamiento nuevo (<14 días o <20
+// publicaciones; semana 1/2: plan de calentamiento, semana 3: plan,
+// establecida: plan+máx), rolling 24 h máx 5, día libre semanal
+// determinista, backoff 1/5/15/60 (máx 3 reintentos/día, A4) y spam
+// -> pausa 48 h sin reintento, y plan diario JSON.
 // REVOCADO 2026-11-26 (SPEC quitar-franjas v2, orden del usuario):
 // el espaciamiento fijo 3 h (2 h YouTube) y las franjas Chile
 // 12:00-14:00 / 18:00-20:00 / 21:00-23:00 con jitter determinista
@@ -58,24 +58,24 @@ function gateCtx(over: Partial<GateContext> = {}): GateContext {
 }
 
 describe("topes por plataforma (reglas 2026-11-19)", () => {
-  test("defaults: TikTok 3/3, Instagram 3/3, YouTube 6/6, Facebook 3/3", () => {
+  test("defaults: TikTok 5/5, Instagram 5/5, YouTube 5/5, Facebook 5/5 (CUOTAS 2026-11-30 13:18: 3–5 por plataforma/cuenta)", () => {
     const s = effectiveSettings({});
-    expect(s.youtube_plan).toBe(6);
-    expect(s.youtube_max).toBe(6);
-    expect(s.tiktok_plan).toBe(3);
-    expect(s.tiktok_max).toBe(3);
-    expect(s.instagram_plan).toBe(3);
-    expect(s.instagram_max).toBe(3);
-    expect(s.facebook_plan).toBe(3);
-    expect(s.facebook_max).toBe(3);
+    expect(s.youtube_plan).toBe(5);
+    expect(s.youtube_max).toBe(5);
+    expect(s.tiktok_plan).toBe(5);
+    expect(s.tiktok_max).toBe(5);
+    expect(s.instagram_plan).toBe(5);
+    expect(s.instagram_max).toBe(5);
+    expect(s.facebook_plan).toBe(5);
+    expect(s.facebook_max).toBe(5);
     expect(s.spacing_hours).toBe(3);
-    expect(s.youtube_spacing_hours).toBe(2); // orden 2026-11-23: YouTube 6/día con 2 h
+    expect(s.youtube_spacing_hours).toBe(2); // orden 2026-11-23: YouTube 5/día con 2 h
     expect(s.min_spacing_minutes).toBe(5);
     expect(s.cross_platform_spacing_minutes).toBe(15);
-    expect(s.rolling_24h_max).toBe(3);
-    expect(s.rolling_24h_max_youtube).toBe(6); // orden 2026-11-23: rolling YouTube 6
+    expect(s.rolling_24h_max).toBe(5);
+    expect(s.rolling_24h_max_youtube).toBe(5); // CUOTAS 2026-11-30 13:18: YouTube 6→5
     expect(s.new_account_daily).toBe(3); // orden 2026-11-21: mínimo 3 por plataforma
-    expect(s.new_account_daily_youtube).toBe(6); // orden 2026-11-21 21:09: YouTube a 6
+    expect(s.new_account_daily_youtube).toBe(5); // CUOTAS 2026-11-30 13:18: YouTube 6→5
   });
   test("legacy resto_* alimenta a las 3 solo si no hay valor por plataforma", () => {
     const s = effectiveSettings({ resto_plan: 1, resto_max: 1 });
@@ -84,8 +84,8 @@ describe("topes por plataforma (reglas 2026-11-19)", () => {
     expect(s.facebook_plan).toBe(1);
     expect(s.tiktok_max).toBe(1);
     // YouTube no lo toca el resto_*.
-    expect(s.youtube_plan).toBe(6);
-    expect(s.youtube_max).toBe(6);
+    expect(s.youtube_plan).toBe(5);
+    expect(s.youtube_max).toBe(5);
     const s2 = effectiveSettings({ resto_plan: 1, resto_max: 1, tiktok_plan: 2, tiktok_max: 3 });
     expect(s2.tiktok_plan).toBe(2);
     expect(s2.tiktok_max).toBe(3);
@@ -108,12 +108,12 @@ describe("calentamiento nuevo (<14 días o <20 publicaciones)", () => {
   const eff = effectiveSettings({}) as EffectiveSettings;
   const now = Date.now();
   const day = 86_400_000;
-  test("cuenta sin publicaciones: semana 1, 3/día resto, 6/día YouTube", () => {
+  test("cuenta sin publicaciones: semana 1, 3/día resto, 5/día YouTube", () => {
     const yt = computeMaturity({ first_published_at: null, published_count: 0, strikes: 0 }, "youtube", eff, now);
     expect(yt.status).toBe("nueva");
     expect(yt.stage).toBe("semana1");
-    expect(yt.effective_daily_limit).toBe(6);
-    expect(yt.effective_daily_plan).toBe(6);
+    expect(yt.effective_daily_limit).toBe(5);
+    expect(yt.effective_daily_plan).toBe(5);
     const tt = computeMaturity({ first_published_at: null, published_count: 0, strikes: 0 }, "tiktok", eff, now);
     expect(tt.stage).toBe("semana1");
     expect(tt.effective_daily_limit).toBe(3);
@@ -124,26 +124,26 @@ describe("calentamiento nuevo (<14 días o <20 publicaciones)", () => {
     expect(m.status).toBe("nueva");
     expect(m.effective_daily_limit).toBe(3);
   });
-  test("20 días pero solo 5 publicaciones: semana 3, plan normal (3/día TikTok) sin acceso al máx", () => {
+  test("20 días pero solo 5 publicaciones: semana 3, plan normal (5/día TikTok) sin acceso al máx", () => {
     const m = computeMaturity({ first_published_at: now - 20 * day, published_count: 5, strikes: 0 }, "tiktok", eff, now);
     expect(m.stage).toBe("semana3");
     expect(m.status).toBe("nueva");
-    expect(m.effective_daily_plan).toBe(3);
-    expect(m.effective_daily_limit).toBe(3);
+    expect(m.effective_daily_plan).toBe(5);
+    expect(m.effective_daily_limit).toBe(5);
     expect(m.warmup_remaining_pubs).toBe(15);
   });
-  test("14 días + 20 publicaciones: establecida, TikTok 3/día máx 3", () => {
+  test("14 días + 20 publicaciones: establecida, TikTok 5/día máx 5", () => {
     const m = computeMaturity({ first_published_at: now - 14 * day, published_count: 20, strikes: 0 }, "tiktok", eff, now);
     expect(m.stage).toBe("establecida");
     expect(m.status).toBe("establecida");
-    expect(m.effective_daily_plan).toBe(3);
-    expect(m.effective_daily_limit).toBe(3);
+    expect(m.effective_daily_plan).toBe(5);
+    expect(m.effective_daily_limit).toBe(5);
   });
-  test("14 días + 20 publicaciones en YouTube: establecida, plan 6 máx 6", () => {
+  test("14 días + 20 publicaciones en YouTube: establecida, plan 5 máx 5", () => {
     const m = computeMaturity({ first_published_at: now - 14 * day, published_count: 20, strikes: 0 }, "youtube", eff, now);
     expect(m.status).toBe("establecida");
-    expect(m.effective_daily_plan).toBe(6);
-    expect(m.effective_daily_limit).toBe(6);
+    expect(m.effective_daily_plan).toBe(5);
+    expect(m.effective_daily_limit).toBe(5);
   });
   test("13 días + 20 publicaciones: sigue nueva (tiene que ser 14 días)", () => {
     const m = computeMaturity({ first_published_at: now - 13 * day, published_count: 20, strikes: 0 }, "tiktok", eff, now);
@@ -215,11 +215,11 @@ describe("azar 90–180 min entre publicaciones (SPEC quitar-franjas v2, 2026-11
       expect(d).toBeLessThanOrEqual(180 * 60_000);
     }
   });
-  test("6 YouTube al día caben en 24 h incluso con azar máximo: 5 huecos × 180 min = 15 h ≤ 24 h", () => {
-    expect(5 * MAX_PUBLISH_SPACING_MINUTES).toBeLessThanOrEqual(24 * 60);
+  test("5 YouTube al día caben en 24 h incluso con azar máximo: 4 huecos × 180 min = 12 h ≤ 24 h", () => {
+    expect(4 * MAX_PUBLISH_SPACING_MINUTES).toBeLessThanOrEqual(24 * 60);
   });
-  test("3 por plataforma el resto caben: 2 huecos × 180 min = 6 h ≤ 24 h", () => {
-    expect(2 * MAX_PUBLISH_SPACING_MINUTES).toBeLessThanOrEqual(24 * 60);
+  test("5 por plataforma el resto caben: 4 huecos × 180 min = 12 h ≤ 24 h", () => {
+    expect(4 * MAX_PUBLISH_SPACING_MINUTES).toBeLessThanOrEqual(24 * 60);
   });
 });
 
@@ -255,9 +255,9 @@ describe("día libre determinista", () => {
 });
 
 describe("frenos duros: ni la manual los salta", () => {
-  test("rolling 24 h (3) frena incluso a mano", () => {
-    expect(publishGate("tiktok", gateCtx({ publishedLast24h: 3, manual: true }))).toContain("rolling 24 h");
-    expect(publishGate("tiktok", gateCtx({ publishedLast24h: 2, manual: true }))).toBeNull();
+  test("rolling 24 h (5) frena incluso a mano", () => {
+    expect(publishGate("tiktok", gateCtx({ publishedLast24h: 5, manual: true }))).toContain("rolling 24 h");
+    expect(publishGate("tiktok", gateCtx({ publishedLast24h: 4, manual: true }))).toBeNull();
   });
   test("pausa por spam frena incluso a mano", () => {
     expect(publishGate("tiktok", gateCtx({ pausedUntilMs: Date.now() + 3600_000, manual: true }))).toContain("pausa por spam");

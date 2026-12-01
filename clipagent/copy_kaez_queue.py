@@ -98,8 +98,18 @@ def norm_handle(handle):
 
 
 def dedupe_key(clip):
+    """Clave del momento (regla 2026-11-30 13:19): streamer +
+    origen + ventana + idioma. Antes era por título, y dos
+    títulos distintos del mismo momento se colaban. Si el clip
+    no trae streamer, se cae al título (compat con colas viejas).
+    """
+    from .cross_tenant import clip_dict_to_key, moment_source
+    handle = (clip or {}).get("streamer") or ""
+    if handle:
+        return clip_dict_to_key(clip)
     return (
         (clip.get("title") or "").strip().lower(),
+        moment_source(clip.get("source_id"), clip.get("source_key")),
         int(clip.get("start_sec") or 0),
         int(clip.get("end_sec") or 0),
         (clip.get("language") or "es").strip().lower() or "es",

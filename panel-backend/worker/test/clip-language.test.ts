@@ -633,22 +633,26 @@ describe("POST /api/clips/:id/publish — cruce de idiomas (0019)", () => {
 });
 
 describe("topes por plataforma+idioma (0019)", () => {
-  test("6 publicados hoy en YouTube EN no frenan el clip ES; la manual EN TAMBIÉN frena por tope (SIN AMONTONAR)", async () => {
+  test("5 publicados hoy en YouTube EN no frenan el clip ES; la manual EN TAMBIÉN frena por tope (SIN AMONTONAR)", async () => {
     const db = new FakeD1();
     seedEsAccounts(db);
     seedEnYoutube(db, ESTABLISHED_EN);
     const restore = patchNow(SLOT_NOW_MS);
     try {
-    const today = santiagoDayKey();
-    // Tope diario YT (6, orden 2026-11-21 21:09) lleno en EN:
+    // El día es el CONGELADO (2026-11-21): patchNow solo congela
+    // Date.now, no `new Date()`; santiagoDayKey() sin args devuelve
+    // el día REAL (hoy) y el conteo por posted_day del gate no veía
+    // los seeds (fallo 2026-11-30: esperaba 400, recibía 200).
+    const today = santiagoDayKey(new Date(SLOT_NOW_MS));
+    // Tope diario YT (5, cuotas 2026-11-30 13:18: 6→5) lleno en EN:
     // desde SIN AMONTONAR la manual EN TAMBIÉN frena por el tope
     // diario (antes pasaba con aviso); la ES no se entera del
     // tope EN y publica. updated_at hace >24 h para aislar el
-    // tope diario del rolling 24 h (3): el conteo diario usa
+    // tope diario del rolling 24 h (5): el conteo diario usa
     // posted_day, el rolling usa updated_at.
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < 5; i++) {
       db.seed("jobs", {
-        id: 10 + i, tenant_id: "sebastian", clip_id: 900 + i, platform: "youtube_shorts",
+        id: 10 + i, tenant_id: "sebastian", kind: "publish", clip_id: 900 + i, platform: "youtube_shorts",
         api_account_id: 4, state: "posted", language: "en", posted_day: today,
         updated_at: Date.now() - 25 * 3600 * 1000, created_at: Date.now() - 25 * 3600 * 1000,
       });
@@ -681,7 +685,7 @@ describe("topes por plataforma+idioma (0019)", () => {
     const today = santiagoDayKey();
     for (let i = 0; i < 6; i++) {
       db.seed("jobs", {
-        id: 10 + i, tenant_id: "sebastian", clip_id: 900 + i, platform: "youtube_shorts",
+        id: 10 + i, tenant_id: "sebastian", kind: "publish", clip_id: 900 + i, platform: "youtube_shorts",
         api_account_id: 4, state: "posted", language: "en", posted_day: today,
         updated_at: Date.now() - 3 * 3600 * 1000, created_at: Date.now() - 3 * 3600 * 1000,
       });
@@ -704,7 +708,7 @@ describe("topes por plataforma+idioma (0019)", () => {
     const today = santiagoDayKey(new Date(SLOT_NOW_MS));
     for (let i = 0; i < 3; i++) {
       db.seed("jobs", {
-        id: 10 + i, tenant_id: "sebastian", clip_id: 900 + i, platform: "youtube_shorts",
+        id: 10 + i, tenant_id: "sebastian", kind: "publish", clip_id: 900 + i, platform: "youtube_shorts",
         api_account_id: 4, state: "posted", language: "en", posted_day: today,
         updated_at: SLOT_NOW_MS - 3 * 3600 * 1000, created_at: SLOT_NOW_MS - 3 * 3600 * 1000,
       });
@@ -914,12 +918,19 @@ describe("POST /api/clips/:id/publish — programación y cuentas vinculadas (14
       maturity: "establecida", maturity_checked_day: santiagoDayKey() });
     const id = await setupUnblockedClip(db, env, token, clipBody({ platforms: ["tiktok"] }));
     // Job original ya publicado hoy en TikTok (12:30, primera franja).
-    const today = santiagoDayKey();
+    // El día es el CONGELADO (NOW_MS = SLOT_NOW_MS, 2026-11-21):
+    // patchNow solo congela Date.now, no `new Date()`; con el día
+    // real el gate no veía el "mismo clip hoy" y caía en la rama
+    // posted-ever ("ya se publicó en tiktok el ..."). Los instantes
+    // también van relativos a NOW_MS, no a Date.now real: con 9 días
+    // de diferencia el piso de 90 min veía un "último" en el futuro
+    // y frenaba hasta la republicación.
+    const today = santiagoDayKey(new Date(NOW_MS));
     db.seed("jobs", {
       id: 1, tenant_id: "sebastian", clip_id: id, platform: "tiktok",
       api_account_id: 2, state: "posted", language: "es", posted_day: today,
-      idempotency_key: "key-base-falsa", created_at: Date.now() - 6 * 3600 * 1000,
-      updated_at: Date.now() - 6 * 3600 * 1000,
+      idempotency_key: "key-base-falsa", created_at: NOW_MS - 6 * 3600 * 1000,
+      updated_at: NOW_MS - 6 * 3600 * 1000,
     });
     const restore = patchNow(NOW_MS); // 12:30 Santiago, dentro de franja
     try {

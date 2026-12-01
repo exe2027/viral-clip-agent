@@ -387,6 +387,14 @@ describe("runZernioEngagement", () => {
   });
 
   test("modo seguro: en la primera pasada solo responde 2 aunque haya 3 comentarios nuevos", async () => {
+    // NOW es fijo (23-nov 15:00) pero getEngagementStatus lee
+    // Date.now REAL: una semana después la ventana de 24 h del
+    // modo seguro ya expiró y safe_mode da false (fallo por el
+    // calendario, no del código). Se congela Date.now a NOW
+    // durante la pasada + la lectura del estado.
+    const realNow = Date.now;
+    Date.now = () => NOW;
+    try {
     const { d1, raw } = makeDb();
     await seedSettings(raw, { engagement_enabled: true });
     await seedZernioTikTok(raw, "es");
@@ -422,6 +430,9 @@ describe("runZernioEngagement", () => {
     expect(st.safe_mode).toBe(true);
     expect(st.safe_caps.reply).toBe(2);
     expect(st.safe_caps.outward_like).toBe(0);
+    } finally {
+      Date.now = realNow;
+    }
   });
 
   test("objetivo TikTok hacia afuera se marca skipped sin llamar al like de Zernio", async () => {

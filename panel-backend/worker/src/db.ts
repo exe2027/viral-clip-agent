@@ -11,6 +11,42 @@
 import type { D1Database, D1PreparedStatement } from "./cloudflare";
 import type { Tenant } from "./auth";
 import { currentBudgetGuard, D1_DAILY_ACCOUNT_LIMIT, type BudgetGuard } from "./budget";
+// Límites y madurez (2026-11-30 noche): viven en limits.ts; aquí se
+// re-exportan para los importadores existentes. computeMaturity se
+// importa para refreshAccountMaturity (recálculo diario en D1).
+import { computeMaturity } from "./limits";
+export {
+  MATURITY_MIN_DAYS,
+  MATURITY_MIN_PUBLISHED,
+  WARMUP_MIN_DAYS,
+  WARMUP_MIN_PUBLISHED,
+  capHashtags,
+  computeMaturity,
+  daysPerWeekFor,
+  hashtagMaxFor,
+  maturityOut,
+  platformMax,
+  platformPlan,
+  spacingHoursFor,
+  warmupStage,
+  type AccountMaturity,
+  type MaturityInfo,
+  type MaturityInput,
+  type WarmupStage,
+} from "./limits";
+// Ajustes (2026-11-30 noche): viven en settings.ts; aquí se
+// re-exportan para los importadores existentes.
+export {
+  DAILY_FLOOR_PER_PLATFORM,
+  DEFAULT_PANEL_SETTINGS,
+  effectiveSettings,
+  getSettings,
+  GTA_VI_GAME,
+  isGtaViGame,
+  saveSettings,
+  validateSettingsInput,
+  type EffectiveSettings,
+} from "./settings";
 
 export type PlatformKey = "youtube" | "tiktok" | "instagram" | "facebook";
 // Nombres de plataforma en clips.platforms / publish_states (panel v17).
@@ -576,409 +612,11 @@ export function mergeViralJson(existing: string | null | undefined, patch: Parti
   }
   return JSON.stringify(next);
 }
-export const GTA_VI_GAME = "GTA VI";
 
-// ---------------------------------------------------------------------------
-// CONFIGURACIÓN del panel (pestaña Ajustes, 2026-11-18): todo lo que el
-// usuario cambia solo, sin código, se guarda en la tabla settings (D1,
-// por tenant) y el Worker lo APLICA. Antes los campos de Ajustes se
-// guardaban pero el Worker usaba valores fijos; desde aquí los valores
-// efectivos salen de aquí, con estos defaults (las reglas del usuario).
-// ---------------------------------------------------------------------------
-export const DEFAULT_PANEL_SETTINGS = {
-  // Layout de los clips: "rdjavi" (GTA 6 / Vice City, webcam centrada
-  // arriba, fondo desenfocado morado/magenta, gameplay abajo, neón
-  // rosa-violeta-naranja) o "plain" (split vertical simple: juego
-  // arriba, cámara abajo). Alias legacy aceptado: "split" = "plain".
-  layout: "rdjavi",
-  // Subtítulos: "ref" (simple RDJavi: una línea blanca con contorno
-  // negro, sin karaoke, sin fondo) es el default desde 2026-11-18.
-  // Alias legacy aceptado: "simple" = "ref". "karaoke" es el otro
-  // estilo de Ajustes; "tiktok"/"highlight" siguen valiendo.
-  subtitle_style: "ref",
-  subtitles_enabled: true,
-  // Preview en el Editor (2026-11-18, v3.1): por defecto NO se
-  // exige ver el preview para publicar (false). Si el usuario
-  // activa "Exigir ver el preview antes de publicar" en Ajustes,
-  // el gate vuelve a frenar con "falta ver el preview en el
-  // Editor". El preview sigue disponible como casilla en el
-  // Editor, pero sin bloquear.
-  require_preview: false,
-  // Auto-publicación de tops medidos (2026-11-19): por defecto
-  // APAGADA (false). Cuando el usuario la enciende en Ajustes, el
-  // ciclo del Worker encola solos los primeros clips de la Cola
-  // (ordenada con el boost por tops medidos) que no tengan job
-  // publish vigente, pasando EXACTAMENTE el mismo publishGate que
-  // el botón Publicar (topes, espaciamiento, SEO, preview...). Sin
-  // encenderla, el Worker nunca publica por su cuenta: solo ejecuta
-  // los jobs que el usuario encoló.
-  auto_publish_top: false,
-  // Duración de los clips: sin mínimo ni rango prohibido (regla
-  // 40-60 / 25-35 eliminada por el usuario el 2026-11-21, para
-  // siempre, en todo el canal). Solo queda el tope de 60 s.
-  min_duration_s: 1,
-  max_duration_s: 60,
-  // Umbrales duros: viralidad y SEO mínimos para publicar.
-  // Fuente única 45/80 (orden del usuario 2026-11-19): los
-  // mismos que config.yaml scoring del cerebro y que la fila
-  // viva de settings (min_virality 45, min_seo 80). Estos
-  // defaults solo valen si no hay fila de settings.
-  min_virality: 45,
-  min_seo: 80,
-  // Topes diarios por plataforma (techo; el plan nunca supera el
-  // techo). Reglas de publicación 2026-11-19 (reemplazan las del
-  // 2026-11-18): TikTok plan 3/máx 3, Instagram 3/3, YouTube 6/6,
-  // Facebook 3/3 (orden usuario 2026-11-21 21:09: IG/FB a 3 y
-  // YouTube a 6; mínimo 3 POR PLATAFORMA al día). Los topes viven POR PLATAFORMA
-  // (tiktok_plan/tiktok_max, ...); resto_plan/resto_max son LEGACY
-  // y solo alimentan a las 3 (TikTok/Instagram/Facebook) cuando no
-  // hay valor por plataforma (ver effectiveSettings). Los alias
-  // daily_limit_* se derivan del máx por plataforma (y viceversa
-  // si solo viene el legacy).
-  youtube_plan: 6,
-  youtube_max: 6,
-  // Orden usuario 2026-11-21 20:52: mínimo 3 vídeos POR PLATAFORMA
-  // al día (kaez y sebastián, en las 3 franjas). tiktok_plan 2→3.
-  tiktok_plan: 3,
-  tiktok_max: 3,
-  instagram_plan: 3,
-  instagram_max: 3,
-  facebook_plan: 3,
-  facebook_max: 3,
-  resto_plan: 2,
-  resto_max: 3,
-  daily_limit_youtube_shorts: 6,
-  daily_limit_tiktok: 3,
-  daily_limit_instagram: 3,
-  daily_limit_facebook: 3,
-  // Cuentas nuevas (calentamiento 2026-11-19): 3 publicaciones/día
-  // en TikTok/Instagram/Facebook hasta ser "establecida" (ver
-  // computeMaturity: >=14 días Y >=20 publicaciones, sin strikes).
-  // Orden usuario 2026-11-21 20:52: mínimo 3 POR PLATAFORMA al día
-  // (new_account_daily 1→3). YouTube usa new_account_daily_youtube.
-  // Orden usuario 2026-11-21 21:09: YouTube a 6 (plan/máx 6 y
-  // new_account_daily_youtube 1→6).
-  new_account_daily: 3,
-  new_account_daily_youtube: 6,
-  // TikTok vía Zernio: tope diario de publicaciones y borradores
-  // pendientes que Zernio admite antes de frenar con draft.
-  tiktok_zernio_daily: 15,
-  tiktok_zernio_pending_drafts: 5,
-  // Engagement SOLO por Zernio (2026-11-23, v5.3.0): apagado por
-  // defecto. Sin follow (Zernio no lo expone para IG/FB/YT/TikTok),
-  // sin TikTok hacia afuera (Like post devuelve 400) y sin
-  // descubrir posts de terceros. Topes POR plataforma+idioma+día.
-  engagement_enabled: false,
-  engagement_reply_daily_max: 10,
-  engagement_like_daily_max: 10,
-  engagement_outward_like_daily_max: 5,
-  engagement_outward_comment_daily_max: 1,
-  // Espaciamiento mínimo entre dos subidas en la misma cuenta:
-  // 3 h en general, 2 h en YouTube (decisión del usuario
-  // 2026-11-23: antes 4 h, pero con 4 h solo cabían 4 huecos al
-  // día y YouTube es 6/día; con 2 h caben los 6). Mínimo
-  // absoluto: nunca 2 vídeos al mismo minuto (5 min).
-  // INERTES desde 2026-11-26 (SPEC quitar-franjas v2): la regla
-  // vigente es aleatorio 90–180 min (MIN/MAX_PUBLISH_SPACING_*),
-  // no estos valores. Se conservan en settings por compatibilidad
-  // (la D1 y el panel los guardan); el gate ya no los lee.
-  spacing_hours: 3,
-  youtube_spacing_hours: 2,
-  min_spacing_minutes: 5,
-  // Mismo clip en distintas plataformas: mínimo 15 min entre una
-  // y otra (ideal 12-24 h; el plan diario lo separa en franjas).
-  cross_platform_spacing_minutes: 15,
-  // Nunca más de 3 publicaciones por cuenta en 24 h móviles
-  // (ventana rolling, no día calendario). Techo duro: lo aplica
-  // el gate incluso a la publicación manual. YouTube tiene su
-  // propio techo (6, decisión 2026-11-23: YouTube es 6/día).
-  rolling_24h_max: 3,
-  rolling_24h_max_youtube: 6,
-  // Días activos por semana por cuenta (reglas 2026-11-19):
-  // TikTok 5-6, resto 4-5. Se guarda el mínimo del rango (el
-  // plan diario rota el día libre para llegar a esos días).
-  tiktok_days_per_week: 5,
-  instagram_days_per_week: 4,
-  youtube_days_per_week: 4,
-  facebook_days_per_week: 4,
-  // Hashtags: máx 5 en Instagram, 3-5 en el resto (techo 5).
-  hashtag_max_instagram: 5,
-  hashtag_max: 5,
-  // Hype por ráfaga: medir el hype por velocidad del chat
-  // (mensajes por 10 s/minuto y su pico contra el baseline), no
-  // solo por el total de comentarios. Lo consume el cerebro al
-  // detectar picos; el Worker solo lo guarda y lo expone.
-  hype_burst: true,
-  // Categoría: este panel es SOLO GTA VI (decisión 2026-11-18).
-  game: GTA_VI_GAME,
-  // Miniatura por defecto: "gta6" (neón GTA 6), "gameplay" o "webcam".
-  thumbnail_style: "gta6",
-  // Prioridad de campaña en el plan diario (2026-11-23, orden del
-  // usuario 18:37): % de los slots de CADA cuenta que los clips de
-  // streamers con campaña activa >= $1/1k NETO ocupan PRIMERO, antes
-  // que el resto de la Cola. 60% propuesto: con 3 slots/día, 2 van
-  // primero a campaña y 1 queda siempre para el resto (no se deja a
-  // cero a los demás, para no matar el crecimiento). Los clips de
-  // campaña que no caben en la reserva compiten después en orden
-  // normal de Cola. 0 = sin prioridad; 100 = campaña primero en
-  // todos los slots. Vive en settings (POR TENANT, se cambia en
-  // Ajustes sin tocar código) y NUNCA cambia topes, espaciamiento
-  // ni los umbrales 45/80: solo el ORDEN dentro de la capacidad.
-  campaign_priority_share_pct: 60,
-  // Marca de agua (2026-11-18): logo semitransparente quemado en el
-  // render. Apagada por defecto; se enciende en Ajustes eligiendo un
-  // logo subido. Defaults de la prueba del p7775: centrada, ~320 px
-  // de diámetro, 20% de opacidad. watermark_logo_id es el id de la
-  // fila en watermark_logos (por tenant): NUNCA se copia con la
-  // configuración base (ver BASE_SETTINGS_KEYS), porque apunta a
-  // logos de otro tenant.
-  watermark_enabled: false,
-  watermark_logo_id: null,
-  watermark_opacity: 20,
-  watermark_size_px: 320,
-  watermark_position: "center",
-} as const;
 
-export type EffectiveSettings = typeof DEFAULT_PANEL_SETTINGS;
 
-function clampInt(v: unknown, def: number, min: number, max: number): number {
-  if (typeof v !== "number" || !Number.isFinite(v)) return def;
-  return Math.min(max, Math.max(min, Math.round(v)));
-}
 
-/** Mezcla los ajustes guardados con los defaults y los valida: lo que
- *  el usuario no tocó (o puso mal) vuelve al default. Las claves que
- *  este helper no conoce (telegram_*, publish_window_*, ...) se
- *  conservan tal cual. Aliases: layout "split" = "plain",
- *  subtitle_style "simple" = "ref"; los topes legacy daily_limit_*
- *  se derivan de youtube_max/resto_max (y viceversa). */
-export function effectiveSettings(raw: Record<string, unknown>): EffectiveSettings {
-  const min_d = clampInt(raw.min_duration_s, 1, 1, 300);
-  let max_d = clampInt(raw.max_duration_s, 60, 1, 300);
-  if (max_d <= min_d) max_d = min_d + 1;
-  // Topes POR PLATAFORMA (reglas 2026-11-19). Precedencia por
-  // plataforma: valor por plataforma (tiktok_max, ...) > legacy
-  // resto_max/resto_plan (solo TikTok/Instagram/Facebook) >
-  // legacy daily_limit_* > default. Así los Ajustes viejos que
-  // solo traen resto_* siguen alimentando a las 3, y un valor
-  // por plataforma nunca se pisa por el legacy común.
-  const cap = (v: unknown, d: number) => clampInt(v, d, 0, 10);
-  const maxFor = (p: "youtube" | "tiktok" | "instagram" | "facebook", defMax: number, legacyKey: string): number => {
-    const per = raw[`${p}_max`];
-    if (per !== undefined) return clampInt(per, defMax, 0, 10);
-    if (p !== "youtube" && raw.resto_max !== undefined) return clampInt(raw.resto_max, defMax, 0, 10);
-    return clampInt(raw[legacyKey], defMax, 0, 10);
-  };
-  const planFor = (p: "youtube" | "tiktok" | "instagram" | "facebook", defPlan: number, max: number): number => {
-    const per = raw[`${p}_plan`];
-    const base = per !== undefined ? clampInt(per, defPlan, 0, 10)
-      : p !== "youtube" && raw.resto_plan !== undefined ? clampInt(raw.resto_plan, defPlan, 0, 10)
-      : defPlan;
-    // El plan nunca supera su techo.
-    return Math.min(base, max);
-  };
-  const ytMax = maxFor("youtube", 6, "daily_limit_youtube_shorts");
-  const ttMax = maxFor("tiktok", 3, "daily_limit_tiktok");
-  const igMax = maxFor("instagram", 3, "daily_limit_instagram");
-  const fbMax = maxFor("facebook", 3, "daily_limit_facebook");
-  const ytPlan = planFor("youtube", 6, ytMax);
-  // Orden usuario 2026-11-21 20:52: mínimo 3 vídeos POR PLATAFORMA
-  // al día. Default tiktok_plan 2→3 (igual que DEFAULT_PANEL_SETTINGS).
-  const ttPlan = planFor("tiktok", 3, ttMax);
-  // Orden usuario 2026-11-21 21:09: IG/FB a 3 y YouTube a 6
-  // (defaults 1/2→3/3 y 1/2→6/6, igual que DEFAULT_PANEL_SETTINGS).
-  const igPlan = planFor("instagram", 3, igMax);
-  const fbPlan = planFor("facebook", 3, fbMax);
-  // resto_* legacy: lo guardado (o el default) para mostrarlo en
-  // Ajustes como "valor común"; no manda si hay valor por plataforma.
-  const restPlan = Math.min(clampInt(raw.resto_plan, 2, 0, 10), clampInt(raw.resto_max, 3, 0, 10));
-  const restMax = clampInt(raw.resto_max, 3, 0, 10);
-  const layoutRaw = String(raw.layout ?? "rdjavi").trim().toLowerCase();
-  const layout = layoutRaw === "plain" || layoutRaw === "split" ? "plain" : "rdjavi";
-  const styleRaw = String(raw.subtitle_style ?? "ref").trim().toLowerCase();
-  const subtitle_style = styleRaw === "simple" || styleRaw === "ref" ? "ref"
-    : ["tiktok", "highlight", "karaoke"].includes(styleRaw) ? styleRaw : "ref";
-  // El plan nunca supera su techo: si el usuario baja el techo a 1,
-  // el plan es 1 (lo aplica también publishGate). planFor ya aplica
-  // ese mínimo por plataforma.
-  return {
-    ...raw,
-    layout,
-    subtitle_style,
-    subtitles_enabled: raw.subtitles_enabled === false ? false : true,
-    require_preview: raw.require_preview === true,
-    auto_publish_top: raw.auto_publish_top === true,
-    min_duration_s: min_d,
-    max_duration_s: max_d,
-    min_virality: clampInt(raw.min_virality, 45, 0, 100),
-    min_seo: clampInt(raw.min_seo, 80, 0, 100),
-    youtube_plan: ytPlan,
-    youtube_max: ytMax,
-    tiktok_plan: ttPlan,
-    tiktok_max: ttMax,
-    instagram_plan: igPlan,
-    instagram_max: igMax,
-    facebook_plan: fbPlan,
-    facebook_max: fbMax,
-    resto_plan: restPlan,
-    resto_max: restMax,
-    daily_limit_youtube_shorts: ytMax,
-    daily_limit_tiktok: ttMax,
-    daily_limit_instagram: igMax,
-    daily_limit_facebook: fbMax,
-    // Orden usuario 2026-11-21 20:52: mínimo 3 vídeos POR PLATAFORMA
-    // al día. Default new_account_daily 1→3 (igual que
-    // DEFAULT_PANEL_SETTINGS). YouTube usa new_account_daily_youtube
-    // (orden 2026-11-21 21:09: default 1→6).
-    new_account_daily: clampInt(raw.new_account_daily, 3, 0, 10),
-    new_account_daily_youtube: clampInt(raw.new_account_daily_youtube, 6, 0, 10),
-    tiktok_zernio_daily: clampInt(raw.tiktok_zernio_daily, 15, 0, 100),
-    tiktok_zernio_pending_drafts: clampInt(raw.tiktok_zernio_pending_drafts, 5, 0, 100),
-    // Engagement solo-Zernio (2026-11-23, v5.3.0): kill-switch OFF
-    // por defecto; los topes son techo por plataforma+idioma+día.
-    // Engagement (2026-11-23, fix bug de tipo): la D1 guardó
-    // engagement_enabled como número 1 (seed v5.3.0 vía SQL) y el
-    // === true lo leía apagado para siempre, en silencio. Se acepta
-    // 1 además de true; el PUT /api/settings sigue exigiendo
-    // booleano, así que el toggle del panel no cambia.
-    engagement_enabled: raw.engagement_enabled === true || raw.engagement_enabled === 1,
-    engagement_reply_daily_max: clampInt(raw.engagement_reply_daily_max, 10, 0, 15),
-    engagement_like_daily_max: clampInt(raw.engagement_like_daily_max, 10, 0, 20),
-    engagement_outward_like_daily_max: clampInt(raw.engagement_outward_like_daily_max, 5, 0, 10),
-    engagement_outward_comment_daily_max: clampInt(raw.engagement_outward_comment_daily_max, 1, 0, 2),
-    spacing_hours: clampInt(raw.spacing_hours, 3, 0, 24),
-    youtube_spacing_hours: clampInt(raw.youtube_spacing_hours, 2, 0, 24),
-    min_spacing_minutes: clampInt(raw.min_spacing_minutes, 5, 0, 60),
-    cross_platform_spacing_minutes: clampInt(raw.cross_platform_spacing_minutes, 15, 0, 1440),
-    rolling_24h_max: clampInt(raw.rolling_24h_max, 3, 0, 10),
-    rolling_24h_max_youtube: clampInt(raw.rolling_24h_max_youtube, 6, 0, 10),
-    tiktok_days_per_week: clampInt(raw.tiktok_days_per_week, 5, 0, 7),
-    instagram_days_per_week: clampInt(raw.instagram_days_per_week, 4, 0, 7),
-    youtube_days_per_week: clampInt(raw.youtube_days_per_week, 4, 0, 7),
-    facebook_days_per_week: clampInt(raw.facebook_days_per_week, 4, 0, 7),
-    hashtag_max_instagram: clampInt(raw.hashtag_max_instagram, 5, 0, 30),
-    hashtag_max: clampInt(raw.hashtag_max, 5, 0, 30),
-    hype_burst: raw.hype_burst === false ? false : true,
-    // La categoría es fija: cualquier otro valor vuelve a GTA VI.
-    game: isGtaViGame(raw.game) || raw.game === undefined ? GTA_VI_GAME : GTA_VI_GAME,
-    thumbnail_style: ["gta6", "gameplay", "webcam"].includes(String(raw.thumbnail_style)) ? String(raw.thumbnail_style) : "gta6",
-    // Marca de agua: lo mal puesto vuelve al default en silencio
-    // (el PUT lo rechaza con 400; esto es para lo que ya está
-    // guardado). El logo activo debe ser un id entero positivo o
-    // null; cualquier otra cosa es "sin logo".
-    watermark_enabled: raw.watermark_enabled === true,
-    watermark_logo_id: (typeof raw.watermark_logo_id === "number" && Number.isInteger(raw.watermark_logo_id) && raw.watermark_logo_id > 0)
-      ? raw.watermark_logo_id : null,
-    watermark_opacity: clampInt(raw.watermark_opacity, 20, 0, 100),
-    watermark_size_px: clampInt(raw.watermark_size_px, 320, 50, 1000),
-    campaign_priority_share_pct: clampInt(raw.campaign_priority_share_pct, 60, 0, 100),
-    watermark_position: ["center", "top-left", "top-right", "bottom-left", "bottom-right"].includes(String(raw.watermark_position))
-      ? String(raw.watermark_position) : "center",
-  } as EffectiveSettings;
-}
 
-/** Valida un PUT /api/settings ANTES de guardar: devuelve el mensaje
- *  de error o null si vale. effectiveSettings corrige en silencio lo
- *  mal puesto, pero el PUT debe rechazar lo inválido con 400 para
- *  que el usuario se entere (min<max, 0-100, topes>=0). */
-export function validateSettingsInput(body: Record<string, unknown>): string | null {
-  const intIn = (v: unknown): number | null => {
-    if (typeof v !== "number" || !Number.isFinite(v) || !Number.isInteger(v)) return null;
-    return v;
-  };
-  const minD = body.min_duration_s !== undefined ? intIn(body.min_duration_s) : null;
-  const maxD = body.max_duration_s !== undefined ? intIn(body.max_duration_s) : null;
-  if (body.min_duration_s !== undefined && (minD === null || minD < 1 || minD > 300)) return "min_duration_s debe ser un entero entre 1 y 300.";
-  if (body.max_duration_s !== undefined && (maxD === null || maxD < 1 || maxD > 300)) return "max_duration_s debe ser un entero entre 1 y 300.";
-  if (minD !== null && maxD !== null && maxD <= minD) return "max_duration_s debe ser mayor que min_duration_s.";
-  for (const k of ["min_virality", "min_seo"] as const) {
-    if (body[k] !== undefined) {
-      const v = intIn(body[k]);
-      if (v === null || v < 0 || v > 100) return `${k} debe ser un entero entre 0 y 100.`;
-    }
-  }
-  for (const k of ["youtube_plan", "youtube_max", "tiktok_plan", "tiktok_max",
-    "instagram_plan", "instagram_max", "facebook_plan", "facebook_max",
-    "resto_plan", "resto_max", "new_account_daily",
-    "new_account_daily_youtube",
-    "tiktok_zernio_daily", "tiktok_zernio_pending_drafts",
-    "engagement_reply_daily_max", "engagement_like_daily_max",
-    "engagement_outward_like_daily_max", "engagement_outward_comment_daily_max",
-    "rolling_24h_max", "rolling_24h_max_youtube", "hashtag_max_instagram", "hashtag_max",
-    "daily_limit_youtube_shorts", "daily_limit_tiktok", "daily_limit_instagram", "daily_limit_facebook"] as const) {
-    if (body[k] !== undefined) {
-      const v = intIn(body[k]);
-      if (v === null || v < 0 || v > 100) return `${k} debe ser un entero mayor o igual a 0.`;
-    }
-  }
-  for (const k of ["tiktok_days_per_week", "instagram_days_per_week", "youtube_days_per_week", "facebook_days_per_week"] as const) {
-    if (body[k] !== undefined) {
-      const v = intIn(body[k]);
-      if (v === null || v < 0 || v > 7) return `${k} debe ser un entero entre 0 y 7.`;
-    }
-  }
-  if (body.spacing_hours !== undefined) {
-    const v = intIn(body.spacing_hours);
-    if (v === null || v < 0 || v > 24) return "spacing_hours debe ser un entero entre 0 y 24.";
-  }
-  if (body.campaign_priority_share_pct !== undefined) {
-    const v = intIn(body.campaign_priority_share_pct);
-    if (v === null || v < 0 || v > 100) return "campaign_priority_share_pct debe ser un entero entre 0 y 100.";
-  }
-  if (body.youtube_spacing_hours !== undefined) {
-    const v = intIn(body.youtube_spacing_hours);
-    if (v === null || v < 0 || v > 24) return "youtube_spacing_hours debe ser un entero entre 0 y 24.";
-  }
-  if (body.min_spacing_minutes !== undefined) {
-    const v = intIn(body.min_spacing_minutes);
-    if (v === null || v < 0 || v > 60) return "min_spacing_minutes debe ser un entero entre 0 y 60.";
-  }
-  if (body.cross_platform_spacing_minutes !== undefined) {
-    const v = intIn(body.cross_platform_spacing_minutes);
-    if (v === null || v < 0 || v > 1440) return "cross_platform_spacing_minutes debe ser un entero entre 0 y 1440.";
-  }
-  if (body.layout !== undefined) {
-    const l = String(body.layout).trim().toLowerCase();
-    if (l !== "rdjavi" && l !== "plain" && l !== "split") return "layout debe ser rdjavi o plain.";
-  }
-  if (body.subtitle_style !== undefined) {
-    const s = String(body.subtitle_style).trim().toLowerCase();
-    if (!["ref", "simple", "karaoke", "tiktok", "highlight"].includes(s)) return "subtitle_style debe ser ref o karaoke.";
-  }
-  if (body.hype_burst !== undefined && typeof body.hype_burst !== "boolean") return "hype_burst debe ser true o false.";
-  // Preview opcional (2026-11-18, v3.1): solo true/false.
-  if (body.require_preview !== undefined && typeof body.require_preview !== "boolean") return "require_preview debe ser true o false.";
-  // Auto-publicación de tops (2026-11-19): solo true/false.
-  if (body.auto_publish_top !== undefined && typeof body.auto_publish_top !== "boolean") return "auto_publish_top debe ser true o false.";
-  // Engagement solo-Zernio (2026-11-23, v5.3.0): solo true/false y
-  // topes enteros dentro de su rango.
-  if (body.engagement_enabled !== undefined && typeof body.engagement_enabled !== "boolean") return "engagement_enabled debe ser true o false.";
-  for (const [k, max] of [["engagement_reply_daily_max", 15], ["engagement_like_daily_max", 20], ["engagement_outward_like_daily_max", 10], ["engagement_outward_comment_daily_max", 2]] as const) {
-    if (body[k] !== undefined) {
-      const v = intIn(body[k]);
-      if (v === null || v < 0 || v > max) return `${k} debe ser un entero entre 0 y ${max}.`;
-    }
-  }
-  // Marca de agua (2026-11-18).
-  if (body.watermark_enabled !== undefined && typeof body.watermark_enabled !== "boolean") return "watermark_enabled debe ser true o false.";
-  if (body.watermark_logo_id !== undefined && body.watermark_logo_id !== null) {
-    const v = intIn(body.watermark_logo_id);
-    if (v === null || v <= 0) return "watermark_logo_id debe ser un id de logo válido o null.";
-  }
-  if (body.watermark_opacity !== undefined) {
-    const v = intIn(body.watermark_opacity);
-    if (v === null || v < 0 || v > 100) return "watermark_opacity debe ser un entero entre 0 y 100.";
-  }
-  if (body.watermark_size_px !== undefined) {
-    const v = intIn(body.watermark_size_px);
-    if (v === null || v < 50 || v > 1000) return "watermark_size_px debe ser un entero entre 50 y 1000.";
-  }
-  if (body.watermark_position !== undefined
-    && !["center", "top-left", "top-right", "bottom-left", "bottom-right"].includes(String(body.watermark_position))) {
-    return "watermark_position debe ser center, top-left, top-right, bottom-left o bottom-right.";
-  }
-  return null;
-}
 
 /** Claves de settings que el asistente de onboarding copia como
  *  configuración base (2026-11-18): SOLO reglas (layout, duración,
@@ -1016,124 +654,21 @@ export function extractBaseSettings(raw: Record<string, unknown>): Record<string
   return out;
 }
 
-// ---------------------------------------------------------------------------
-// REGLAS DE PUBLICACIÓN 2026-11-19 (reemplazan las del 2026-11-18).
-// Calentamiento: una cuenta es NUEVA si tiene menos de 14 días
-// desde su primera publicación O menos de 20 publicaciones.
-// Etapas: semana 1 (0-6 días) y semana 2 (7-13 días):
-// min(new_account_daily, plan, max) por día; semana 3 (≥14 días
-// pero <20 publicaciones): ritmo normal de la tabla, sin acceso
-// al máximo duro; establecida (≥14 días Y ≥20 publicaciones, sin
-// strikes): plan normal y acceso al máximo duro solo si se cumple
-// la regla 6 (ver daily-plan.ts: >30 días sin restricción + cola
-// viral alta). Si hay sanción (strikes > 0), vuelve a NUEVA (tope
-// de semana 1/2) hasta que los strikes se pongan a 0 y se vuelva
-// a cumplir el criterio.
-// El recálculo corre como mucho UNA vez al día por cuenta
-// (maturity_checked_day, día America/Santiago); la publicación
-// solo usa el estado guardado, nunca un cálculo en caliente.
-// La madurez vieja (30 días + 10 publicaciones) queda
-// reemplazada por esta. Las franjas horarias 2026-11-19 quedaron
-// REVOCADAS por la regla del usuario 2026-11-26 (aleatorio
-// 1:30–3 h, SPEC quitar-franjas v2): ya no hay franjas.
-// ---------------------------------------------------------------------------
-export const MATURITY_MIN_DAYS = 14;
-export const MATURITY_MIN_PUBLISHED = 20;
-export const WARMUP_MIN_DAYS = 14;
-export const WARMUP_MIN_PUBLISHED = 20;
 /** Pausa de una cuenta tras spam/límite (regla 6): 48 h. */
 export const SPAM_PAUSE_HOURS = 48;
-/** Tope duro rolling: nunca más de 3 por cuenta en 24 h móviles. */
-export const ROLLING_24H_MAX_DEFAULT = 3;
+/** Tope duro rolling: nunca más de 5 por cuenta en 24 h móviles
+ *  (CUOTAS 2026-11-30 13:18: 3–5 por plataforma/cuenta). */
+export const ROLLING_24H_MAX_DEFAULT = 5;
 
-export type AccountMaturity = "nueva" | "establecida";
-/** Etapa de calentamiento (2026-11-19). */
-export type WarmupStage = "semana1" | "semana2" | "semana3" | "establecida";
 
-export interface MaturityInput {
-  first_published_at: number | null;
-  published_count: number;
-  strikes: number;
-}
 
-export interface MaturityInfo extends MaturityInput {
-  status: AccountMaturity;
-  stage: WarmupStage;
-  days_since_first_published: number | null;
-  /** Días que faltan para salir de semana 1/2 (0 si ya pasó). */
-  warmup_remaining_days: number;
-  /** Publicaciones que faltan para las 20 (0 si ya las tiene). */
-  warmup_remaining_pubs: number;
-  effective_daily_limit: number;
-  effective_daily_plan: number;
-  effective_daily_max: number;
-}
 
-/** Plan (ritmo normal) y techo (máximo duro) por plataforma,
- *  desde los settings efectivos (por plataforma; resto_* legacy
- *  ya está resuelto dentro de effectiveSettings). */
-export function platformPlan(eff: EffectiveSettings, platform: string): number {
-  switch (platform) {
-    case "youtube": return eff.youtube_plan;
-    case "tiktok": return eff.tiktok_plan;
-    case "instagram": return eff.instagram_plan;
-    case "facebook": return eff.facebook_plan;
-    default: return eff.resto_plan;
-  }
-}
 
-export function platformMax(eff: EffectiveSettings, platform: string): number {
-  switch (platform) {
-    case "youtube": return eff.youtube_max;
-    case "tiktok": return eff.tiktok_max;
-    case "instagram": return eff.instagram_max;
-    case "facebook": return eff.facebook_max;
-    default: return eff.resto_max;
-  }
-}
 
-/** Espaciamiento mínimo (horas) entre dos subidas de la misma
- *  cuenta: 4 h en YouTube, 3 h en el resto. */
-export function spacingHoursFor(eff: EffectiveSettings, platform: string): number {
-  return platform === "youtube" ? eff.youtube_spacing_hours : eff.spacing_hours;
-}
 
-/** Días activos por semana de una plataforma (TikTok 5, resto 4). */
-export function daysPerWeekFor(eff: EffectiveSettings, platform: string): number {
-  switch (platform) {
-    case "tiktok": return eff.tiktok_days_per_week;
-    case "instagram": return eff.instagram_days_per_week;
-    case "youtube": return eff.youtube_days_per_week;
-    case "facebook": return eff.facebook_days_per_week;
-    default: return 4;
-  }
-}
 
-/** Tope de hashtags por plataforma (Instagram 5, resto 5). */
-export function hashtagMaxFor(eff: EffectiveSettings, platform: string): number {
-  return platform === "instagram" ? eff.hashtag_max_instagram : eff.hashtag_max;
-}
 
-/** Recorta una lista de hashtags al tope de la plataforma
- *  (regla 5: máx 5 en Instagram, 3-5 en el resto). */
-export function capHashtags(tags: string[], platform: string, eff: EffectiveSettings): string[] {
-  const clean = tags.map((t) => t.trim()).filter(Boolean);
-  return [...new Set(clean)].slice(0, hashtagMaxFor(eff, platform));
-}
 
-/** Etapa de calentamiento a partir de días/publicaciones/strikes.
- *  Sin primera publicación (days null) es semana 1. Con strikes
- *  > 0 la cuenta vuelve al tope de semana 1/2 (etapa semana 1/2 según
- *  antigüedad, nunca semana 3 ni establecida) hasta que los
- *  strikes se pongan a 0: subir de nivel exige no tener avisos
- *  ni restricciones (regla 3). */
-export function warmupStage(days: number | null, publishedCount: number, strikes: number): WarmupStage {
-  if (strikes > 0) return days !== null && days >= 7 ? "semana2" : "semana1";
-  if (days === null || days < 7) return "semana1";
-  if (days < 14) return "semana2";
-  if (publishedCount >= WARMUP_MIN_PUBLISHED) return "establecida";
-  return "semana3";
-}
 
 export function santiagoDayKeyMs(ms: number): string {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Santiago", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(ms));
@@ -1152,13 +687,6 @@ export function santiagoDayKeyMs(ms: number): string {
 export const MIN_PUBLISH_SPACING_MINUTES = 90;
 /** Máximo entre dos publicaciones de la misma cuenta+plataforma. */
 export const MAX_PUBLISH_SPACING_MINUTES = 180;
-/** Piso mínimo de publicaciones por día y canal (plataforma+idioma):
- *  orden del usuario 2026-11-26 20:23 ("Mínimo 3 por día!").
- *  Constante de código, NO un ajuste del panel (SPEC
- *  piso-3-por-dia v2 §1). El piso efectivo por canal es
- *  min(DAILY_FLOOR_PER_PLATFORM, effective_daily_plan): nunca
- *  supera el tope de la etapa de calentamiento. */
-export const DAILY_FLOOR_PER_PLATFORM = 3;
 export const MIN_PUBLISH_SPACING_MS = MIN_PUBLISH_SPACING_MINUTES * 60 * 1000;
 export const MAX_PUBLISH_SPACING_MS = MAX_PUBLISH_SPACING_MINUTES * 60 * 1000;
 
@@ -1386,46 +914,6 @@ export function withAccountPause(
   return { ...settings, account_pauses: pauses };
 }
 
-/** Estado que le toca a una cuenta con estos datos, sin tocar D1.
- *  El tope vigente sale de los settings efectivos (plan/máx POR
- *  PLATAFORMA) y de la etapa de calentamiento: semana 1/2 =
- *  min(new_account_daily, plan, max); semana 3 = plan normal sin
- *  acceso al máx; establecida = plan y máx normales. Con strikes
- *  > 0 nunca es establecida. */
-export function computeMaturity(
-  input: MaturityInput,
-  platform: string,
-  eff: EffectiveSettings,
-  nowMs = Date.now(),
-): MaturityInfo {
-  const days = input.first_published_at
-    ? Math.floor((nowMs - input.first_published_at) / 86_400_000)
-    : null;
-  const stage = warmupStage(days, input.published_count, input.strikes);
-  const established = stage === "establecida";
-  const plan = platformPlan(eff, platform);
-  const max = platformMax(eff, platform);
-  // Tope de cuenta en CALENTAMIENTO (2026-11-19): semana 1 y 2,
-  // min(new_account_daily, plan, max) en TODAS las plataformas;
-  // semana 3, el plan normal (pero sin acceso al máximo duro: el
-  // límite ES el plan).
-  const newDaily = platform === "youtube" ? eff.new_account_daily_youtube : eff.new_account_daily;
-  const warmupPlan = stage === "semana1" || stage === "semana2"
-    ? Math.min(newDaily, plan, max)
-    : plan;
-  const limit = established ? max : warmupPlan;
-  return {
-    ...input,
-    status: established ? "establecida" : "nueva",
-    stage,
-    days_since_first_published: days,
-    warmup_remaining_days: days === null ? WARMUP_MIN_DAYS : Math.max(0, WARMUP_MIN_DAYS - days),
-    warmup_remaining_pubs: Math.max(0, WARMUP_MIN_PUBLISHED - input.published_count),
-    effective_daily_limit: limit,
-    effective_daily_plan: warmupPlan,
-    effective_daily_max: max,
-  };
-}
 
 /** Recalcula la madurez de las cuentas del tenant, como mucho UNA
  *  vez al día por cuenta (maturity_checked_day). Devuelve cuántas
@@ -1478,45 +966,6 @@ export async function refreshAccountMaturity(
   return { checked, changed };
 }
 
-/** Info de madurez de una cuenta (para GET /api/accounts y Ajustes):
- *  estado GUARDADO (el que aplica el gate) + datos para mostrar.
- *  La ETAPA (semana1/2/3/establecida) se calcula con los datos
- *  actuales: es informativa y siempre coherente con los topes
- *  del estado guardado (si el cálculo difiere, se verá al
- *  recálculo diario, no antes). */
-export function maturityOut(row: ApiAccountRow, eff: EffectiveSettings, nowMs = Date.now(), platformOverride?: string): MaturityInfo & { stored_status: AccountMaturity } {
-  // SPEC piso-3-por-dia v2 §4: la fila de Meta ('meta') sirve a
-  // Instagram y a Facebook; su plan/máx se resuelven con la
-  // plataforma de panel que se evalúa (platformOverride), no con
-  // 'meta' (platformPlan no conoce 'meta' y cae en resto_plan=2).
-  // Sin override, igual que antes. Solo afecta a plan/max: la
-  // etapa no cambia y newDaily tampoco (meta→instagram/facebook
-  // usan el mismo new_account_daily).
-  const effPlatform = platformOverride ?? row.platform;
-  const info = computeMaturity(
-    { first_published_at: row.first_published_at, published_count: row.published_count ?? 0, strikes: row.strikes ?? 0 },
-    effPlatform, eff, nowMs,
-  );
-  const stored = row.maturity === "establecida" ? "establecida" : "nueva";
-  // El tope vigente es el del estado GUARDADO (el que aplica el
-  // gate hasta el próximo recálculo diario): establecida guardada
-  // = plan y máx; nueva guardada = tope de calentamiento según su
-  // etapa (semana 1/2: min(new_account_daily, plan, max); semana
-  // 3: plan sin máx).
-  const plan = platformPlan(eff, effPlatform);
-  const max = platformMax(eff, effPlatform);
-  const newDaily = row.platform === "youtube" ? eff.new_account_daily_youtube : eff.new_account_daily;
-  const warmupPlan = info.stage === "semana1" || info.stage === "semana2"
-    ? Math.min(newDaily, plan, max)
-    : plan;
-  const limit = stored === "establecida" ? max : warmupPlan;
-  return { ...info, status: stored, stored_status: stored, effective_daily_limit: limit, effective_daily_plan: stored === "establecida" ? plan : warmupPlan, effective_daily_max: max };
-}
-export function isGtaViGame(game: unknown): boolean {
-  if (typeof game !== "string") return false;
-  const n = game.toLowerCase().replace(/[^a-z0-9]/g, "");
-  return n === "gta6" || n === "gtavi" || n === "grandtheftautovi" || n === "grandtheftauto6";
-}
 
 export interface PlatformPublishEntry {
   state: "pendiente" | "programado" | "publicado" | "fallido" | "expirado" | "cancelado";
@@ -2041,30 +1490,486 @@ export async function createClip(db: D1Database, tenant: Tenant, data: NewClip):
   return row;
 }
 
-export async function getSettings(db: D1Database, tenant: Tenant): Promise<Record<string, unknown>> {
-  const row = await db.prepare("SELECT data FROM settings WHERE tenant_id = ?").bind(tenant).first<{ data: string }>();
-  if (!row) return {};
-  try {
-    return JSON.parse(row.data) as Record<string, unknown>;
-  } catch {
-    return {};
+// --- Dedup DE MOMENTO dentro del tenant (regla 2026-11-30 13:19) ---
+// El mismo momento (mismo streamer + mismo origen + ventanas que
+// se solapan + mismo idioma) no entra dos veces en la Cola del
+// MISMO tenant. El dedup ENTRE tenants no puede vivir aquí: cada
+// Worker está atado a su propia D1 y no ve la del otro tenant; lo
+// hace el cerebro antes de cortar/encolar (clipagent/cross_tenant.py).
+// Tolerancia ±5 s: los dos cerebros pueden detectar el pico con
+// unos segundos de diferencia. La fuente debe coincidir cuando se
+// conoce en los dos lados (mismo VOD / mismo vídeo de YouTube /
+// mismo reel); sin fuente en un lado no se dedupa (fail-open: dos
+// directos distintos del mismo streamer pueden tener un pico en
+// el mismo segundo relativo).
+const MOMENT_TOLERANCE_S = 5;
+export { MOMENT_TOLERANCE_S };
+
+export async function findSameMomentClip(
+  db: D1Database, tenant: Tenant,
+  data: Pick<NewClip, "source_id" | "influencer_id" | "source_key" | "start_sec" | "end_sec" | "language">,
+): Promise<ClipRow | null> {
+  if (data.influencer_id === null || data.influencer_id === undefined) return null;
+  const rows = await db
+    .prepare(
+      "SELECT * FROM clips WHERE tenant_id = ? AND archived = 0 AND influencer_id = ? AND language = ? " +
+        "AND start_sec < ? AND end_sec > ?",
+    )
+    .bind(tenant, data.influencer_id, data.language,
+      data.end_sec + MOMENT_TOLERANCE_S,
+      data.start_sec - MOMENT_TOLERANCE_S)
+    .all<ClipRow>();
+  const mySourceId = data.source_id ?? 0;
+  const mySourceKey = (data.source_key ?? "").trim();
+  for (const row of rows.results ?? []) {
+    const rowSourceId = row.source_id ?? 0;
+    const rowSourceKey = (row.source_key ?? "").trim();
+    if (mySourceId && rowSourceId && mySourceId !== rowSourceId) continue;
+    if (mySourceKey && rowSourceKey && mySourceKey !== rowSourceKey) continue;
+    // Un lado sin fuente (p. ej. clip heredado sin source_id ni
+    // source_key): sin origen no se puede afirmar que sea el mismo
+    // momento, así que no se dedupa.
+    if ((!mySourceId && !mySourceKey) || (!rowSourceId && !rowSourceKey)) continue;
+    return row;
   }
+  return null;
 }
 
-export async function saveSettings(db: D1Database, tenant: Tenant, data: Record<string, unknown>): Promise<void> {
-  // A2: sin cambio no hay escritura. El upsert ON CONFLICT escribe
-  // aunque data sea idéntica (updated_at siempre cambia): se compara
-  // primero con lo guardado (una lectura, gratis en cuota).
-  const current = await getSettings(db, tenant).catch(() => ({} as Record<string, unknown>));
-  if (JSON.stringify(current) === JSON.stringify(data)) return;
-  await db
+// --- Dedup de "sabías que" por fuente dentro del tenant (misma
+// regla 2026-11-30 13:19): la misma fuente (URL) en el mismo
+// idioma no se crea dos veces. La identidad de un "sabías que" es
+// su fuente. (El comentario viejo de panel_bridge que decía que
+// "el Worker dedupa por fuente_url" era FALSO: createSabiasQue
+// era un INSERT sin comprobar nada; esto lo arregla.)
+export async function findSabiasQueBySource(
+  db: D1Database, tenant: Tenant, fuenteUrl: string, idioma: string,
+): Promise<SabiasQueRow | null> {
+  const needle = (fuenteUrl || "").trim();
+  if (!needle) return null;
+  const row = await db
     .prepare(
-      "INSERT INTO settings (tenant_id, data, updated_at) VALUES (?, ?, ?) " +
-        "ON CONFLICT(tenant_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at",
+      "SELECT * FROM sabias_que WHERE tenant_id = ? AND idioma = ? AND fuente_url = ? LIMIT 1",
     )
-    .bind(tenant, JSON.stringify(data), nowMs())
-    .run();
+    .bind(tenant, idioma, needle)
+    .first<SabiasQueRow>();
+  return row ?? null;
 }
+
+// --- Conteo rolling 24 h (función ÚNICA, 2026-11-30 noche) ---
+// La misma consulta estaba copiada en gate.ts (re-chequeo y
+// reserva de cupo), daily-plan.ts, jobs.ts (proyección B3) y
+// counters.ts (tarjeta Hoy): cinco SQL con matices distintos
+// (con/sin kind, con/sin tope superior) que podían divergir. Esta
+// es la única: publicados (`state='posted'`) de una cola (`kind`)
+// en una plataforma+idioma en las últimas 24 h hasta `asOfMs`
+// (por defecto, ahora). El tope superior `updated_at <= asOfMs`
+// solo excluye filas con fecha futura (no existen en la
+// práctica); la proyección B3 lo necesita para su ventana
+// (C−24 h, C]. `oldestAtMs` es el publicado más viejo de la
+// ventana (lo usa la proyección para empujar el candidato).
+export interface PublishedLast24h {
+  count: number;
+  oldestAtMs: number | null;
+}
+
+export async function countPublishedLast24h(
+  db: D1Database,
+  tenant: Tenant,
+  platform: PanelPlatform,
+  language: string,
+  kind: string,
+  asOfMs: number = Date.now(),
+): Promise<PublishedLast24h> {
+  const row = await db
+    .prepare(
+      "SELECT COUNT(*) AS n, MIN(updated_at) AS oldest_at FROM jobs " +
+        "WHERE tenant_id = ? AND platform = ? AND language = ? AND kind = ? " +
+        "AND state = 'posted' AND updated_at > ? AND updated_at <= ?",
+    )
+    .bind(tenant, platform, language, kind,
+      asOfMs - 24 * 3600 * 1000, asOfMs)
+    .first<{ n: number; oldest_at: number | null }>()
+    .catch(() => null);
+  return { count: row?.n ?? 0, oldestAtMs: row?.oldest_at ?? null };
+}
+
+// --- "SABÍAS QUE" (migración 0046, 2026-11-30) -----------------------
+// Videos explicados narrados (máx. 60 s, vertical 1080x1920, solo
+// gameplay sin webcam, voz Nandez en ES / Adrian en EN, plantilla
+// Rubius real, crédito de fuente en pantalla). Regla dura: footage
+// real que concuerde plano por plano con el guion, o no se hace.
+// NADA se publica sin el sí del usuario: nunca se auto-encolan
+// (el ciclo del Worker no los toca); solo entran a la cola por
+// aprobación manual (listo -> en_cola) y se publican con jobs
+// kind='publish_sabias_que'. Multi-tenant como clips: TODA
+// consulta filtra por tenant_id.
+export const SABIAS_QUE_TIPOS = [
+  "tutorial",
+  "easter_egg",
+  "bug_glitch",
+  "dato_curioso",
+  "secreto",
+  "truco",
+  "actualizacion",
+] as const;
+export type SabiasQueTipo = (typeof SABIAS_QUE_TIPOS)[number];
+export const SABIAS_QUE_ESTADOS = [
+  "borrador",
+  "en_revision",
+  "listo",
+  "en_cola",
+  "publicado",
+  "rechazado",
+] as const;
+export type SabiasQueEstado = (typeof SABIAS_QUE_ESTADOS)[number];
+export const SABIAS_QUE_VOCES = ["nandez", "adrian"] as const;
+export type SabiasQueVoz = (typeof SABIAS_QUE_VOCES)[number];
+
+/** Transiciones de estado permitidas (la guarda "nada sin su
+ *  sí"): aprobar es borrador/en_revision -> listo (o listo desde
+ *  en_revision); encolar es SOLO listo -> en_cola (lo hace
+ *  POST /:id/encolar, que además crea los jobs); publicado solo lo
+ *  marca el Worker al completar todas las plataformas (ver
+ *  maybeMarkSabiasQuePublished en jobs.ts). Desde en_cola no se
+ *  vuelve atrás por API: los jobs ya creados siguen su curso. */
+export const SABIAS_QUE_TRANSITIONS: Record<SabiasQueEstado, SabiasQueEstado[]> = {
+  borrador: ["en_revision", "rechazado"],
+  en_revision: ["listo", "borrador", "rechazado"],
+  listo: ["en_cola", "en_revision", "rechazado"],
+  en_cola: ["publicado"],
+  publicado: [],
+  rechazado: ["borrador"],
+};
+
+export interface SabiasQueRow {
+  id: number;
+  tenant_id: Tenant;
+  tema: string;
+  tipo: SabiasQueTipo;
+  idioma: ClipLanguage;
+  fuente_autor: string;
+  fuente_url: string;
+  fuente_credito: string;
+  guion: string;
+  voz: SabiasQueVoz;
+  estado: SabiasQueEstado;
+  video_r2_key: string;
+  verificacion: string;
+  seo_title: string;
+  seo_description: string;
+  seo_tags: string;
+  score: number | null;
+  seo_score: number | null;
+  platforms: string; // JSON array de PanelPlatform
+  created_at: number;
+  updated_at: number;
+}
+
+export interface NewSabiasQue {
+  tema: string;
+  tipo: SabiasQueTipo;
+  idioma: ClipLanguage;
+  fuente_autor: string;
+  fuente_url: string;
+  fuente_credito: string;
+  guion: string;
+  voz: SabiasQueVoz;
+  video_r2_key: string;
+  verificacion: string;
+  seo_title: string;
+  seo_description: string;
+  seo_tags: string;
+  score: number | null;
+  seo_score: number | null;
+  platforms: string;
+}
+
+/** Plataformas por idioma (misma regla que los clips: NO hay Meta
+ *  EN). ES -> las 4; EN -> solo YouTube + TikTok. */
+export function sabiasQuePlatformsForLanguage(language: string): PanelPlatform[] {
+  return language === "en"
+    ? ["youtube_shorts", "tiktok"]
+    : ["youtube_shorts", "tiktok", "instagram_reels", "facebook_reels"];
+}
+
+const SABIAS_QUE_STR_MAX: Record<string, number> = {
+  tema: 200,
+  fuente_autor: 200,
+  fuente_url: 500,
+  fuente_credito: 500,
+  guion: 10000,
+  verificacion: 10000,
+  seo_title: 200,
+  seo_description: 5000,
+  seo_tags: 1000,
+  video_r2_key: 500,
+};
+
+function sabiasQueStr(body: Record<string, unknown>, key: string): string | null {
+  const v = body[key];
+  if (v === undefined || v === null) return "";
+  if (typeof v !== "string") return null;
+  return v.trim();
+}
+
+/** Valida el cuerpo de POST /api/sabias-que (y del descubridor).
+ *  Pura: no toca D1, así se prueba sin mocks. La voz va ligada al
+ *  idioma (Nandez = ES, Adrian = EN): si viene explícita y no
+ *  coincide con el idioma, es 400; si no viene, se deriva del
+ *  idioma. El estado NO se puede fijar al crear: nace borrador. */
+export function validateSabiasQueInput(body: Record<string, unknown>): NewSabiasQue | string {
+  const tema = sabiasQueStr(body, "tema");
+  if (tema === null) return "tema debe ser texto.";
+  if (!tema) return "tema es obligatorio.";
+  if (tema.length > SABIAS_QUE_STR_MAX.tema!) return "tema no puede superar 200 caracteres.";
+  const tipoRaw = typeof body.tipo === "string" ? body.tipo.trim() : "";
+  if (!(SABIAS_QUE_TIPOS as readonly string[]).includes(tipoRaw)) {
+    return `tipo inválido: usa ${SABIAS_QUE_TIPOS.join(", ")}.`;
+  }
+  const tipo = tipoRaw as SabiasQueTipo;
+  const idiomaRaw = body.idioma === undefined || body.idioma === null ? "es" : body.idioma;
+  if (idiomaRaw !== "es" && idiomaRaw !== "en") return "idioma debe ser es o en.";
+  const idioma = idiomaRaw as ClipLanguage;
+  const vozRaw = body.voz === undefined || body.voz === null || body.voz === "" ? null : body.voz;
+  const vozEsperada: SabiasQueVoz = idioma === "en" ? "adrian" : "nandez";
+  if (vozRaw !== null && vozRaw !== "nandez" && vozRaw !== "adrian") return "voz debe ser nandez o adrian.";
+  if (vozRaw !== null && vozRaw !== vozEsperada) {
+    return `voz ${vozRaw} no corresponde al idioma ${idioma}: usa ${vozEsperada}.`;
+  }
+  const voz = (vozRaw ?? vozEsperada) as SabiasQueVoz;
+  const out: Record<string, string> = {};
+  for (const key of ["fuente_autor", "fuente_url", "fuente_credito", "guion", "verificacion", "seo_title", "seo_description", "seo_tags", "video_r2_key"] as const) {
+    const v = sabiasQueStr(body, key);
+    if (v === null) return `${key} debe ser texto.`;
+    if (v.length > (SABIAS_QUE_STR_MAX[key] ?? 0)) return `${key} no puede superar ${SABIAS_QUE_STR_MAX[key]} caracteres.`;
+    out[key] = v;
+  }
+  if (out.fuente_url && !/^https?:\/\//i.test(out.fuente_url)) return "fuente_url debe empezar por http:// o https://.";
+  const optScore = (v: unknown, label: string): number | null | string => {
+    if (v === undefined || v === null || v === "") return null;
+    if (typeof v !== "number" || !Number.isInteger(v) || v < 0 || v > 100) return `${label} debe ser un entero entre 0 y 100.`;
+    return v;
+  };
+  const score = optScore(body.score, "score");
+  if (typeof score === "string") return score;
+  const seoScore = optScore(body.seo_score, "seo_score");
+  if (typeof seoScore === "string") return seoScore;
+  let platforms = sabiasQuePlatformsForLanguage(idioma);
+  if (body.platforms !== undefined && body.platforms !== null) {
+    if (!Array.isArray(body.platforms)) return "platforms debe ser una lista.";
+    const list = (body.platforms as unknown[]).map((p) => String(p).trim());
+    for (const p of list) {
+      if (!(PANEL_PLATFORMS as readonly string[]).includes(p)) return `Plataforma inválida en platforms: ${p}.`;
+      if (!sabiasQuePlatformsForLanguage(idioma).includes(p as PanelPlatform)) {
+        return `Plataforma ${p} no disponible en ${idioma === "en" ? "inglés" : "español"}.`;
+      }
+    }
+    if (list.length === 0) return "platforms no puede estar vacía.";
+    platforms = list as PanelPlatform[];
+  }
+  return {
+    tema,
+    tipo,
+    idioma,
+    fuente_autor: out.fuente_autor!,
+    fuente_url: out.fuente_url!,
+    fuente_credito: out.fuente_credito!,
+    guion: out.guion!,
+    voz,
+    video_r2_key: out.video_r2_key!,
+    verificacion: out.verificacion!,
+    seo_title: out.seo_title!,
+    seo_description: out.seo_description!,
+    seo_tags: out.seo_tags!,
+    score,
+    seo_score: seoScore,
+    platforms: JSON.stringify(platforms),
+  };
+}
+
+export async function createSabiasQue(db: D1Database, tenant: Tenant, data: NewSabiasQue): Promise<SabiasQueRow> {
+  const now = nowMs();
+  const res = await db
+    .prepare(
+      "INSERT INTO sabias_que (tenant_id, tema, tipo, idioma, fuente_autor, fuente_url, fuente_credito, guion, voz, estado, video_r2_key, verificacion, seo_title, seo_description, seo_tags, score, seo_score, platforms, created_at, updated_at) " +
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'borrador', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(
+      tenant, data.tema, data.tipo, data.idioma, data.fuente_autor, data.fuente_url, data.fuente_credito,
+      data.guion, data.voz, data.video_r2_key, data.verificacion, data.seo_title, data.seo_description,
+      data.seo_tags, data.score, data.seo_score, data.platforms, now, now,
+    )
+    .run();
+  const row = await getSabiasQue(db, Number(res.meta.last_row_id), tenant);
+  if (!row) throw new Error("No se pudo leer el sabías que creado.");
+  return row;
+}
+
+export async function getSabiasQue(db: D1Database, id: number, tenant: Tenant): Promise<SabiasQueRow | null> {
+  return db.prepare("SELECT * FROM sabias_que WHERE id = ? AND tenant_id = ?").bind(id, tenant).first<SabiasQueRow>();
+}
+
+export async function listSabiasQue(
+  db: D1Database,
+  tenant: Tenant,
+  filters: { estado?: string; idioma?: string; tipo?: string } = {},
+): Promise<SabiasQueRow[]> {
+  const where: string[] = ["tenant_id = ?"];
+  const binds: unknown[] = [tenant];
+  if (filters.estado && (SABIAS_QUE_ESTADOS as readonly string[]).includes(filters.estado)) {
+    where.push("estado = ?");
+    binds.push(filters.estado);
+  }
+  if (filters.idioma === "es" || filters.idioma === "en") {
+    where.push("idioma = ?");
+    binds.push(filters.idioma);
+  }
+  if (filters.tipo && (SABIAS_QUE_TIPOS as readonly string[]).includes(filters.tipo)) {
+    where.push("tipo = ?");
+    binds.push(filters.tipo);
+  }
+  // REGLA 2026-11-30 11:43: la cola "sabías que" se ordena por SU
+  // PROPIO puntaje (score DESC, sin medir al final), no por fecha:
+  // el primero de la lista es el mejor "sabías que" pendiente, y
+  // ese orden no tiene nada que ver con el de los clips.
+  // COALESCE(score, -1): en SQLite un NULL ordena primero en
+  // DESC; con -1 los sin medir quedan al final.
+  const res = await db
+    .prepare(`SELECT * FROM sabias_que WHERE ${where.join(" AND ")} ORDER BY COALESCE(score, -1) DESC, updated_at DESC, id DESC`)
+    .bind(...binds)
+    .all<SabiasQueRow>();
+  return res.results;
+}
+
+/** Actualiza campos editables de un "sabías que" (NO el estado:
+ *  las transiciones van por setSabiasQueEstado, con su guarda).
+ *  Devuelve la fila actualizada o null si no existe. */
+export async function updateSabiasQue(
+  db: D1Database,
+  id: number,
+  tenant: Tenant,
+  patch: Record<string, string | number | null>,
+): Promise<SabiasQueRow | null> {
+  const allowed = new Set([
+    "tema", "tipo", "idioma", "fuente_autor", "fuente_url", "fuente_credito", "guion", "voz",
+    "video_r2_key", "verificacion", "seo_title", "seo_description", "seo_tags", "score", "seo_score", "platforms",
+  ]);
+  const sets: string[] = [];
+  const binds: unknown[] = [];
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined || !allowed.has(key)) continue;
+    sets.push(`${key} = ?`);
+    binds.push(value);
+  }
+  if (sets.length === 0) return getSabiasQue(db, id, tenant);
+  const current = await getSabiasQue(db, id, tenant);
+  if (!current) return null;
+  sets.push("updated_at = ?");
+  binds.push(nowMs());
+  binds.push(id, tenant);
+  await db.prepare(`UPDATE sabias_que SET ${sets.join(", ")} WHERE id = ? AND tenant_id = ?`).bind(...binds).run();
+  return getSabiasQue(db, id, tenant);
+}
+
+/** Cambia el estado con la guarda de transiciones. Devuelve la
+ *  fila, o null si no existe; lanza Error si la transición no está
+ *  permitida (el endpoint lo convierte en 400). */
+export async function setSabiasQueEstado(
+  db: D1Database,
+  id: number,
+  tenant: Tenant,
+  next: SabiasQueEstado,
+): Promise<SabiasQueRow | null> {
+  const current = await getSabiasQue(db, id, tenant);
+  if (!current) return null;
+  if (current.estado === next) return current;
+  if (!SABIAS_QUE_TRANSITIONS[current.estado].includes(next)) {
+    throw new Error(`No se puede pasar de ${current.estado} a ${next}.`);
+  }
+  await db
+    .prepare("UPDATE sabias_que SET estado = ?, updated_at = ? WHERE id = ? AND tenant_id = ?")
+    .bind(next, nowMs(), id, tenant)
+    .run();
+  return getSabiasQue(db, id, tenant);
+}
+
+/** Jobs de publicación de un "sabías que" (para el estado por
+ *  plataforma que enseña el front). */
+export async function listSabiasQueJobs(
+  db: D1Database,
+  sabiasQueId: number,
+  tenant: Tenant,
+): Promise<Array<{ id: number; platform: string | null; state: string; evidence_url: string | null; last_error: string | null; next_run_at: number | null }>> {
+  const res = await db
+    .prepare("SELECT id, platform, state, evidence_url, last_error, next_run_at FROM jobs WHERE sabias_que_id = ? AND tenant_id = ? ORDER BY created_at ASC")
+    .bind(sabiasQueId, tenant)
+    .all<{ id: number; platform: string | null; state: string; evidence_url: string | null; last_error: string | null; next_run_at: number | null }>();
+  return res.results;
+}
+
+/** Adaptador ClipRow para reutilizar publishGate y el re-chequeo
+ *  de ejecución sin duplicar sus reglas (ver gate.ts): el
+ *  "sabías que" entra al gate como un clip ya validado por un
+ *  humano — su puerta de calidad B4 es la verificación plano por
+ *  plano + la aprobación manual (estado listo/en_cola), que aquí
+ *  se expresa como quality_gate aprobado; los subtítulos van
+ *  quemados por la plantilla Rubius en el render (no hay
+ *  transcripción humana que bloquear); la duración es ≤60 s por
+ *  regla del formato (sin duración guardada, se usa el tope).
+ *  El SEO es el seo_score medido, si lo hay (null = sin medir:
+ *  el gate no frena por SEO sin medir, igual que en clips). */
+export function sabiasQueToClipRow(sq: SabiasQueRow): ClipRow {
+  const seoScores: Record<string, number> = {};
+  if (sq.seo_score !== null && sq.seo_score !== undefined) {
+    for (const p of parsePlatforms(sq.platforms)) seoScores[p] = sq.seo_score;
+  }
+  const viral = JSON.stringify({
+    quality_gate: {
+      decision: "aprobado",
+      pasa: true,
+      motivo: "verificación plano por plano aprobada por el usuario (estado listo)",
+    },
+    seo_scores: seoScores,
+  });
+  return {
+    id: sq.id,
+    tenant_id: sq.tenant_id,
+    source_id: null,
+    influencer_id: null,
+    title: sq.seo_title || sq.tema,
+    start_sec: 0,
+    end_sec: 60,
+    score: sq.score ?? 0,
+    status: sq.estado === "listo" || sq.estado === "en_cola" ? "aprobado" : "en_carpeta",
+    subtitle_style: "tiktok",
+    seo_title: sq.seo_title,
+    seo_description: sq.seo_description,
+    seo_tags: sq.seo_tags,
+    thumb_text: "",
+    platforms: sq.platforms,
+    scheduled_for: null,
+    published_at: null,
+    file_deleted: 0,
+    created_at: sq.created_at,
+    updated_at: sq.updated_at,
+    captions: "",
+    viral,
+    seo_overrides: "[]",
+    preview_seen: 1,
+    archived: 0,
+    origin: "sabias_que",
+    publish_states: "{}",
+    publish_blocked: 0,
+    needs_human_transcription: 0,
+    subtitles_complete: 1,
+    video_r2_key: sq.video_r2_key,
+    game: "GTA VI",
+    language: sq.idioma,
+    source_key: sq.fuente_url,
+  };
+}
+
+
 
 // --- Logos de marca de agua (2026-11-18, migración 0025) ----------
 // Un logo pertenece a un solo tenant: TODAS las consultas filtran

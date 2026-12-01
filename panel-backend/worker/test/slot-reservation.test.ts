@@ -10,7 +10,7 @@
 // (copia del de security-fixes.test.ts, con dueJobs fiel — incluye
 // 'processing' — y SET con `col = col + 1` y COALESCE, que usa
 // markPosted) y R2 falso. Sin credenciales reales.
-import { describe, expect, test, afterEach } from "bun:test";
+import { describe, expect, test, afterEach, beforeEach } from "bun:test";
 import { encryptCredential } from "../src/crypto";
 import type { Env } from "../src/cloudflare";
 import type { ClipRow } from "../src/db";
@@ -557,12 +557,33 @@ describe("§4 reserva de cupo: mismo grupo, plan 1", () => {
 // §4 — grupos distintos siguen en paralelo
 // ---------------------------------------------------------------------------
 describe("§4 grupos distintos en paralelo", () => {
+  // El re-chequeo del gate aplica el día libre rotativo por
+  // cuenta: hoy (2026-11-30) ES día libre de acc-11 (YouTube) y
+  // el job 2 se reprograma en vez de publicar. Se congela la hora
+  // a un sábado que no es día libre ni de acc-10 ni de acc-11
+  // (2026-11-21 12:30 Santiago); el día libre es determinista por
+  // cuenta + semana, así que congelado el test no depende del día
+  // real en que corre la suite.
+  const FROZEN_NOW_MS = Date.UTC(2026, 10, 21, 15, 30, 0);
+  let realNow: () => number;
+  beforeEach(() => {
+    realNow = Date.now;
+    Date.now = () => FROZEN_NOW_MS;
+  });
+  afterEach(() => {
+    Date.now = realNow;
+  });
+
   test("tiktok + youtube en el mismo ciclo: ambos publican y los dispatch se solapan", async () => {
     stubFetch();
     const db = new FakeD1();
     await seedAccount(db, "tiktok", 10);
     await seedAccount(db, "youtube", 11);
-    seedSettings(db, {});
+    // §4 aísla el dispatch en paralelo: auto-enqueue OFF, para que
+    // el ciclo procese solo los 2 jobs sembrados. Con el default
+    // auto_publish_top: true (2026-11-30) el auto-enqueue encolaría
+    // además clip1→youtube y clip2→tiktok y processed sería 4.
+    seedSettings(db, { auto_publish_top: false });
     seedRunning(db);
     db.seed("clips", clipRow({ id: 1 }));
     db.seed("clips", clipRow({ id: 2, platform: "youtube_shorts" }));

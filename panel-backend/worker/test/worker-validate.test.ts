@@ -119,8 +119,39 @@ describe("validateWorkerSupply", () => {
     expect(v.reason).toContain("2 h");
   });
 
-  test("directos sin comprobar (null): stuck, no se afirma que no hay directos", () => {
+  test("directos sin comprobar (null) SIN intento: stuck, no se afirma que no hay directos", () => {
     const v = validateWorkerSupply(input({ lastClipAt: NOW - 2 * H, liveEsGta6: null }), NOW);
+    expect(v.status).toBe("stuck");
+  });
+
+  // unknown_live (2026-11-30 noche): el chequeo de directos se
+  // intentó y no se pudo verificar (null). No se pinta como
+  // ATASCADO ni dispara su alerta: es "sin verificar".
+  test("chequeo de directos intentado y sin resultado (null): unknown_live, no stuck", () => {
+    const v = validateWorkerSupply(input({ lastClipAt: NOW - 2 * H, liveEsGta6: null, liveCheckAttempted: true }), NOW);
+    expect(v.status).toBe("unknown_live");
+    expect(v.reason).toContain("Sin verificar");
+    expect(v.reason).toContain("NO se pudo comprobar");
+    expect(v.reason).not.toContain("Atascado");
+  });
+
+  test("chequeo intentado sin resultado y nunca llegó un clip: unknown_live", () => {
+    const v = validateWorkerSupply(input({ lastClipAt: null, liveEsGta6: null, liveCheckAttempted: true }), NOW);
+    expect(v.status).toBe("unknown_live");
+    expect(v.reason).toContain("Sin verificar");
+  });
+
+  test("dispatch parado + chequeo intentado sin resultado: sigue stuck (el dispatch manda)", () => {
+    const v = validateWorkerSupply(
+      input({ lastClipAt: NOW - 2 * H, lastLiveDispatchAt: NOW - 3 * H, liveEsGta6: null, liveCheckAttempted: true }),
+      NOW,
+    );
+    expect(v.status).toBe("stuck");
+    expect(v.reason).toContain("dispatch");
+  });
+
+  test("chequeo intentado con 2 ES en directo: stuck (el atasco queda solo para eso)", () => {
+    const v = validateWorkerSupply(input({ lastClipAt: NOW - 2 * H, liveEsGta6: 2, liveCheckAttempted: true }), NOW);
     expect(v.status).toBe("stuck");
   });
 
@@ -245,15 +276,17 @@ describe("collectWorkerSupply", () => {
     expect(v.liveEsGta6).toBe(2);
   });
 
-  test("directos sin comprobar (null): stuck, como antes del cambio", async () => {
+  test("chequeo de directos intentado y sin resultado (null): unknown_live, no stuck ni no_live_es", async () => {
     const v = await collectWorkerSupply(
       fakeDb({ running: true, lastDispatchAt: NOW - 10 * 60 * 1000, languages: Array(10).fill("es"), queueCount: 0, lastClipAt: NOW - 7 * H, failed: 0 }),
       "sebastian",
       NOW,
       { checkLive: async () => null },
     );
-    expect(v.status).toBe("stuck");
+    expect(v.status).toBe("unknown_live");
     expect(v.liveEsGta6).toBe(null);
+    expect(v.liveCheckAttempted).toBe(true);
+    expect(v.reason).toContain("Sin verificar");
   });
 
   test("con clip reciente no se comprueban los directos (checkLive ni se llama)", async () => {
