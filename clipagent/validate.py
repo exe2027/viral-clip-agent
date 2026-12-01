@@ -46,6 +46,10 @@ KNOWN_TOP_KEYS = {
     # Fuente viral (2026-11-21); se valida en
     # clipagent/viral_source.py (load_viral_config).
     "viral_source",
+    # Clasificador de tipos para "sabías que" (2026-11-30); se
+    # valida en clipagent/clasificador.py
+    # (load_clasificador_config).
+    "clasificador",
     # Señales de Uri (2026-11-17): solo diagnóstico, no puntaje.
     "signals",
     # Títulos verdad (spec 2026-11-25, R9.1): fuente única de las
@@ -256,6 +260,8 @@ def validate_config(cfg, source="config.yaml"):
             c.err("clips.max_duration_s",
                   "no puede pasar de 60 s (tope duro)")
     c.check(cfg, "clips.precise_cut", "bool")
+    # Regla 2026-11-30 (duración VARIABLE): tope tras el pico.
+    c.check(cfg, "clips.post_max_s", "int", minimum=1, maximum=40)
     # Animaciones del render (2026-11-22, opcionales por el usuario):
     # interruptor maestro de slide/fade/shake/impacto/whoosh.
     c.check(cfg, "clips.animations", "bool")
@@ -267,6 +273,7 @@ def validate_config(cfg, source="config.yaml"):
     if rules is not None:
         c.check(cfg, "rules.min_duration_s", "int", minimum=1)
         c.check(cfg, "rules.target_duration_s", "int", minimum=1)
+        c.check(cfg, "rules.post_max_s", "int", minimum=1, maximum=40)
         c.check(cfg, "rules.hard_cap_s", "int", minimum=40, maximum=60)
         c.check(cfg, "rules.pre_roll_s", "int", minimum=20)
         c.check(cfg, "rules.subtitle_zone", "str",

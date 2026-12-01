@@ -95,6 +95,11 @@ export interface Env {
   // nunca se muestra un "Conectada" falso.
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
+  // Descubridor "SABÍAS QUE" (0046, 2026-11-30): API key de YouTube
+  // Data API v3 para la búsqueda continua de temas (search.list).
+  // Secreto (wrangler secret put, nunca en el repo). Sin ella, el
+  // descubridor no corre y lo registra, sin tumbar el ciclo.
+  YOUTUBE_API_KEY?: string;
   META_APP_ID?: string;
   META_APP_SECRET?: string;
   // del cerebro (vía principal). Vacío = sin dispatch (solo flag D1).

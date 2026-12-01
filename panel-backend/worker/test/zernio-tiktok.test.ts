@@ -2,7 +2,7 @@
 // y del dispatch por via (worker/src/publish/index.ts), con el
 // transporte HTTP falso (globalThis.fetch). Sin red, sin D1 real, sin
 // secretos reales: la clave Zernio y el account_id son inventados.
-import { describe, expect, test, afterEach } from "bun:test";
+import { describe, expect, test, afterEach, beforeEach } from "bun:test";
 import { encryptCredential } from "../src/crypto";
 import type { Env } from "../src/cloudflare";
 import type { JobRow } from "../src/jobs";
@@ -183,6 +183,21 @@ describe("paso Zernio TikTok: flujo completo", () => {
 });
 
 describe("dispatch por via", () => {
+  // Como en caption-marker punto 1: el re-chequeo del gate corre
+  // antes que el adaptador y en el día libre rotativo de la cuenta
+  // (acc-3) el dispatch devuelve "retry" sin llamar a Zernio ni a
+  // TikTok. Hoy (2026-11-30) ES día libre de acc-3; se congela la
+  // hora a un sábado que no lo es (2026-11-21 12:30 Santiago).
+  const FROZEN_NOW_MS = Date.UTC(2026, 10, 21, 15, 30, 0);
+  let realNow: () => number;
+  beforeEach(() => {
+    realNow = Date.now;
+    Date.now = () => FROZEN_NOW_MS;
+  });
+  afterEach(() => {
+    Date.now = realNow;
+  });
+
   async function fakeDbWithAccount(extra: string) {
     const credentialEnc = await encryptCredential(API_KEY, KEY, "sebastian");
     const extraEnc = extra ? await encryptCredential(extra, KEY, "sebastian") : "";

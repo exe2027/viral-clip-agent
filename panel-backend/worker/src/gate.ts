@@ -10,10 +10,12 @@ import type { Tenant } from "./auth";
 import {
   accountPausedUntilMs,
   clipLanguage,
+  countPublishedLast24h,
   effectiveSettings,
   getApiAccountByPlatform,
   getClip,
   getInfluencer,
+  getSabiasQue,
   getSettings,
   isGtaViGame,
   isRestDayEffective,
@@ -26,6 +28,7 @@ import {
   platformMax,
   platformPlan,
   randomPublishDelayMs,
+  sabiasQueToClipRow,
   santiagoDayKeyMs,
   santiagoWallToUtcMs,
   toApiPlatform,
@@ -33,6 +36,7 @@ import {
   type ClipRow,
   type PanelPlatform,
 } from "./db";
+import { rollingMaxFor, sabiasQueRollingMaxFor } from "./limits";
 import { qualityGateForClip } from "./quality-gate";
 import { nextRetryDelayMs, retriesToday } from "./retry";
 
@@ -53,6 +57,14 @@ export interface GateContext {
   clip: ClipRow;
   seoScore: number | null; // null = sin medir (no bloquea por SEO, sí por resto)
   seoOverride: boolean;
+  /** Cola a la que pertenece el contenido (REGLA 2026-11-30
+   *  11:43): "clips" o "sabias_que". Los "sabías que" usan sus
+   *  PROPIOS umbrales (sabias_que_min_seo, sabias_que_rolling_*)
+   *  en vez de los de clips; los contadores (publishedToday,
+   *  publishedLast24h, lastPublishedAtMs) ya vienen contados por
+   *  kind por quien llama. Sin queue se asume "clips" (llamadas
+   *  viejas y tests). */
+  queue?: "clips" | "sabias_que";
   publishedToday: number;
   lastPublishedAtMs: number | null;
   streamerAllowed: boolean;
@@ -72,8 +84,8 @@ export interface GateContext {
    *  NINGÚN freno anti-baneo. null = establecida. */
   warmupDailyLimit?: number | null;
   /** Publicaciones de esta cuenta en las últimas 24 h móviles
-   *  (rolling, no día calendario). Nunca >3 por cuenta (regla 2):
-   *  frena SIEMPRE, también a mano. */
+   *  (rolling, no día calendario). Nunca >5 por cuenta (regla 2,
+   *  CUOTAS 2026-11-30 13:18): frena SIEMPRE, también a mano. */
   publishedLast24h?: number;
   /** El mismo clip ya se publicó hoy en ESTA plataforma:
    *  nunca se repite el mismo clip en la misma cuenta el mismo
@@ -180,7 +192,8 @@ export function publishGate(platform: PanelPlatform, g: GateContext): string | n
   // Ajustes del usuario (Ajustes → CONFIGURACIÓN, D1): duración,
   // SEO mínimo y topes diarios se leen de aquí, no de valores fijos.
   // Defaults: 1–60 s (sin mínimo desde 2026-11-21), puerta única
-  // 45/80 (P0 #3), techo YT 6 / resto 3 (YT 6/día desde 2026-11-23).
+  // 45/80 (P0 #3), techo 5 en todas las plataformas (CUOTAS
+  // 2026-11-30 13:18: 3–5 por plataforma/cuenta en 24 h).
   const s = effectiveSettings(g.settings ?? {});
   if (g.accountLanguage !== undefined) {
     const label = panelPlatformLabel(platform);
@@ -249,19 +262,27 @@ export function publishGate(platform: PanelPlatform, g: GateContext): string | n
     return clip.game ? `categoría: solo GTA VI (este clip es ${clip.game})` : "categoría: sin categoría GTA VI declarada";
   }
   if (!g.streamerAllowed) return "el streamer no tiene permiso marcado";
-  if (g.seoScore !== null && !g.seoOverride && g.seoScore < s.min_seo) return `SEO ${g.seoScore}: bajo la puerta de ${s.min_seo} en ${platform}`;
+  // REGLA 2026-11-30 11:43: puerta SEO PROPIA de la cola
+  // "sabías que" (sabias_que_min_seo); los clips siguen con min_seo.
+  const minSeo = g.queue === "sabias_que" ? s.sabias_que_min_seo : s.min_seo;
+  if (g.seoScore !== null && !g.seoOverride && g.seoScore < minSeo) return `SEO ${g.seoScore}: bajo la puerta de ${minSeo} en ${platform}`;
   const now = g.nowMs ?? nowMs();
   // PAUSA POR SPAM/LÍMITE (regla 6, 48 h): frena SIEMPRE, también
   // a mano. Nunca se esquiva un límite cambiando de método.
   if (g.pausedUntilMs !== undefined && g.pausedUntilMs !== null && now < g.pausedUntilMs) {
     return `cuenta en pausa por spam/límite hasta ${new Date(g.pausedUntilMs).toISOString()}: no se publica ni a mano (pausa de 48 h)`;
   }
-  // ROLLING 24 h (regla 2): nunca más de 3 por cuenta en 24 h
-  // móviles (6 en YouTube, decisión 2026-11-23: YouTube es
-  // 6/día). Techo duro: frena SIEMPRE, también a mano.
-  const rollingMax = platform === "youtube_shorts"
-    ? (s.rolling_24h_max_youtube ?? s.rolling_24h_max)
-    : s.rolling_24h_max;
+  // ROLLING 24 h (regla 2): nunca más de 5 por cuenta en 24 h
+  // móviles (CUOTAS 2026-11-30 13:18: 3–5 por plataforma/cuenta).
+  // Techo duro: frena SIEMPRE, también a mano.
+  // REGLA 2026-11-30 11:43: tope rolling PROPIO de la cola
+  // "sabías que" (sabias_que_rolling_24h_max[_youtube]): el
+  // contador que se compara aquí ya viene contado por kind.
+  // El tope vive en limits.ts (single-source, sin ternario YT
+  // copiado).
+  const rollingMax = g.queue === "sabias_que"
+    ? sabiasQueRollingMaxFor(platform, s)
+    : rollingMaxFor(platform, s);
   if (g.publishedLast24h !== undefined && g.publishedLast24h >= rollingMax) {
     return `tope rolling 24 h alcanzado: ${g.publishedLast24h}/${rollingMax} en ${platform} (últimas 24 h)`;
   }
@@ -478,11 +499,13 @@ export async function retryAtForGateBlock(env: Env, job: GateJob, reason: string
   const settings = await getSettings(db, job.tenant_id).catch(() => ({} as Record<string, unknown>));
   const eff = effectiveSettings(settings);
   // Última subida real (solo si el re-chequeo no pasó su marca).
+  // REGLA 2026-11-30 11:43: por kind: la última subida de un clip
+  // no empuja el retry de un "sabías que" ni viceversa.
   const lastRealPosted = async (): Promise<number | null> => {
     const row = await db.prepare(
-      "SELECT MAX(updated_at) AS last_at FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND state = 'posted'",
+      "SELECT MAX(updated_at) AS last_at FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND kind = ? AND state = 'posted'",
     )
-      .bind(job.tenant_id, platform, language)
+      .bind(job.tenant_id, platform, language, job.kind)
       .first<{ last_at: number | null }>()
       .catch(() => null);
     return row?.last_at ?? null;
@@ -528,11 +551,14 @@ export async function retryAtForGateBlock(env: Env, job: GateJob, reason: string
       return futureOr(base === null ? null : base + randomPublishDelayMs(rng), () => now + randomPublishDelayMs(rng));
     }
     case "cross15": {
-      if (!job.clip_id) return now + eff.cross_platform_spacing_minutes * 60 * 1000;
+      // 0046: el dueño es clip_id o sabias_que_id según el kind.
+      const ownerCol = job.kind === "publish_sabias_que" ? "sabias_que_id" : "clip_id";
+      const ownerVal = job.kind === "publish_sabias_que" ? job.sabias_que_id : job.clip_id;
+      if (!ownerVal) return now + eff.cross_platform_spacing_minutes * 60 * 1000;
       const lastOther = await db.prepare(
-        "SELECT MAX(updated_at) AS last_at FROM jobs WHERE tenant_id = ? AND clip_id = ? AND platform <> ? AND state IN ('posted','processing')",
+        "SELECT MAX(updated_at) AS last_at FROM jobs WHERE tenant_id = ? AND " + ownerCol + " = ? AND platform <> ? AND state IN ('posted','processing')",
       )
-        .bind(job.tenant_id, job.clip_id, platform)
+        .bind(job.tenant_id, ownerVal, platform)
         .first<{ last_at: number | null }>()
         .catch(() => null);
       const crossMatch = /mínimo (\d+) min entre plataformas/.exec(reason);
@@ -553,9 +579,9 @@ export async function retryAtForGateBlock(env: Env, job: GateJob, reason: string
     }
     case "rolling": {
       const oldest = await db.prepare(
-        "SELECT MIN(updated_at) AS oldest_at FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND state = 'posted' AND updated_at > ?",
+        "SELECT MIN(updated_at) AS oldest_at FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND kind = ? AND state = 'posted' AND updated_at > ?",
       )
-        .bind(job.tenant_id, platform, language, now - 24 * 3600 * 1000)
+        .bind(job.tenant_id, platform, language, job.kind, now - 24 * 3600 * 1000)
         .first<{ oldest_at: number | null }>()
         .catch(() => null);
       return futureOr(oldest?.oldest_at == null ? null : oldest.oldest_at + 24 * 3600 * 1000, () => now + 60 * 60 * 1000);
@@ -593,6 +619,10 @@ export interface GateJob {
   id?: number;
   kind: string;
   clip_id: number | null;
+  /** 0046: job de un "sabías que" (kind='publish_sabias_que'):
+   *  el re-chequeo resuelve la fila sabias_que y la adapta a
+   *  ClipRow; los contadores usan sabias_que_id, no clip_id. */
+  sabias_que_id?: number | null;
   platform: PanelPlatform | null;
   api_account_id: number | null;
   tenant_id: Tenant;
@@ -629,9 +659,28 @@ export interface RecheckResult {
 }
 
 export async function recheckPublishGate(env: Env, job: GateJob): Promise<RecheckResult> {
-  if (job.kind !== "publish" || !job.platform) return { reason: null, lastPublishedAtMs: null };
+  if ((job.kind !== "publish" && job.kind !== "publish_sabias_que") || !job.platform) return { reason: null, lastPublishedAtMs: null };
   const db = env.DB;
-  const clip = job.clip_id ? await getClip(db, job.clip_id, job.tenant_id) : null;
+  // 0046: un job "sabías que" se re-chequea contra su fila
+  // sabias_que (adaptada a ClipRow); los contadores de "mismo
+  // contenido hoy / en otra plataforma / alguna vez" usan la
+  // columna sabias_que_id, no clip_id. Un job publish_sabias_que
+  // sin sabias_que_id es un dato roto: frena en draft.
+  let clip: ClipRow | null;
+  let ownerColumn: "clip_id" | "sabias_que_id";
+  let ownerId: number | null;
+  if (job.kind === "publish_sabias_que") {
+    if (!job.sabias_que_id) return { reason: "job sabías que sin sabías_que_id", lastPublishedAtMs: null };
+    const sq = await getSabiasQue(db, job.sabias_que_id, job.tenant_id);
+    if (!sq) return { reason: "sabías que no encontrado", lastPublishedAtMs: null };
+    clip = sabiasQueToClipRow(sq);
+    ownerColumn = "sabias_que_id";
+    ownerId = sq.id;
+  } else {
+    clip = job.clip_id ? await getClip(db, job.clip_id, job.tenant_id) : null;
+    ownerColumn = "clip_id";
+    ownerId = job.clip_id;
+  }
   if (!clip) return { reason: "clip no encontrado", lastPublishedAtMs: null };
   // CHEQUEO DE INFLUENCER ACTIVO (spec 2026-11-24, §3.5): en
   // producción no había ningún chequeo de influencer activo al
@@ -652,7 +701,10 @@ export async function recheckPublishGate(env: Env, job: GateJob): Promise<Rechec
       streamerAllowed = inf.permission === 1 && inf.active === 1;
       if (!streamerAllowed) return { reason: "streamer desactivado en el panel", lastPublishedAtMs: null };
     }
-  } else {
+  } else if (job.kind === "publish") {
+    // 0046: los "sabías que" no tienen streamer (el adaptador
+    // lleva influencer_id null por diseño): no se registra el
+    // aviso de clip viejo en cada re-chequeo.
     await logWorkerEvent(
       db,
       "gate",
@@ -667,17 +719,21 @@ export async function recheckPublishGate(env: Env, job: GateJob): Promise<Rechec
   const day = santiagoDayKey();
   // Topes POR plataforma+idioma (0019): solo cuentan las
   // publicaciones de hoy en este idioma (jobs.language).
+  // REGLA 2026-11-30 11:43: Y por kind: los publicados de clips
+  // no cuentan en el tope de "sabías que" ni viceversa.
   const publishedRow = await db.prepare(
-    "SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND state = 'posted' AND posted_day = ?",
+    "SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND kind = ? AND state = 'posted' AND posted_day = ?",
   )
-    .bind(job.tenant_id, job.platform, lang, day)
+    .bind(job.tenant_id, job.platform, lang, job.kind, day)
     .first<{ n: number }>();
   // Espaciamiento POR plataforma+idioma (0019): la última subida
-  // en este idioma; sin publicaciones, sin freno.
+  // en este idioma; sin publicaciones, sin freno. REGLA
+  // 2026-11-30 11:43: también por kind: el piso de 90 min de una
+  // cola no lo marca la otra.
   const lastPosted = await db.prepare(
-    "SELECT updated_at FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND state = 'posted' ORDER BY updated_at DESC LIMIT 1",
+    "SELECT updated_at FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND kind = ? AND state = 'posted' ORDER BY updated_at DESC LIMIT 1",
   )
-    .bind(job.tenant_id, job.platform, lang)
+    .bind(job.tenant_id, job.platform, lang, job.kind)
     .first<{ updated_at: number }>();
   // RESERVAS (migración 0022, NEEDS-VALIDATION §4): un cupo
   // reservado por otro job del mismo ciclo (o de un ciclo anterior
@@ -686,7 +742,7 @@ export async function recheckPublishGate(env: Env, job: GateJob): Promise<Rechec
   // cuenta: un job multi-step que reanuda (YouTube por chunks,
   // contenedor de Instagram, fases de Facebook) no se frena a sí
   // mismo con su propio cupo.
-  const slot = await readPublishSlot(db, job.tenant_id, job.platform, lang, day);
+  const slot = await readPublishSlot(db, job.tenant_id, job.platform, lang, day, slotKindForJob(job));
   const reserved = slot?.reserved_count ?? 0;
   const holdsOwn = job.slot_day === day;
   const reservedOthers = Math.max(0, reserved - (holdsOwn ? 1 : 0));
@@ -703,16 +759,15 @@ export async function recheckPublishGate(env: Env, job: GateJob): Promise<Rechec
   const mat = acc ? maturityOut(acc, eff, Date.now(), toApiPlatform(job.platform)) : null;
   // Contadores nuevos (reglas 2026-11-19): rolling 24 h, mismo
   // clip hoy en esta plataforma, mismo clip en otra plataforma.
+  // El rolling es la función única countPublishedLast24h (db.ts).
   const now = Date.now();
-  const last24hRow = await db.prepare(
-    "SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND state = 'posted' AND updated_at > ?",
-  )
-    .bind(job.tenant_id, job.platform, lang, now - 24 * 3600 * 1000)
-    .first<{ n: number }>();
+  const last24h = await countPublishedLast24h(
+    db, job.tenant_id, job.platform, lang, job.kind, now,
+  );
   const clipTodayRow = await db.prepare(
-    "SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND clip_id = ? AND platform = ? AND state = 'posted' AND posted_day = ?",
+    "SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND " + ownerColumn + " = ? AND platform = ? AND state = 'posted' AND posted_day = ?",
   )
-    .bind(job.tenant_id, job.clip_id, job.platform, day)
+    .bind(job.tenant_id, ownerId, job.platform, day)
     .first<{ n: number }>();
   // MISMO CLIP EN OTRA PLATAFORMA (F2b, spec 2026-11-24): `state
   // IN ('posted','processing')`, no solo posted. Los jobs del
@@ -722,17 +777,17 @@ export async function recheckPublishGate(env: Env, job: GateJob): Promise<Rechec
   // clip en otra plataforma" a su `updated_at`, o dos plataformas
   // del mismo clip publicarían a la vez violando los 15 min.
   const clipOtherRow = await db.prepare(
-    "SELECT updated_at FROM jobs WHERE tenant_id = ? AND clip_id = ? AND platform <> ? AND state IN ('posted','processing') ORDER BY updated_at DESC LIMIT 1",
+    "SELECT updated_at FROM jobs WHERE tenant_id = ? AND " + ownerColumn + " = ? AND platform <> ? AND state IN ('posted','processing') ORDER BY updated_at DESC LIMIT 1",
   )
-    .bind(job.tenant_id, job.clip_id, job.platform)
+    .bind(job.tenant_id, ownerId, job.platform)
     .first<{ updated_at: number }>();
   // POSTED-EVER (F1, spec 2026-11-24): el mismo clip ya salió en
   // ESTA plataforma otro día. Sin filtro de día: el `posted_day`
   // del posted más reciente, para el motivo del gate.
   const clipEverRow = await db.prepare(
-    "SELECT posted_day FROM jobs WHERE tenant_id = ? AND clip_id = ? AND platform = ? AND state = 'posted' ORDER BY updated_at DESC LIMIT 1",
+    "SELECT posted_day FROM jobs WHERE tenant_id = ? AND " + ownerColumn + " = ? AND platform = ? AND state = 'posted' ORDER BY updated_at DESC LIMIT 1",
   )
-    .bind(job.tenant_id, job.clip_id, job.platform)
+    .bind(job.tenant_id, ownerId, job.platform)
     .first<{ posted_day: string | null }>();
   // Pausa por spam (settings account_pauses) y día libre
   // (determinista por cuenta+semana): frenan aquí igual que en
@@ -747,6 +802,9 @@ export async function recheckPublishGate(env: Env, job: GateJob): Promise<Rechec
       clip,
       seoScore: seo.score,
       seoOverride: seo.override,
+      // REGLA 2026-11-30 11:43: la cola del job decide sus
+      // umbrales (SEO/rolling propios de "sabías que").
+      queue: job.kind === "publish_sabias_que" ? "sabias_que" : "clips",
       publishedToday,
       lastPublishedAtMs,
     streamerAllowed, // el permiso se verifica arriba, contra la fila del influencer del clip
@@ -756,7 +814,7 @@ export async function recheckPublishGate(env: Env, job: GateJob): Promise<Rechec
     // Calentamiento: la manual no lo salta; el re-chequeo lo
     // aplica a manuales y automáticos por igual.
     warmupDailyLimit: mat && mat.stage !== "establecida" ? mat.effective_daily_plan : null,
-    publishedLast24h: last24hRow?.n ?? 0,
+    publishedLast24h: last24h.count,
     clipPublishedTodayOnPlatform: (clipTodayRow?.n ?? 0) > 0,
     clipPublishedEverOnPlatform: clipEverRow !== null,
     clipLastPublishedOnPlatformDay: clipEverRow?.posted_day ?? null,
@@ -790,6 +848,11 @@ export interface SlotJob {
   tenant_id: Tenant;
   platform: PanelPlatform | null;
   language: string;
+  /** REGLA 2026-11-30 11:43: el kind decide EN QUÉ TABLA se
+   *  reserva el cupo (publish_slots para clips,
+   *  sabias_que_publish_slots para "sabías que"). Sin kind se
+   *  asume 'publish' (jobs viejos). */
+  kind?: string;
   run_token?: string | null;
   slot_day?: string | null;
   // Publicación MANUAL (2026-11-19, jobs.manual, migración 0029):
@@ -803,6 +866,20 @@ export interface SlotJob {
 interface SlotRow {
   reserved_count: number;
   updated_at: number;
+}
+
+/** Cola de cupos (REGLA 2026-11-30 11:43): 'publish' = clips,
+ *  'publish_sabias_que' = "sabías que". Cada cola tiene su
+ *  propia tabla de slots (0046) para que reservar un cupo en una
+ *  nunca quite cupo a la otra. */
+export type SlotKind = "publish" | "publish_sabias_que";
+
+export function slotKindForJob(job: { kind?: string | null }): SlotKind {
+  return job.kind === "publish_sabias_que" ? "publish_sabias_que" : "publish";
+}
+
+function slotTable(kind: SlotKind): string {
+  return kind === "publish_sabias_que" ? "sabias_que_publish_slots" : "publish_slots";
 }
 
 /** D1 siempre devuelve meta.changes numérico; los dobles de test
@@ -819,9 +896,10 @@ export async function readPublishSlot(
   platform: PanelPlatform,
   language: string,
   day: string,
+  kind: SlotKind = "publish",
 ): Promise<SlotRow | null> {
   const row = await db
-    .prepare("SELECT reserved_count, updated_at FROM publish_slots WHERE tenant_id = ? AND platform = ? AND language = ? AND day = ?")
+    .prepare(`SELECT reserved_count, updated_at FROM ${slotTable(kind)} WHERE tenant_id = ? AND platform = ? AND language = ? AND day = ?`)
     .bind(tenant, platform, language, day)
     .first<{ reserved_count: unknown; updated_at: unknown }>();
   if (!row) return null;
@@ -854,13 +932,15 @@ async function decrementPublishSlot(
   platform: PanelPlatform,
   language: string,
   day: string,
+  kind: SlotKind = "publish",
 ): Promise<void> {
+  const table = slotTable(kind);
   for (let attempt = 0; attempt < 3; attempt++) {
-    const slot = await readPublishSlot(db, tenant, platform, language, day);
+    const slot = await readPublishSlot(db, tenant, platform, language, day, kind);
     if (!slot || slot.reserved_count <= 0) return;
     const res = await db
       .prepare(
-        "UPDATE publish_slots SET reserved_count = ?, updated_at = ? WHERE tenant_id = ? AND platform = ? AND language = ? AND day = ? AND reserved_count = ?",
+        `UPDATE ${table} SET reserved_count = ?, updated_at = ? WHERE tenant_id = ? AND platform = ? AND language = ? AND day = ? AND reserved_count = ?`,
       )
       .bind(slot.reserved_count - 1, nowMs(), tenant, platform, language, day, slot.reserved_count)
       .run();
@@ -879,16 +959,21 @@ async function decrementPublishSlot(
  *  devuelve el motivo en el wording del gate. */
 export async function reservePublishSlot(db: D1Database, job: SlotJob): Promise<{ ok: true } | { ok: false; reason: string }> {
   if (!job.platform) return { ok: true };
+  // REGLA 2026-11-30 11:43: el cupo se reserva en la tabla de SU
+  // cola (y los conteos de publicados/rolling solo ven jobs de
+  // esa cola): un clip nunca consume el cupo de un "sabías que".
+  const kind = slotKindForJob(job);
+  const table = slotTable(kind);
   const day = santiagoDayKey();
   if (job.slot_day === day) return { ok: true };
   const limit = await effectiveDailyPlanForJob(db, job.tenant_id, job.platform, job.language);
   for (let attempt = 0; attempt < 3; attempt++) {
-    const slot = await readPublishSlot(db, job.tenant_id, job.platform, job.language, day);
+    const slot = await readPublishSlot(db, job.tenant_id, job.platform, job.language, day, kind);
     const posted = await db
       .prepare(
-        "SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND state = 'posted' AND posted_day = ?",
+        "SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND kind = ? AND state = 'posted' AND posted_day = ?",
       )
-      .bind(job.tenant_id, job.platform, job.language, day)
+      .bind(job.tenant_id, job.platform, job.language, kind, day)
       .first<{ n: number }>();
     const postedCount = posted?.n ?? 0;
     const reserved = slot?.reserved_count ?? 0;
@@ -897,18 +982,18 @@ export async function reservePublishSlot(db: D1Database, job: SlotJob): Promise<
     // Frena la reserva incluso a mano: el rolling es techo duro
     // y no se salta ni a mano. El gate ya lo comprueba al
     // encolar; aquí es la segunda valla para dos ciclos solapados.
+    // REGLA 2026-11-30 11:43: tope rolling PROPIO de cada cola.
+    // El tope vive en limits.ts (single-source, sin ternario YT
+    // copiado).
     const eff = effectiveSettings(await getSettings(db, job.tenant_id));
-    const rollingMax = job.platform === "youtube_shorts"
-      ? (eff.rolling_24h_max_youtube ?? eff.rolling_24h_max)
-      : eff.rolling_24h_max;
-    const rolling = await db
-      .prepare(
-        "SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND state = 'posted' AND updated_at > ?",
-      )
-      .bind(job.tenant_id, job.platform, job.language, nowMs() - 24 * 3600 * 1000)
-      .first<{ n: number }>();
-    if ((rolling?.n ?? 0) >= rollingMax) {
-      return { ok: false, reason: `tope rolling 24 h alcanzado: ${rolling?.n ?? 0}/${rollingMax} en ${job.platform} (últimas 24 h)` };
+    const rollingMax = kind === "publish_sabias_que"
+      ? sabiasQueRollingMaxFor(job.platform, eff)
+      : rollingMaxFor(job.platform, eff);
+    const rolling = await countPublishedLast24h(
+      db, job.tenant_id, job.platform, job.language, kind, nowMs(),
+    );
+    if (rolling.count >= rollingMax) {
+      return { ok: false, reason: `tope rolling 24 h alcanzado: ${rolling.count}/${rollingMax} en ${job.platform} (últimas 24 h)` };
     }
     // Tope diario (orden 09:25, SIN AMONTONAR): frena TAMBIÉN a
     // mano; el cupo se toma igual (abajo), para que cuente en el día.
@@ -918,7 +1003,7 @@ export async function reservePublishSlot(db: D1Database, job: SlotJob): Promise<
     if (!slot) {
       try {
         await db
-          .prepare("INSERT INTO publish_slots (tenant_id, platform, language, day, reserved_count, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
+          .prepare(`INSERT INTO ${table} (tenant_id, platform, language, day, reserved_count, updated_at) VALUES (?, ?, ?, ?, ?, ?)`)
           .bind(job.tenant_id, job.platform, job.language, day, 0, nowMs())
           .run();
       } catch {
@@ -929,7 +1014,7 @@ export async function reservePublishSlot(db: D1Database, job: SlotJob): Promise<
     }
     const res = await db
       .prepare(
-        "UPDATE publish_slots SET reserved_count = ?, updated_at = ? WHERE tenant_id = ? AND platform = ? AND language = ? AND day = ? AND reserved_count = ?",
+        `UPDATE ${table} SET reserved_count = ?, updated_at = ? WHERE tenant_id = ? AND platform = ? AND language = ? AND day = ? AND reserved_count = ?`,
       )
       .bind(reserved + 1, nowMs(), job.tenant_id, job.platform, job.language, day, reserved)
       .run();
@@ -943,7 +1028,7 @@ export async function reservePublishSlot(db: D1Database, job: SlotJob): Promise<
         .bind(day, job.id, job.tenant_id, job.run_token)
         .run();
       if (!updateChanged(marked)) {
-        await decrementPublishSlot(db, job.tenant_id, job.platform, job.language, day);
+        await decrementPublishSlot(db, job.tenant_id, job.platform, job.language, day, kind);
         return { ok: false, reason: "reserva de cupo perdida: el job cambió de manos antes de publicar" };
       }
     }
@@ -969,5 +1054,6 @@ export async function releasePublishSlot(db: D1Database, job: SlotJob): Promise<
     .prepare("UPDATE jobs SET slot_day = ? WHERE id = ? AND tenant_id = ? AND run_token = ?")
     .bind(null, job.id, job.tenant_id, job.run_token)
     .run();
-  await decrementPublishSlot(db, job.tenant_id, job.platform, job.language, day);
+  // REGLA 2026-11-30 11:43: el cupo se devuelve a la tabla de SU cola.
+  await decrementPublishSlot(db, job.tenant_id, job.platform, job.language, day, slotKindForJob(job));
 }

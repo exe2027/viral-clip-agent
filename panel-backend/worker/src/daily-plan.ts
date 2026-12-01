@@ -18,6 +18,7 @@ import {
   accountPausedUntilMs,
   capHashtags,
   clipLanguage,
+  countPublishedLast24h,
   DAILY_FLOOR_PER_PLATFORM,
   effectiveSettings,
   getSettings,
@@ -38,6 +39,7 @@ import {
   type PanelPlatform,
   type WarmupStage,
 } from "./db";
+import { rollingMaxFor } from "./limits";
 
 export interface DailyPlanAccountInput {
   id: number;
@@ -105,6 +107,12 @@ export interface DailyPlan {
   publicaciones: DailyPlanPublication[];
   en_cola: number[];
   alertas: string[];
+  /** Auto-publicación de tops medidos (Ajustes): true = el ciclo
+   *  del Worker encola solos los tops de la Cola (default ON
+   *  desde 2026-11-30 noche, decisión del usuario); false = solo
+   *  ejecuta los jobs encolados a mano. Visible en el plan para
+   *  que el front lo muestre sin otra llamada. */
+  auto_publish_top: boolean;
 }
 
 export interface DailyPlanInput {
@@ -162,16 +170,16 @@ export function buildDailyPlan(input: DailyPlanInput): DailyPlan {
     }
     // Capacidad del día: ritmo normal (o máximo duro si se cumple
     // la regla 6), menos lo ya publicado hoy, con techo del
-    // rolling 24 h (nunca >3 por cuenta en 24 h móviles; 6 en
-    // YouTube, decisión 2026-11-23).
+    // rolling 24 h (nunca >5 por cuenta en 24 h móviles, CUOTAS
+    // 2026-11-30 13:18: 3–5 por plataforma/cuenta).
     const target = acc.canEscalate && acc.stage === "establecida" ? acc.max : acc.plan;
     // PISO 3/DÍA (SPEC piso-3-por-dia v2 §1 y §3): piso efectivo
     // del canal; 0 = sin piso (no se alerta).
     const floor = acc.floor ?? Math.min(DAILY_FLOOR_PER_PLATFORM, acc.plan);
     const byPlan = Math.max(0, target - acc.publishedToday);
-    const rollingMax = acc.apiPlatform === "youtube"
-      ? (eff.rolling_24h_max_youtube ?? eff.rolling_24h_max)
-      : eff.rolling_24h_max;
+    // El tope vive en limits.ts (single-source, sin ternario YT
+    // copiado): YouTube usa su propio tope.
+    const rollingMax = rollingMaxFor(acc.platform, eff);
     const byRolling = Math.max(0, rollingMax - acc.publishedLast24h);
     const rollingCapped = byRolling < byPlan;
     const capacity = Math.min(byPlan, byRolling);
@@ -306,7 +314,12 @@ export function buildDailyPlan(input: DailyPlanInput): DailyPlan {
   }
 
   const enCola = queue.filter((c) => !plannedIds.has(c.id)).map((c) => c.id);
-  return { fecha, publicaciones, en_cola: enCola, alertas };
+  // Auto-publicación visible en el plan: si está apagada, el plan
+  // es solo informativo (el Worker no encolará estos tops solos).
+  if (!eff.auto_publish_top) {
+    alertas.push("Auto-publicación de tops APAGADA (Ajustes): el Worker no encola tops solos; solo ejecuta los jobs que encoles a mano.");
+  }
+  return { fecha, publicaciones, en_cola: enCola, alertas, auto_publish_top: eff.auto_publish_top };
 }
 
 /** Carga los datos del tenant desde D1 y construye el plan.
@@ -349,12 +362,14 @@ export async function buildDailyPlanForTenant(
         .bind(tenant, panel, acc.language === "en" ? "en" : "es", fecha)
         .first<{ n: number }>()
         .catch(() => null);
-      const publishedLast24hRow = await db.prepare(
-        "SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND state = 'posted' AND updated_at > ?",
-      )
-        .bind(tenant, panel, acc.language === "en" ? "en" : "es", nowMs - 24 * 3600 * 1000)
-        .first<{ n: number }>()
-        .catch(() => null);
+      // El plan es de la cola de clips: el rolling cuenta solo
+      // kind='publish' (REGLA 2026-11-30 11:43: una cola nunca ve
+      // los jobs de la otra). Antes contaba las dos colas juntas
+      // y los "sabías que" publicados comían cupo de clips.
+      const publishedLast24h = await countPublishedLast24h(
+        db, tenant, panel, acc.language === "en" ? "en" : "es",
+        "publish", nowMs,
+      ).catch(() => ({ count: 0, oldestAtMs: null }));
       const lastPublishedRow = await db.prepare(
         "SELECT updated_at FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND state = 'posted' ORDER BY updated_at DESC LIMIT 1",
       )
@@ -378,7 +393,7 @@ export async function buildDailyPlanForTenant(
         daysSinceFirst: mat.days_since_first_published,
         strikes: mat.strikes,
         publishedToday: publishedTodayRow?.n ?? 0,
-        publishedLast24h: publishedLast24hRow?.n ?? 0,
+        publishedLast24h: publishedLast24h.count,
         lastPublishedAtMs: lastPublishedRow?.updated_at ?? null,
         hasCredential: acc.verify_ok === 1 && !!(acc.credential_enc || acc.credential),
         pausedUntilMs: accountPausedUntilMs(settings, acc.id),

@@ -268,6 +268,26 @@ class PanelBridge:
             raise PanelError(f"POST /api/clips sin id: {str(res)[:300]}")
         return clip
 
+    def create_sabias_que(self, payload):
+        """POST /api/sabias-que -> sabías que en `borrador`.
+
+        Clasificador (2026-11-30): el cerebro solo crea
+        BORRADORES (guion y verificación los escribe el humano
+        en revisión; el panel los exige para aprobar a `listo`,
+        no para crear). NUNCA encola: el Worker solo encola con
+        el botón Encolar del panel. SIN reintento (igual que
+        create_clip: el POST no es idempotente y el Worker
+        dedupa por fuente_url, pero un reintento tras un fallo
+        ambiguo podría crear un segundo borrador).
+        """
+        self._ensure_login()
+        res = self._request("POST", "/api/sabias-que", body=payload)
+        item = res.get("item") or {}
+        if not item.get("id"):
+            raise PanelError(
+                f"POST /api/sabias-que sin id: {str(res)[:300]}")
+        return item
+
     def upload_video(self, clip_id, video_path):
         """PUT /api/clips/:id/video con el MP4 (máx. 128 MB).
 
@@ -389,6 +409,14 @@ class PanelBridge:
             f"/api/clips?status=publicado&limit={int(limit)}"
             ).get("clips") or []
 
+    def list_sabias_que(self):
+        """GET /api/sabias-que (lista del tenant, para el dedup
+        entre tenants: la misma fuente no puede ser "sabías que"
+        en las dos cuentas)."""
+        self._ensure_login()
+        return self._request_retry(
+            "GET", "/api/sabias-que").get("items") or []
+
     def list_titles(self, days=30):
         """GET /api/bridge/titles?days=N: títulos del tenant para
         el anti-duplicado (spec títulos-verdad, R4.1) y la variedad
@@ -504,6 +532,46 @@ class PanelBridge:
         return self._request_retry(
             "POST", f"/api/clips/{clip_id}/publish",
             key=f"POST /api/clips/{clip_id}/publish")
+
+    def republish_clip(self, clip_id, platform, scheduled_for=None):
+        """POST /api/clips/:id/publish con republish=true: pide al
+        Worker una REPUBLICACIÓN de un clip cuya URL publicada
+        cayó (la plataforma borró el vídeo).
+
+        Es EL ÚNICO camino para crear una republicación (cierre
+        de la vía directa 2026-11-30 noche: el vigilante ya no
+        hace INSERT INTO jobs en D1). El Worker aplica el mismo
+        publishGate que el botón Publicar (topes, espaciamiento,
+        rolling, SEO, calidad) + el dedup de momento, y la key
+        lleva el sufijo |repubN si hace falta. `scheduled_for`
+        es ISO 8601 futuro (mañana 12:00 Chile: la regla de
+        mismo clip hoy bloquea republicar hoy). Devuelve
+        {ok, jobs, blocked, warnings, republish: true}.
+        Reintentable (A4): el enqueue es por idempotency_key.
+        Levanta PanelError si el Worker frena todas las
+        plataformas (jobs vacío) o si el clip no existe en el
+        tenant de la sesión (404)."""
+        body = {"platforms": [platform], "republish": True}
+        if scheduled_for:
+            body["scheduled_for"] = scheduled_for
+        self._ensure_login()
+        return self._request_retry(
+            "POST", f"/api/clips/{clip_id}/publish",
+            key=f"POST /api/clips/{clip_id}/publish|repub",
+            body=body)
+
+    def get_counters(self):
+        """GET /api/counters (contador "Hoy" del tenant de la
+        sesión): publicados en 24 h y cupo restante por canal y
+        por cola, con cap_efectivo y bloqueo. Lo usa la cola
+        compartida para saber si un tenant tiene cupo de verdad
+        hoy antes de asignarle un momento. Levanta PanelError si
+        el panel no responde: el llamador lo trata como capacidad
+        desconocida (fail-open)."""
+        self._ensure_login()
+        return self._request_retry(
+            "GET", "/api/counters",
+            key="GET /api/counters")
 
     def list_jobs(self, state=None, limit=50):
         """GET /api/jobs (vista del usuario)."""

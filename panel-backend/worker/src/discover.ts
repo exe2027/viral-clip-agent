@@ -1,0 +1,379 @@
+// Descubridor de temas "SABÍAS QUE" (2026-11-30, añadido del usuario):
+// búsqueda CONTINUA, todo el día, de temas nuevos — glitches,
+// tutoriales, easter eggs, datos curiosos, secretos, trucos,
+// actualizaciones — en TikTok / Instagram / YouTube. Los hallazgos
+// se clasifican (tipo + idioma) y entran como candidatos en estado
+// borrador: NUNCA se auto-encolan ni auto-publican; la aprobación
+// del usuario sigue siendo obligatoria antes de encolar.
+//
+// CADENCIA: el cron del Worker despierta cada 5 min (wrangler.toml)
+// y scheduled() llama a maybeRunSabiasQueDiscovery, que solo corre
+// si toca por su throttle propio (por defecto cada 3 h, configurable
+// en settings `sabias_que_discovery_interval_h`) y si el descubridor
+// está activado (`sabias_que_discovery_enabled`, por defecto OFF:
+// sin claves de API no hay nada que buscar y no se gasta cuota).
+// El estado vive en settings (sin migración): enabled, interval_h,
+// last_run, last_result. Cada pasada deja una fila en
+// sabias_que_discovery_runs (migración 0046) para auditarla.
+//
+// FUENTES (estado real, 2026-11-30):
+// - YouTube Data API v3 (search.list): SÍ accesible desde el
+//   Worker con una API key (secreto YOUTUBE_API_KEY, `wrangler
+//   secret put`). Es el único proveedor implementado de verdad.
+// - TikTok: NO hay búsqueda pública por palabra clave desde el
+//   Worker. La Research API exige solicitud y aprobación de TikTok
+//   (cuenta de investigador) y la API comercial no expone
+//   búsqueda de videos por tema. Proveedor pendiente (stub).
+// - Instagram: NO hay búsqueda de reels por palabra clave. La
+//   Graph API solo lista el contenido de cuentas Business propias
+//   (sin búsqueda global) y exige revisión de app para
+//   instagram_basic. Proveedor pendiente (stub).
+// Sin proveedor activo, la pasada no inserta nada y lo registra
+// como error en discovery_runs, sin tumbar el ciclo.
+
+import type { D1Database, Env } from "./cloudflare";
+import type { Tenant } from "./auth";
+import {
+  createSabiasQue,
+  getSettings,
+  saveSettings,
+  validateSabiasQueInput,
+  type SabiasQueTipo,
+} from "./db";
+
+/** Intervalo entre pasadas del descubridor (horas). Default 3 h:
+ *  "cada pocas horas". 1 h es el mínimo sensato con la cuota de
+ *  la YouTube Data API (100 búsquedas/día en el plan gratuito). */
+export const DISCOVERY_DEFAULT_INTERVAL_H = 3;
+export const DISCOVERY_MIN_INTERVAL_H = 1;
+export const DISCOVERY_MAX_PER_RUN = 10;
+
+export interface DiscoveryHit {
+  /** Título del video encontrado (tema del candidato). */
+  title: string;
+  /** Autor/canal que lo publicó (fuente_autor). */
+  author: string;
+  /** URL del video (fuente_url; clave de dedup). */
+  url: string;
+  /** Descripción corta, si la da el proveedor. */
+  description: string;
+  /** Idioma detectado del video ("es" | "en"). */
+  language: "es" | "en";
+  provider: string;
+}
+
+export interface DiscoveryRunResult {
+  ran: boolean;
+  provider: string;
+  found: number;
+  inserted: number;
+  skippedDup: number;
+  /** Motivo por el que no corrió (desactivado, throttle, sin clave). */
+  skippedReason?: string;
+  error?: string;
+}
+
+// ---------------------------------------------------------------------------
+// Consultas por tipo (ES + EN): lo que busca cada pasada. Un tema
+// puede salir en varias consultas; el dedup por fuente_url evita
+// duplicados. Las consultas en inglés solo alimentan candidatos EN.
+// ---------------------------------------------------------------------------
+export const DISCOVERY_QUERIES: Array<{ tipo: SabiasQueTipo; idioma: "es" | "en"; query: string }> = [
+  { tipo: "bug_glitch", idioma: "es", query: "GTA 6 glitch truco" },
+  { tipo: "bug_glitch", idioma: "en", query: "GTA 6 glitch" },
+  { tipo: "easter_egg", idioma: "es", query: "GTA 6 easter egg secreto" },
+  { tipo: "easter_egg", idioma: "en", query: "GTA 6 easter egg" },
+  { tipo: "dato_curioso", idioma: "es", query: "GTA 6 dato curioso" },
+  { tipo: "dato_curioso", idioma: "en", query: "GTA 6 interesting fact" },
+  { tipo: "secreto", idioma: "es", query: "GTA 6 secreto escondido" },
+  { tipo: "secreto", idioma: "en", query: "GTA 6 secret hidden" },
+  { tipo: "truco", idioma: "es", query: "GTA 6 truco secreto" },
+  { tipo: "truco", idioma: "en", query: "GTA 6 trick tip" },
+  { tipo: "tutorial", idioma: "es", query: "GTA 6 tutorial como hacer" },
+  { tipo: "tutorial", idioma: "en", query: "GTA 6 tutorial how to" },
+  { tipo: "actualizacion", idioma: "es", query: "GTA 6 actualización parche novedades" },
+  { tipo: "actualizacion", idioma: "en", query: "GTA 6 update patch news" },
+];
+
+// ---------------------------------------------------------------------------
+// Clasificación automática (pura, sin red): tipo + idioma de un
+// hallazgo a partir de su título/descripción. El tipo de la
+// consulta que lo encontró manda cuando el texto no dice nada;
+// las palabras clave corrigen el tipo (un "glitch" encontrado por
+// la consulta de secretos es bug_glitch, no secreto). Lo que la
+// clasificación NO hace (queda para revisión humana): verificar
+// que el footage sea real, escribir el guion, ni comprobar plano
+// por plano — eso es el trabajo de en_revision/listo.
+// ---------------------------------------------------------------------------
+const TYPE_KEYWORDS: Array<{ tipo: SabiasQueTipo; re: RegExp }> = [
+  { tipo: "bug_glitch", re: /glitch|bug|fallo|error|exploit|inmortal|invencible|atravesar|pared/i },
+  { tipo: "easter_egg", re: /easter egg|huevo de pascua|referencia|cameo|oculto|escondido|hidden/i },
+  { tipo: "secreto", re: /secreto|secret|oculto|nadie (te|lo) (dijo|contó)|no sab[ií]as/i },
+  { tipo: "truco", re: /truco|trick|tip|consejo|atajo|money|dinero (f[aá]cil|r[aá]pido)|infinit/i },
+  { tipo: "tutorial", re: /tutorial|como (hacer|conseguir|desbloquear)|how to|gu[ií]a|paso a paso/i },
+  { tipo: "actualizacion", re: /actualizaci[oó]n|parche|update|patch|novedad|nuevo contenido|dlc/i },
+  { tipo: "dato_curioso", re: /dato curioso|curiosidad|fact|did you know|sab[ií]as que|interesting/i },
+];
+
+export function classifySabiasQueCandidate(
+  title: string,
+  description: string,
+  fallbackTipo: SabiasQueTipo,
+  fallbackLanguage: "es" | "en",
+): { tipo: SabiasQueTipo; idioma: "es" | "en" } {
+  const text = `${title} ${description}`;
+  for (const { tipo, re } of TYPE_KEYWORDS) {
+    if (re.test(text)) return { tipo, idioma: detectLanguage(text, fallbackLanguage) };
+  }
+  return { tipo: fallbackTipo, idioma: detectLanguage(text, fallbackLanguage) };
+}
+
+/** Detección de idioma ingenua pero suficiente para clasificar:
+ *  palabras funcionales españolas frecuentes; sin ellas, el
+ *  idioma de la consulta que lo encontró. No es un detector
+ *  lingüístico: el idioma definitivo lo confirma el humano al
+ *  revisar el candidato (la voz y las cuentas dependen de él). */
+export function detectLanguage(text: string, fallback: "es" | "en"): "es" | "en" {
+  if (/\b(el|la|los|las|un|una|de|en|que|con|para|por|como|cómo|este|esta|hay|son|del)\b/i.test(text)) return "es";
+  return fallback;
+}
+
+// ---------------------------------------------------------------------------
+// Proveedores. Interfaz única para que TikTok/Instagram se puedan
+// enchufar cuando tengan API accesible, sin tocar el resto.
+// ---------------------------------------------------------------------------
+export interface DiscoveryProvider {
+  name: string;
+  /** null = no configurado (sin clave o sin acceso): la pasada lo
+   *  registra y sigue con el siguiente proveedor, nunca revienta. */
+  search(query: string, language: "es" | "en", limit: number): Promise<DiscoveryHit[] | null>;
+}
+
+/** YouTube Data API v3 — search.list (order=date, type=video,
+ *  videoDuration=short: los "sabías que" son Shorts). Cuota: 100
+ *  unidades por búsqueda; con 14 consultas por pasada y 8 pasadas
+ *  al día (cada 3 h) son 11.200 unidades/día: POR ENCIMA de la
+ *  cuota gratuita (10.000/día). Por eso el descubridor, cuando se
+ *  active, debe limitar las consultas por pasada (p. ej. rotar 4
+ *  consultas por pasada) o usar una clave con cuota ampliada.
+ *  Ver SABIAS-QUE.md § "Qué falta para activarla". */
+export function youtubeDiscoveryProvider(env: Env): DiscoveryProvider {
+  return {
+    name: "youtube",
+    async search(query: string, language: "es" | "en", limit: number): Promise<DiscoveryHit[] | null> {
+      const key = env.YOUTUBE_API_KEY;
+      if (!key) return null;
+      const url =
+        "https://www.googleapis.com/youtube/v3/search?" +
+        new URLSearchParams({
+          part: "snippet",
+          q: query,
+          type: "video",
+          videoDuration: "short",
+          order: "date",
+          maxResults: String(Math.min(limit, 10)),
+          relevanceLanguage: language,
+          key,
+        }).toString();
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`YouTube Data API: HTTP ${res.status}`);
+      const data = (await res.json()) as {
+        items?: Array<{ id?: { videoId?: string }; snippet?: { title?: string; description?: string; channelTitle?: string } }>;
+      };
+      const hits: DiscoveryHit[] = [];
+      for (const item of data.items ?? []) {
+        const videoId = item.id?.videoId;
+        if (!videoId) continue;
+        hits.push({
+          title: (item.snippet?.title ?? "").trim() || "Sin título",
+          author: (item.snippet?.channelTitle ?? "").trim(),
+          url: `https://www.youtube.com/watch?v=${videoId}`,
+          description: (item.snippet?.description ?? "").trim(),
+          language,
+          provider: "youtube",
+        });
+      }
+      return hits;
+    },
+  };
+}
+
+/** TikTok — SIN API de búsqueda accesible desde el Worker
+ *  (2026-11-30): la Research API exige solicitud y aprobación
+ *  (cuenta de investigador, no self-service) y la API comercial
+ *  no expone búsqueda de videos por tema. El stub existe para que
+ *  el proveedor se enchufe aquí cuando haya acceso, sin tocar el
+ *  resto del módulo. */
+export function tiktokDiscoveryProvider(): DiscoveryProvider {
+  return {
+    name: "tiktok",
+    async search(): Promise<DiscoveryHit[] | null> {
+      return null;
+    },
+  };
+}
+
+/** Instagram — SIN API de búsqueda accesible desde el Worker
+ *  (2026-11-30): la Graph API no tiene búsqueda global de reels
+ *  por palabra clave; solo lista el contenido de cuentas Business
+ *  propias (con revisión de app). Stub para enchufar el día que
+ *  haya una vía (p. ej. lista de cuentas seguidas + hashtag). */
+export function instagramDiscoveryProvider(): DiscoveryProvider {
+  return {
+    name: "instagram",
+    async search(): Promise<DiscoveryHit[] | null> {
+      return null;
+    },
+  };
+}
+
+export function discoveryProviders(env: Env): DiscoveryProvider[] {
+  return [youtubeDiscoveryProvider(env), tiktokDiscoveryProvider(), instagramDiscoveryProvider()];
+}
+
+// ---------------------------------------------------------------------------
+// Estado en settings (sin migración): sabias_que_discovery_enabled
+// (bool, default false), sabias_que_discovery_interval_h (int,
+// default 3), sabias_que_discovery_last_run (ms epoch).
+// ---------------------------------------------------------------------------
+export interface DiscoverySettings {
+  enabled: boolean;
+  intervalH: number;
+  lastRun: number | null;
+}
+
+export function discoverySettingsFrom(raw: Record<string, unknown>): DiscoverySettings {
+  const intervalRaw = raw.sabias_que_discovery_interval_h;
+  const intervalH =
+    typeof intervalRaw === "number" && Number.isFinite(intervalRaw)
+      ? Math.max(DISCOVERY_MIN_INTERVAL_H, Math.floor(intervalRaw))
+      : DISCOVERY_DEFAULT_INTERVAL_H;
+  return {
+    enabled: raw.sabias_que_discovery_enabled === true,
+    intervalH,
+    lastRun: typeof raw.sabias_que_discovery_last_run === "number" ? raw.sabias_que_discovery_last_run : null,
+  };
+}
+
+async function logDiscoveryRun(
+  db: D1Database,
+  tenant: Tenant,
+  provider: string,
+  found: number,
+  inserted: number,
+  skippedDup: number,
+  error: string,
+): Promise<void> {
+  await db
+    .prepare(
+      "INSERT INTO sabias_que_discovery_runs (tenant_id, ran_at, provider, found, inserted, skipped_dup, error) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(tenant, Date.now(), provider, found, inserted, skippedDup, error)
+    .run()
+    .catch(() => undefined);
+}
+
+/** Inserta UN hallazgo como candidato borrador (con dedup por
+ *  fuente_url + tenant). Devuelve "inserted" | "dup". La fuente
+ *  (autor + URL) es obligatoria: sin URL no hay candidato (el
+ *  crédito de fuente es parte del formato). */
+export async function insertDiscoveryCandidate(
+  db: D1Database,
+  tenant: Tenant,
+  hit: DiscoveryHit,
+  tipo: SabiasQueTipo,
+): Promise<"inserted" | "dup"> {
+  if (!hit.url) return "dup";
+  const existing = await db
+    .prepare("SELECT id FROM sabias_que WHERE tenant_id = ? AND fuente_url = ? LIMIT 1")
+    .bind(tenant, hit.url)
+    .first<{ id: number }>()
+    .catch(() => null);
+  if (existing) return "dup";
+  const parsed = validateSabiasQueInput({
+    tema: hit.title.slice(0, 200),
+    tipo,
+    idioma: hit.language,
+    fuente_autor: hit.author,
+    fuente_url: hit.url,
+    fuente_credito: hit.author ? `Fuente: ${hit.author} — ${hit.url}` : hit.url,
+    guion: "",
+    verificacion: "",
+  });
+  if (typeof parsed === "string") return "dup";
+  await createSabiasQue(db, tenant, parsed);
+  return "inserted";
+}
+
+/** Una pasada completa del descubridor (sin throttle: la decide el
+ *  llamador). Rota las consultas por proveedor, clasifica cada
+ *  hallazgo y lo inserta como borrador. Nunca lanza: cada fallo
+ *  queda en el resultado y en discovery_runs. */
+export async function runSabiasQueDiscovery(
+  env: Env,
+  tenant: Tenant,
+  opts: { providers?: DiscoveryProvider[]; maxPerRun?: number } = {},
+): Promise<DiscoveryRunResult> {
+  const db = env.DB;
+  const maxPerRun = opts.maxPerRun ?? DISCOVERY_MAX_PER_RUN;
+  const providers = opts.providers ?? discoveryProviders(env);
+  let found = 0;
+  let inserted = 0;
+  let skippedDup = 0;
+  const errors: string[] = [];
+  const usedProviders: string[] = [];
+  for (const provider of providers) {
+    for (const q of DISCOVERY_QUERIES) {
+      if (inserted >= maxPerRun) break;
+      let hits: DiscoveryHit[] | null;
+      try {
+        hits = await provider.search(q.query, q.idioma, 5);
+      } catch (e) {
+        errors.push(`${provider.name}: ${e instanceof Error ? e.message : String(e)}`);
+        continue;
+      }
+      if (hits === null) continue; // proveedor no configurado
+      usedProviders.push(provider.name);
+      found += hits.length;
+      for (const hit of hits) {
+        if (inserted >= maxPerRun) break;
+        const { tipo, idioma } = classifySabiasQueCandidate(hit.title, hit.description, q.tipo, q.idioma);
+        const res = await insertDiscoveryCandidate(db, tenant, { ...hit, language: idioma }, tipo).catch(() => "dup" as const);
+        if (res === "inserted") inserted++;
+        else skippedDup++;
+      }
+    }
+    if (inserted >= maxPerRun) break;
+  }
+  const providerLabel = usedProviders.length > 0 ? [...new Set(usedProviders)].join(",") : "ninguno";
+  const error = errors.join(" · ");
+  await logDiscoveryRun(db, tenant, providerLabel, found, inserted, skippedDup, error);
+  if (usedProviders.length === 0) {
+    return { ran: true, provider: providerLabel, found, inserted, skippedDup, error: error || "sin proveedor configurado (falta YOUTUBE_API_KEY; TikTok/Instagram sin API de búsqueda)" };
+  }
+  return { ran: true, provider: providerLabel, found, inserted, skippedDup, error: error || undefined };
+}
+
+/** Pasada con throttle (la que llama el cron): solo corre si el
+ *  descubridor está activado en settings y si pasó el intervalo
+ *  desde la última pasada. Actualiza last_run solo cuando corre
+ *  (una pasada que no corre no rearma el throttle). Nunca lanza:
+ *  un fallo queda en worker_events y el ciclo sigue. */
+export async function maybeRunSabiasQueDiscovery(
+  env: Env,
+  tenant: Tenant,
+  nowMsValue: number = Date.now(),
+): Promise<DiscoveryRunResult> {
+  const settings = await getSettings(env.DB, tenant).catch(() => ({} as Record<string, unknown>));
+  const cfg = discoverySettingsFrom(settings);
+  if (!cfg.enabled) {
+    return { ran: false, provider: "ninguno", found: 0, inserted: 0, skippedDup: 0, skippedReason: "descubridor desactivado (settings sabias_que_discovery_enabled=false)" };
+  }
+  if (cfg.lastRun !== null && nowMsValue - cfg.lastRun < cfg.intervalH * 3600 * 1000) {
+    return { ran: false, provider: "ninguno", found: 0, inserted: 0, skippedDup: 0, skippedReason: `throttle: última pasada hace ${Math.round((nowMsValue - cfg.lastRun) / 60000)} min (intervalo ${cfg.intervalH} h)` };
+  }
+  const result = await runSabiasQueDiscovery(env, tenant);
+  const next = { ...settings, sabias_que_discovery_last_run: nowMsValue };
+  await saveSettings(env.DB, tenant, next).catch(() => undefined);
+  return result;
+}

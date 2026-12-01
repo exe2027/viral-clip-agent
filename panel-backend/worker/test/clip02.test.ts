@@ -541,7 +541,9 @@ describe("POST /api/clips/:id/publish — clip 02", () => {
     expect(r.status).toBe(400);
     const expected =
       "Ninguna plataforma pudo encolarse: " +
-      ["youtube_shorts", "tiktok", "instagram_reels", "facebook_reels"].map((p) => `${p}: ${BLOCKED_REASON}`).join(" · ");
+      ["youtube_shorts", "tiktok", "instagram_reels", "facebook_reels"].map((p) => `${p}: ${BLOCKED_REASON}`).join(" · ") +
+      // P0 (index.ts): sin MP4 el endpoint agrega la nota al error.
+      " Sin MP4 todavía: sube el MP4 desde el Editor antes de publicar.";
     expect(r.json.error).toBe(expected);
     expect(db.tables["jobs"] ?? []).toHaveLength(0);
   });

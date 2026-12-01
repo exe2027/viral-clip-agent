@@ -41,24 +41,24 @@ describe("settings efectivos (Ajustes)", () => {
     expect(s.max_duration_s).toBe(60);
     expect(s.min_virality).toBe(45); // puerta única 45/80 (P0 #3)
     expect(s.min_seo).toBe(80);
-    expect(s.youtube_plan).toBe(6); // orden 2026-11-21 21:09: YouTube a 6
-    expect(s.youtube_max).toBe(6);
-    expect(s.tiktok_plan).toBe(3);
-    expect(s.tiktok_max).toBe(3);
-    expect(s.instagram_plan).toBe(3); // orden 2026-11-21 21:09: IG/FB a 3
-    expect(s.instagram_max).toBe(3);
-    expect(s.facebook_plan).toBe(3);
-    expect(s.facebook_max).toBe(3);
-    expect(s.resto_plan).toBe(2);
-    expect(s.resto_max).toBe(3);
+    expect(s.youtube_plan).toBe(5); // CUOTAS 2026-11-30 13:18: YouTube 6→5
+    expect(s.youtube_max).toBe(5);
+    expect(s.tiktok_plan).toBe(5);
+    expect(s.tiktok_max).toBe(5);
+    expect(s.instagram_plan).toBe(5); // CUOTAS 2026-11-30 13:18: IG/FB 3→5
+    expect(s.instagram_max).toBe(5);
+    expect(s.facebook_plan).toBe(5);
+    expect(s.facebook_max).toBe(5);
+    expect(s.resto_plan).toBe(3);
+    expect(s.resto_max).toBe(5);
     expect(s.new_account_daily).toBe(3); // orden 2026-11-21: mínimo 3 por plataforma
-    expect(s.new_account_daily_youtube).toBe(6); // orden 2026-11-21 21:09: YouTube a 6
+    expect(s.new_account_daily_youtube).toBe(5); // CUOTAS 2026-11-30 13:18: YouTube 6→5
     expect(s.tiktok_zernio_daily).toBe(15);
     expect(s.tiktok_zernio_pending_drafts).toBe(5);
     expect(s.spacing_hours).toBe(3);
-    expect(s.youtube_spacing_hours).toBe(2); // orden 2026-11-23: YouTube 6/día con 2 h
-    expect(s.rolling_24h_max).toBe(3);
-    expect(s.rolling_24h_max_youtube).toBe(6); // orden 2026-11-23: rolling YouTube 6
+    expect(s.youtube_spacing_hours).toBe(2); // orden 2026-11-23: YouTube 5/día con 2 h
+    expect(s.rolling_24h_max).toBe(5);
+    expect(s.rolling_24h_max_youtube).toBe(5); // CUOTAS 2026-11-30 13:18: rolling YouTube 6→5
     expect(s.hype_burst).toBe(true);
     expect(s.game).toBe("GTA VI");
     expect(s.thumbnail_style).toBe("gta6");
@@ -67,6 +67,12 @@ describe("settings efectivos (Ajustes)", () => {
     const s = effectiveSettings({ layout: "split", subtitle_style: "simple" });
     expect(s.layout).toBe("plain");
     expect(s.subtitle_style).toBe("ref");
+  });
+  test("fila viva con el default viejo new_account_daily=1 sube al piso 3 (diagnóstico 2026-11-30: kaez, tope 1/1 en tiktok)", () => {
+    const s = effectiveSettings({ new_account_daily: 1 });
+    expect(s.new_account_daily).toBe(3);
+    const s2 = effectiveSettings({ new_account_daily: 2 });
+    expect(s2.new_account_daily).toBe(3);
   });
   test("el plan nunca supera el techo", () => {
     const s = effectiveSettings({ youtube_plan: 5, youtube_max: 1 });
@@ -88,31 +94,31 @@ describe("escalado automático de topes (madurez)", () => {
   const eff = effectiveSettings({}) as EffectiveSettings;
   const now = Date.now();
   const day = 86_400_000;
-  test("cuenta sin publicaciones: nueva, semana 1; YouTube 6/día, resto 3/día (2026-11-21)", () => {
+  test("cuenta sin publicaciones: nueva, semana 1; YouTube 5/día, resto 3/día (2026-11-21)", () => {
     const yt = computeMaturity({ first_published_at: null, published_count: 0, strikes: 0 }, "youtube", eff, now);
     expect(yt.status).toBe("nueva");
     expect(yt.stage).toBe("semana1");
-    expect(yt.effective_daily_limit).toBe(6);
-    expect(yt.effective_daily_plan).toBe(6);
+    expect(yt.effective_daily_limit).toBe(5);
+    expect(yt.effective_daily_plan).toBe(5);
     expect(yt.days_since_first_published).toBeNull();
     const tt = computeMaturity({ first_published_at: null, published_count: 0, strikes: 0 }, "tiktok", eff, now);
     expect(tt.status).toBe("nueva");
     expect(tt.effective_daily_limit).toBe(3);
     expect(tt.effective_daily_plan).toBe(3);
   });
-  test("14 días + 20 publicaciones: establecida, YT plan 6 máx 6", () => {
+  test("14 días + 20 publicaciones: establecida, YT plan 5 máx 5", () => {
     const m = computeMaturity({ first_published_at: now - 14 * day, published_count: 20, strikes: 0 }, "youtube", eff, now);
     expect(m.status).toBe("establecida");
     expect(m.stage).toBe("establecida");
     expect(m.days_since_first_published).toBe(14);
-    expect(m.effective_daily_limit).toBe(6);
-    expect(m.effective_daily_plan).toBe(6);
+    expect(m.effective_daily_limit).toBe(5);
+    expect(m.effective_daily_plan).toBe(5);
   });
-  test("14 días + 20 publicaciones en resto: establecida, 3/día máx 3", () => {
+  test("14 días + 20 publicaciones en resto: establecida, 5/día máx 5", () => {
     const m = computeMaturity({ first_published_at: now - 14 * day, published_count: 20, strikes: 0 }, "tiktok", eff, now);
     expect(m.status).toBe("establecida");
-    expect(m.effective_daily_limit).toBe(3);
-    expect(m.effective_daily_plan).toBe(3);
+    expect(m.effective_daily_limit).toBe(5);
+    expect(m.effective_daily_plan).toBe(5);
   });
   test("exactamente 13 días: sigue nueva (tiene que ser 14 días)", () => {
     const m = computeMaturity({ first_published_at: now - 13 * day, published_count: 20, strikes: 0 }, "youtube", eff, now);
@@ -123,19 +129,20 @@ describe("escalado automático de topes (madurez)", () => {
     expect(m.status).toBe("nueva");
     expect(m.stage).toBe("semana3");
   });
-  test("con strike vuelve a nueva (3/día resto, 6/día YT) aunque cumpla edad y conteo", () => {
+  test("con strike vuelve a nueva (3/día resto, 5/día YT) aunque cumpla edad y conteo", () => {
     const tt = computeMaturity({ first_published_at: now - 60 * day, published_count: 50, strikes: 1 }, "tiktok", eff, now);
     expect(tt.status).toBe("nueva");
     expect(tt.effective_daily_limit).toBe(3);
     const yt = computeMaturity({ first_published_at: now - 60 * day, published_count: 50, strikes: 1 }, "youtube", eff, now);
     expect(yt.status).toBe("nueva");
-    expect(yt.effective_daily_limit).toBe(6);
+    expect(yt.effective_daily_limit).toBe(5);
   });
 });
 
 // Fila Meta + platformOverride (SPEC piso-3-por-dia v2 §4): la
 // fila 'meta' sirve a Instagram y a Facebook; sin override su
-// plan cae en resto_plan=2 (el bug que dejaba IG/FB en 2/día).
+// plan cae en resto_plan=3 (antes 2: el bug que dejaba IG/FB en
+// 2/día, cerrado por resto_plan 2→3 en CUOTAS 2026-11-30 13:18).
 // Con override, el plan/máx se resuelven con la plataforma de
 // panel que se evalúa.
 describe("maturityOut con fila Meta (piso 3/día §4)", () => {
@@ -151,31 +158,31 @@ describe("maturityOut con fila Meta (piso 3/día §4)", () => {
       ...over,
     };
   }
-  test("fila meta sin override: plan 2 (resto) — el bug de §0", () => {
+  test("fila meta sin override: plan 3 (resto) — el bug de §0 (plan 2) quedó cerrado por resto_plan 2→3 (CUOTAS 2026-11-30 13:18)", () => {
     const m = maturityOut(metaRow(), eff, now);
-    expect(m.effective_daily_plan).toBe(2);
+    expect(m.effective_daily_plan).toBe(3);
   });
-  test("fila meta + canal instagram_reels: plan 3 (no 2)", () => {
+  test("fila meta + canal instagram_reels: plan 3 (calentamiento semana 1, no 5: el 5 llega al establecerse)", () => {
     const m = maturityOut(metaRow(), eff, now, "instagram");
     expect(m.effective_daily_plan).toBe(3);
     expect(m.effective_daily_limit).toBe(3);
   });
-  test("fila meta + canal facebook_reels: plan 3", () => {
+  test("fila meta + canal facebook_reels: plan 3 (calentamiento semana 1)", () => {
     const m = maturityOut(metaRow(), eff, now, "facebook");
     expect(m.effective_daily_plan).toBe(3);
     expect(m.effective_daily_limit).toBe(3);
   });
-  test("fila youtube → 6 y fila tiktok → 3 (sin cambio)", () => {
+  test("fila youtube → 5 y fila tiktok → 3 (calentamiento semana 1, sin cambio)", () => {
     const yt = maturityOut(metaRow({ platform: "youtube" }), eff, now, "youtube");
-    expect(yt.effective_daily_plan).toBe(6);
+    expect(yt.effective_daily_plan).toBe(5);
     const tt = maturityOut(metaRow({ platform: "tiktok" }), eff, now, "tiktok");
     expect(tt.effective_daily_plan).toBe(3);
   });
-  test("fila meta ya establecida + canal instagram: plan 3 y etapa establecida (regresión de §0)", () => {
+  test("fila meta ya establecida + canal instagram: plan 5 y etapa establecida (regresión de §0)", () => {
     const row = metaRow({ first_published_at: now - 14 * day, published_count: 20, maturity: "establecida" });
     const m = maturityOut(row, eff, now, "instagram");
     expect(m.status).toBe("establecida");
-    expect(m.effective_daily_plan).toBe(3);
+    expect(m.effective_daily_plan).toBe(5);
   });
 });
 

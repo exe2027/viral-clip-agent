@@ -57,11 +57,16 @@ DEFAULT_CONFIG = {
         # prohibido 25-35 fue ELIMINADA por el usuario el 2026-11-21
         # ("para siempre, en todo el canal"). Sin mínimo ni rango
         # prohibido; solo queda el tope duro de 60 s.
-        # Objetivo 40 s = 20 s pre-roll + 20 s tras el pico (payoff
-        # a 20 s dentro del clip). Tope duro 60 s = máximo de un
-        # Short de YouTube y tope del proyecto, nunca el default.
+        # REGLA 2026-11-30 (usuario): duración VARIABLE — el clip
+        # dura lo que dure el momento: inicio fijo pico-20 s y fin
+        # cuando se acaba el hype (tope pico+40 s, 60 s totales).
+        # target_duration_s 40 es solo el FALLBACK cuando no se
+        # conoce el fin del hype; el payoff sigue a 20 s dentro
+        # del clip. Tope duro 60 s = máximo de un Short de YouTube
+        # y tope del proyecto, nunca el default.
         "duration": 40,
         "target_duration_s": 40,
+        "post_max_s": 40,
         "min_duration_s": 1,
         "max_duration_s": 60,
         "hard_cap_s": 60,
@@ -117,6 +122,20 @@ DEFAULT_CONFIG = {
         "es": "transcribe-only",
         "others": "translate-to-en",
     },
+    # Clasificador de tipos de vídeo para "sabías que"
+    # (clipagent/clasificador.py, lluvia de ideas 2026-11-30):
+    # umbral y margen de la tabla de decisión; juez_gemini usa
+    # Gemini cuando las reglas no deciden; crear_borrador_sabias_que
+    # crea borradores en el panel (NUNCA encola: encolar/publicar
+    # es cosa del panel). Por defecto OFF: el cerebro solo
+    # clasifica y registra, no crea nada en el panel hasta que
+    # el usuario lo active.
+    "clasificador": {
+        "umbral": 70,
+        "margen_minimo": 15,
+        "juez_gemini": True,
+        "crear_borrador_sabias_que": False,
+    },
     # Efectos de sonido (2026-11-19, pedido del usuario: SFX por
     # defecto en el render, vivo y VOD). Ver clipagent/sfx_mix.py.
     "sfx": {
@@ -130,7 +149,12 @@ DEFAULT_CONFIG = {
         # (MarginV 12, texto en 1740-1920 px), nunca sobre el
         # gameplay (ahí van los subtítulos propios de GTA 6). La
         # excepción es rubius (default 2026-11-19): palabra por
-        # palabra blanca SOBRE el gameplay (MarginV 900).
+        # palabra blanca SOBRE el gameplay (MarginV 900). Esa
+        # excepción es SOLO para rubius CON webcam (clips). En
+        # "sabias que" (rubius_sin_webcam) NO va sobre el gameplay:
+        # corrección del usuario 2026-11-30 19:49, subtítulos BAJO
+        # el vídeo (y ~1720-1820, MarginV 100), porque en v7-v10
+        # salían AL MEDIO tapando la acción.
         "rubius": {
             # Plantilla rubius (default 2026-11-19, decisión del
             # usuario: TODOS los clips a rubius): palabra por
@@ -141,6 +165,17 @@ DEFAULT_CONFIG = {
             "font_color": "#FFFFFF", "border_color": "#000000",
             "border_width": 10, "fontsize": 100, "bold": True,
             "margin_v": 900, "max_chars": 20, "max_duration": 1.0,
+            "box": False,
+        },
+        "rubius_sin_webcam": {
+            # "Sabias que" (sin webcam), corrección 2026-11-30
+            # 19:49: misma palabra blanca, misma letra, pero BAJO
+            # el vídeo (y ~1720-1820, MarginV 100, Alignment 2),
+            # fuera del gameplay (que termina ~1264) y del banner
+            # (811-1099). NUNCA al medio (y 900-1020).
+            "font_color": "#FFFFFF", "border_color": "#000000",
+            "border_width": 10, "fontsize": 100, "bold": True,
+            "margin_v": 100, "max_chars": 20, "max_duration": 1.0,
             "box": False,
         },
         "rdjavi": {
@@ -388,7 +423,8 @@ DEFAULT_CONFIG = {
 #   * Nunca afirmar un juego no verificado; nunca quemar subtítulos
 #     alucinados (manda la transcripción corregida por el usuario).
 RULES_MIN_DURATION_S = 1  # sin mínimo (regla eliminada 2026-11-21)
-RULES_TARGET_DURATION_S = 40
+RULES_TARGET_DURATION_S = 40  # fallback cuando no se conoce el fin del hype
+RULES_POST_MAX_S = 40  # tope tras el pico (regla 2026-11-30: duración variable)
 RULES_HARD_CAP_S = 60
 RULES_FORBIDDEN_DURATION_RANGE = ()  # sin rango prohibido (eliminado 2026-11-21)
 RULES_PRE_ROLL_S = 20

@@ -307,6 +307,42 @@ def test_make_word_ass_sin_banner_no_suprime_palabras():
     assert "fuera" in ass
 
 
+def test_make_word_ass_sin_webcam_bajo_el_video():
+    """Correccion del usuario 2026-11-30 19:49: en v7-v10 los
+    subtitulos salian AL MEDIO (y 900-1020, sobre el gameplay).
+    En "sabias que" (sin webcam) van BAJO el video: Alignment 2,
+    MarginV 100 (y ~1720-1820), fuera del gameplay (que termina
+    ~1264) y del banner (811-1099)."""
+    assert rubius.SUBS_ZONE_SIN_WEBCAM == (1720, 1820)
+    assert rubius.SUBS_ALIGN_SIN_WEBCAM == 2
+    assert rubius.SUBS_MARGIN_V_SIN_WEBCAM == 100
+    ass = rubius.make_word_ass_sin_webcam(
+        [(0.0, 0.4, "cero"), (4.0, 5.0, "fuera")], banner_show=None
+    )
+    # Abajo, nunca al medio: estilo ",2,10,10,100,1", sin el ",8,10,10,900,1".
+    assert ",2,10,10,100,1" in ass
+    assert ",8,10,10,900,1" not in ass
+    assert "cero" in ass and "fuera" in ass
+    # La receta de config.yaml dice lo mismo (zona baja, no sobre el juego).
+    cfg = _real_config()
+    sin_wc = cfg["templates"]["rubius_sin_webcam"]
+    assert sin_wc["subs_zone"] == {"y0": 1720, "y1": 1820}
+    assert sin_wc["subs_over_game"] is False
+    assert get_subtitle_style(cfg, "rubius_sin_webcam")["margin_v"] == 100
+
+
+def test_make_word_ass_default_sigue_sobre_gameplay_con_webcam():
+    """Guardia: el default de make_word_ass() NO cambia: es la
+    variante CON webcam (clips), subtitulos y 900-1020. Solo la
+    variante sin_webcam va abajo; cambiar el default rompería
+    los clips y el reel de referencia."""
+    ass = rubius.make_word_ass(
+        [(4.0, 5.0, "fuera")], banner_show=None
+    )
+    assert ",8,10,10,900,1" in ass
+    assert ",2,10,10,100,1" not in ass
+
+
 def test_make_word_ass_from_transcript():
     transcript = {
         "segments": [

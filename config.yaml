@@ -133,12 +133,15 @@ clips:
   # REGLAS DE DURACIÓN: la regla 40-60 s con mínimo 40 y rango prohibido
   # 25-35 s fue ELIMINADA por orden del usuario el 2026-11-21 ("para
   # siempre, en todo el canal"). Ya NO hay mínimo de duración ni rango
-  # prohibido: un clip de 25 s (o menos) es válido. Objetivo 40 s = 20 s
-  # de pre-roll + 20 s tras el pico (payoff a 20 s dentro del clip);
-  # tope duro 60 s = máximo de un Short de YouTube y tope del proyecto,
-  # nunca el default. refine_cut ya no alarga cortes cortos.
+  # prohibido: un clip de 25 s (o menos) es válido. REGLA 2026-11-30:
+  # duración VARIABLE — inicio fijo pico-20 s, fin cuando se acaba el
+  # hype, tope pico+40 s (60 s totales); target 40 s es solo el fallback
+  # cuando no se conoce el fin del hype. El payoff sigue a 20 s dentro
+  # del clip; tope duro 60 s = máximo de un Short de YouTube y tope del
+  # proyecto, nunca el default. refine_cut ya no alarga cortes cortos.
   duration: 40            # duración del clip en segundos (legado, = target)
-  target_duration_s: 40   # objetivo del corte (default)
+  target_duration_s: 40   # fallback cuando no se conoce el fin del hype
+  post_max_s: 40          # tope tras el pico (regla 2026-11-30)
   min_duration_s: 1       # sin mínimo (regla 40-60 eliminada 2026-11-21)
   max_duration_s: 60      # máximo del corte variable = tope duro 60 s
   hard_cap_s: 60          # tope duro absoluto, nunca se pasa
@@ -640,8 +643,11 @@ validator:
 #     gameplay), ~120 px alto.
 #   rubius_sin_webcam (2026-11-26, spec inglés correcto §6.1):
 #     SIN cámara; gameplay a pantalla completa y 0-1920; mismo
-#     banner de título (x 103-967, y 811-1099) y mismos subtítulos
-#     blancos palabra por palabra y 900-1020 que rubius.
+#     banner de título (x 103-967, y 811-1099). Subtítulos
+#     CORREGIDOS 2026-11-30 19:49 (orden del usuario): BAJO el
+#     vídeo (y ~1720-1820, Alignment 2, MarginV 100), fuera del
+#     gameplay, NUNCA al medio (y 900-1020, que tapaba la acción
+#     en v7-v10). subs_over_game: false.
 # Regla de subtítulos sobre el gameplay POR PLANTILLA: en rubius
 # VAN sobre el gameplay (arriba, palabra por palabra en blanco) y
 # eso es correcto; en rdjavi/willyrex siguen prohibidos (van al pie
@@ -678,9 +684,9 @@ templates:
   rubius_sin_webcam:
     game: {y0: 0, y1: 1920}
     title_banner: {x0: 103, x1: 967, y0: 811, y1: 1099}
-    subs_zone: {y0: 900, y1: 1020}
+    subs_zone: {y0: 1720, y1: 1820}
     subs_style: word_white
-    subs_over_game: true
+    subs_over_game: false
     cam_full_width: true
     blurred_bg: false
 
@@ -778,7 +784,8 @@ rules:
   # eliminada por el usuario el 2026-11-21, para siempre). Solo queda
   # el tope duro de 60 s (máximo de un Short).
   min_duration_s: 1         # sin mínimo (regla eliminada 2026-11-21)
-  target_duration_s: 40     # objetivo: 40 s (20 pre-roll + 20 post-pico)
+  target_duration_s: 40     # fallback: 40 s sin fin de hype conocido
+  post_max_s: 40            # tope tras el pico (regla 2026-11-30)
   hard_cap_s: 60            # tope duro: 60 s (máximo de un Short)
   forbidden_duration_range: []  # sin rango prohibido (eliminado 2026-11-21)
   pre_roll_s: 20            # 20 s de contexto antes del pico

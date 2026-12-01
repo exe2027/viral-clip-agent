@@ -48,11 +48,16 @@ REGLAS QUE NUNCA SE SALTA (leídas de D1 settings + limits.yaml):
 Qué hace en cada caso:
   - posted + URL viva (oEmbed 200) -> nada; queda en el informe.
   - posted + URL caída (oEmbed 404/401, evidencia FUERTE, solo
-    YouTube/TikTok) -> crea un job de republicación con
+    YouTube/TikTok) -> se PIDE al Worker una republicación con
     idempotency key `|repubN` para MAÑANA 12:00 (la regla de mismo
     clip hoy bloquea republicar hoy; el job queda scheduled y el
-    ciclo de mañana lo publica). Sin duplicados: si ya hay una
-    republicación en curso, no crea otra.
+    ciclo de mañana lo publica). El vigilante NUNCA hace INSERT
+    INTO jobs en D1 (vía cerrada 2026-11-30 noche): la creación
+    pasa por POST /api/clips/:id/publish (republish=true), con el
+    gate del Worker + dedup de momento + dedup cross-tenant
+    (mismo streamer + inicio + fin en el otro tenant = rechazo).
+    Sin duplicados: si ya hay una republicación en curso, no se
+    pide otra.
   - processing atascado (>30 min) o scheduled vencido, con el gate
     a favor y en ventana de reparación -> UN ciclo run-once (el
     ciclo del Worker re-encola los atascados solo y publica lo
@@ -739,13 +744,16 @@ def next_repub_n(existing_keys):
 
 
 def plan_republish(job, clip, existing_keys, target_day_key, now_ms):
-    """Parámetros del INSERT de la republicación, o None.
+    """Parámetros de la republicación, o None.
 
     La republicación va para MAÑANA 12:00 (primera franja): la
-    regla de mismo clip hoy bloquea republicar hoy. state
-    scheduled, next_run_at mañana 12:00 Chile, slot_day mañana.
-    Copia título, caption y r2_key del job original (mismo vídeo).
-    None si el clip está bloqueado o no tiene vídeo.
+    regla de mismo clip hoy bloquea republicar hoy. La crea el
+    WORKER (POST /api/clips/:id/publish con republish=true):
+    este plan solo lleva lo que el vigilante le pide al Worker
+    (clip, plataforma, instante programado) + el N informativo
+    (|repubN) para el mensaje. El Worker aplica el gate, el
+    dedup de momento y calcula la key real. None si el clip está
+    bloqueado o no tiene vídeo.
     """
     if not clip:
         return None
@@ -755,45 +763,80 @@ def plan_republish(job, clip, existing_keys, target_day_key, now_ms):
     if not r2_key:
         return None
     n = next_repub_n(existing_keys)
-    key = repub_key(job.get("clip_id"), job.get("platform"),
-                    job.get("api_account_id"), target_day_key, n)
+    next_run_ms = santiago_ms_for(target_day_key, "12:00")
+    scheduled_for_iso = datetime.fromtimestamp(
+        next_run_ms / 1000, tz=timezone.utc).isoformat().replace(
+        "+00:00", "Z")
     return {
         "clip_id": job.get("clip_id"),
         "platform": job.get("platform"),
-        "api_account_id": job.get("api_account_id"),
-        "title": job.get("title") or clip.get("title") or "",
-        "caption": job.get("caption") or "",
-        "r2_key": r2_key,
-        "language": job.get("language") or clip.get("language")
-        or "es",
         "tenant_id": job.get("tenant_id"),
-        "idempotency_key": key,
         "repub_n": n,
         "target_day": target_day_key,
-        "next_run_at": santiago_ms_for(target_day_key, "12:00"),
-        "created_at": int(now_ms),
-        "updated_at": int(now_ms),
+        "scheduled_for_iso": scheduled_for_iso,
     }
 
 
-REPUBLISH_INSERT_SQL = (
-    "INSERT INTO jobs (kind, clip_id, platform, api_account_id, "
-    "state, idempotency_key, title, caption, r2_key, attempts, "
-    "last_error, retryable, next_run_at, posted_day, created_at, "
-    "updated_at, tenant_id, language, manual, slot_day) VALUES "
-    "('publish', ?, ?, ?, 'scheduled', ?, ?, ?, ?, 0, '', 0, ?, "
-    "NULL, ?, ?, ?, ?, 1, ?)"
-)
+def find_cross_tenant_republish_block(d1, clip, job, jobs):
+    """¿Está este momento ya publicado (o en camino) en el OTRO
+    tenant? Devuelve el motivo de rechazo, o None.
 
-
-def republish_insert_params(plan):
-    """Params del INSERT, en el orden del SQL."""
-    return [plan["clip_id"], plan["platform"],
-            plan["api_account_id"], plan["idempotency_key"],
-            plan["title"], plan["caption"], plan["r2_key"],
-            plan["next_run_at"], plan["created_at"],
-            plan["updated_at"], plan["tenant_id"],
-            plan["language"], plan["target_day"]]
+    Regla del usuario 2026-11-30 13:19: ningún vídeo puede
+    publicarse en las dos cuentas. El mismo momento (mismo
+    streamer + mismo inicio/fin ±5 s + mismo idioma + mismo
+    origen cuando se conoce en los dos lados) en el otro tenant
+    con un job vivo en esta plataforma bloquea la republicación.
+    Fail-open: sin datos del momento (clip sin streamer, sin
+    origen o sin ventana) o si la consulta falla, NO se bloquea
+    (el Worker aplica además su propio dedup de momento dentro
+    del tenant); el motivo queda en el informe.
+    """
+    tenant = job.get("tenant_id")
+    other_tenant = ("kaez" if tenant == "sebastian"
+                    else "sebastian")
+    streamer = (clip.get("streamer") or "").strip().lower()
+    language = (clip.get("language") or "es").strip().lower()
+    start_sec = clip.get("start_sec")
+    end_sec = clip.get("end_sec")
+    if not streamer or start_sec is None or end_sec is None:
+        return None, "sin datos del momento (sin streamer o sin ventana): dedup cross-tenant no verificable"
+    try:
+        rows = d1.query(
+            Q_OTHER_TENANT_MOMENT,
+            [other_tenant, streamer, language,
+             int(end_sec) + MOMENT_TOLERANCE_S,
+             int(start_sec) - MOMENT_TOLERANCE_S])
+    except Exception as e:  # noqa: BLE001 - fail-open
+        return None, (f"no se pudo leer la cola del otro tenant "
+                      f"({e}): dedup cross-tenant no verificado")
+    my_source_id = int(clip.get("source_id") or 0)
+    my_source_key = (clip.get("source_key") or "").strip()
+    platform = job.get("platform")
+    for row in rows or []:
+        row_source_id = int(row.get("source_id") or 0)
+        row_source_key = (row.get("source_key") or "").strip()
+        if my_source_id and row_source_id \
+                and my_source_id != row_source_id:
+            continue
+        if my_source_key and row_source_key \
+                and my_source_key != row_source_key:
+            continue
+        if ((not my_source_id and not my_source_key)
+                or (not row_source_id and not row_source_key)):
+            continue
+        other_clip_id = row.get("id")
+        live = [j for j in jobs
+                if j.get("clip_id") == other_clip_id
+                and j.get("tenant_id") == other_tenant
+                and j.get("platform") == platform
+                and j.get("state") in OTHER_TENANT_LIVE_JOB_STATES]
+        if live:
+            return (f"mismo momento ya en {other_tenant} "
+                    f"(clip #{other_clip_id}, job "
+                    f"{live[0].get('id')} {live[0].get('state')} "
+                    f"en {platform}): no se republica el mismo "
+                    f"vídeo en las dos cuentas"), ""
+    return None, ""
 
 # ---------------------------------------------------------------------------
 # 8. Lectura de D1 (base vieja, ambos tenants)
@@ -815,15 +858,43 @@ Q_ACCOUNTS = (
     "api_accounts WHERE tenant_id IN ('sebastian', 'kaez')"
 )
 Q_WORKER_RUNNING = "SELECT tenant_id, running FROM worker_state"
+# El clip trae además su MOMENTO (streamer + origen + ventana +
+# idioma): lo necesita el dedup cross-tenant de la republicación
+# (mismo streamer + inicio + fin en el otro tenant = rechazo).
+# El streamer sale del join a influencers (por tenant: el mismo
+# streamer tiene influencer_id distinto en cada tenant; el nombre
+# es la identidad compartida).
 Q_CLIP = (
-    "SELECT id, title, seo_description, publish_blocked, "
-    "video_r2_key, language, tenant_id FROM clips WHERE id = ? "
-    "AND tenant_id = ?"
+    "SELECT c.id, c.title, c.seo_description, c.publish_blocked, "
+    "c.video_r2_key, c.language, c.tenant_id, c.influencer_id, "
+    "c.source_id, c.source_key, c.start_sec, c.end_sec, "
+    "i.name AS streamer FROM clips c LEFT JOIN influencers i "
+    "ON i.id = c.influencer_id AND i.tenant_id = c.tenant_id "
+    "WHERE c.id = ? AND c.tenant_id = ?"
 )
 Q_EXISTING_KEYS = (
     "SELECT idempotency_key FROM jobs WHERE clip_id = ? AND "
     "platform = ? AND api_account_id = ?"
 )
+# Clips del OTRO tenant que son el MISMO momento (mismo streamer
+# por nombre + mismo idioma + ventanas solapadas ±5 s). El origen
+# se compara en Python (misma regla que findSameMomentClip del
+# Worker: si los dos lados lo conocen, debe coincidir; si a un
+# lado le falta, no se dedupa — fail-open).
+Q_OTHER_TENANT_MOMENT = (
+    "SELECT c.id, c.source_id, c.source_key, c.start_sec, "
+    "c.end_sec, c.language FROM clips c JOIN influencers i "
+    "ON i.id = c.influencer_id AND i.tenant_id = c.tenant_id "
+    "WHERE c.tenant_id = ? AND c.archived = 0 AND "
+    "LOWER(TRIM(i.name)) = ? AND c.language = ? AND "
+    "c.start_sec < ? AND c.end_sec > ?"
+)
+# Estados de job que hacen que el momento del otro tenant esté
+# "en uso" (publicado o en camino de publicarse en esa
+# plataforma): republicar aquí duplicaría el vídeo.
+OTHER_TENANT_LIVE_JOB_STATES = (
+    "posted", "scheduled", "processing", "draft")
+MOMENT_TOLERANCE_S = 5
 
 
 def load_d1_snapshot(d1, day_key):
@@ -1127,7 +1198,8 @@ def run(d1=None, bridge=None, http_get=None, now_ms=None, live=False,
             _add_unfixable(
                 job,
                 f"{label}: URL caída pero sin token D1: no se "
-                "puede crear la republicación; crearla a mano "
+                "puede leer el clip ni pedir la republicación "
+                "al Worker; republicarla a mano desde el panel "
                 "con |repubN para mañana 12:00")
             continue
         try:
@@ -1154,37 +1226,85 @@ def run(d1=None, bridge=None, http_get=None, now_ms=None, live=False,
                 f"{label}: URL caída pero el clip está bloqueado "
                 "o sin vídeo: no se republica")
             continue
+        # Dedup CROSS-TENANT (regla 2026-11-30 13:19): el mismo
+        # momento ya publicado en el otro tenant bloquea la
+        # republicación aquí (ningún vídeo sale en las dos
+        # cuentas). Fail-open: si no se puede verificar, se sigue
+        # y el motivo queda en el informe.
+        block_reason, check_note = \
+            find_cross_tenant_republish_block(d1, clip, job, jobs)
+        if block_reason:
+            _add_unfixable(
+                job,
+                f"{label}: URL caída pero {block_reason}")
+            continue
+        if check_note:
+            out.notes.append(f"{label}: {check_note}")
         if live:
+            # La republicación la crea EL WORKER (POST
+            # /api/clips/:id/publish, republish=true): el
+            # vigilante NUNCA hace INSERT INTO jobs en D1 (vía
+            # cerrada 2026-11-30 noche). El gate del Worker
+            # (topes, espaciamiento, rolling, SEO, calidad) +
+            # su dedup de momento deciden si sale; sin sesión
+            # del panel de ESTE tenant no se puede pedir.
+            if bridge is None:
+                _add_unfixable(
+                    job,
+                    f"{label}: URL caída pero sin sesión del "
+                    "panel: no se puede pedir la republicación "
+                    "al Worker; republicar a mano desde el "
+                    "panel mañana 12:00")
+                continue
+            bridge_tenant = getattr(bridge, "tenant", None)
+            if bridge_tenant is not None and bridge_tenant != \
+                    job.get("tenant_id"):
+                _add_unfixable(
+                    job,
+                    f"{label}: URL caída pero la sesión del "
+                    f"panel es de {bridge_tenant} y el job es de "
+                    f"{job.get('tenant_id')}: republicar a mano "
+                    f"desde el panel de {job.get('tenant_id')} "
+                    "mañana 12:00")
+                continue
             try:
-                changed = d1.execute(REPUBLISH_INSERT_SQL,
-                                     republish_insert_params(plan))
+                res = bridge.republish_clip(
+                    job.get("clip_id"), job.get("platform"),
+                    plan["scheduled_for_iso"])
             except Exception as e:  # noqa: BLE001 - la repub no tumba
                 if is_d1_quota_error(e):
                     trip_panel_quota_circuit()
                     _add_unfixable(
                         job,
-                        f"{label}: cuota D1 agotada al crear la "
+                        f"{label}: cuota D1 agotada al pedir la "
                         "republicación: queda para mañana")
                     continue
                 _add_unfixable(
                     job,
-                    f"{label}: no se pudo crear la republicación "
-                    f"({e}): crearla a mano mañana 12:00")
+                    f"{label}: el Worker no aceptó la "
+                    f"republicación ({e}): republicar a mano "
+                    "mañana 12:00")
                 continue
-            if changed:
+            created = (res or {}).get("jobs") or []
+            if created:
                 out.republished.append(
                     f"{label}: republicación |repub{plan['repub_n']} "
-                    f"creada, sale mañana {tomorrow} 12:00")
+                    f"pedida al Worker (job {created[0].get('id')}), "
+                    f"sale mañana {tomorrow} 12:00")
             else:
+                reasons = (res or {}).get("blocked") or []
                 _add_unfixable(
                     job,
-                    f"{label}: el INSERT no cambió filas: "
-                    "republicar a mano mañana 12:00")
+                    f"{label}: el Worker frenó la republicación"
+                    + (f" ({'; '.join(str(r) for r in reasons)})"
+                       if reasons else "")
+                    + ": republicar a mano mañana 12:00")
         else:
             out.republished.append(
-                f"{label}: [dry-run] se crearía republicación "
-                f"|repub{plan['repub_n']} para mañana {tomorrow} "
-                "12:00")
+                f"{label}: [dry-run] se pediría al Worker la "
+                f"republicación |repub{plan['repub_n']} para "
+                f"mañana {tomorrow} 12:00 (POST "
+                "/api/clips/:id/publish, republish)")
 
     # 4. Ciclo run-once (solo en ventana de reparación, solo si
     # hay algo listo, solo 1 por corrida, solo si el Worker está
@@ -1428,6 +1548,10 @@ def _build_simulate_clients(now_ms, day_key, down=True):
             if sql.strip().upper().startswith(
                     "SELECT IDEMPOTENCY_KEY FROM JOBS"):
                 return []
+            if "LOWER(TRIM(i.name))" in sql:
+                # Dedup cross-tenant: en la simulación el otro
+                # tenant no tiene el momento (sin duplicado).
+                return []
             if "FROM jobs" in sql:
                 return [dict(j) for j in jobs]
             if "FROM api_accounts" in sql:
@@ -1448,6 +1572,8 @@ def _build_simulate_clients(now_ms, day_key, down=True):
         def __init__(self):
             self.cycles = 0
             self.telegrams = []
+            self.republishes = []
+            self.tenant = "sebastian"
 
         def run_once(self):
             self.cycles += 1
@@ -1455,6 +1581,18 @@ def _build_simulate_clients(now_ms, day_key, down=True):
                     "stalled": 0, "autoEnqueued": 0,
                     "kaez": {"ran": True, "processed": 0,
                              "stalled": 0, "autoEnqueued": 0}}
+
+        def republish_clip(self, clip_id, platform,
+                           scheduled_for=None):
+            self.republishes.append(
+                {"clip_id": clip_id, "platform": platform,
+                 "scheduled_for": scheduled_for})
+            return {"ok": True,
+                    "jobs": [{"id": 950, "platform": platform,
+                              "state": "scheduled",
+                              "next_run_at": None}],
+                    "blocked": [], "warnings": [],
+                    "republish": True}
 
         def notify_telegram(self, message):
             self.telegrams.append(message)
@@ -1480,10 +1618,12 @@ def main(argv=None):
     p = argparse.ArgumentParser(
         description="Vigilante de publicación: revisa los jobs de "
                     "hoy en D1, reintenta lo atascado, verifica las "
-                    "URLs publicadas y crea republicaciones |repubN.")
+                    "URLs publicadas y pide republicaciones |repubN "
+                    "al Worker (por el gate, nunca por INSERT en D1).")
     p.add_argument("--live", action="store_true",
-                   help="Actúa (escribe en D1, dispara el ciclo, "
-                        "avisa). Sin --live es dry-run.")
+                   help="Actúa (pide republicaciones al Worker, "
+                        "dispara el ciclo, avisa). Sin --live es "
+                        "dry-run.")
     p.add_argument("--dry-run", action="store_true",
                    help="Solo lee, clasifica y verifica (default).")
     p.add_argument("--tenant", default="",
@@ -1524,8 +1664,8 @@ def main(argv=None):
             http_get=fakes["http_get"], now_ms=sim_now, live=live,
             out_dir=out_dir, cfg=wcfg)
         _log(f"simulación: ciclos disparados="
-             f"{fakes['bridge'].cycles}, escrituras D1="
-             f"{len(fakes['d1'].executed)}, telegramas="
+             f"{fakes['bridge'].cycles}, republicaciones pedidas="
+             f"{len(fakes['bridge'].republishes)}, telegramas="
              f"{len(fakes['bridge'].telegrams)}")
         return 0
 

@@ -6,10 +6,11 @@
 // telegram_link_codes). La sesión se crea de verdad con
 // createSessionToken. Los chat_id y códigos aquí son FALSOS, solo
 // de test; ningún secreto real aparece en este archivo.
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createSessionToken } from "../src/auth";
 import type { Env } from "../src/cloudflare";
 import worker, { maybeAlertWorkerStopped, maybeSendDailyTelegram } from "../src/index";
+import { resetQuotaBreakerState } from "../src/retry";
 import { detectStalledJobs, markFailed, notify } from "../src/jobs";
 import {
   generateLinkCode,
@@ -956,6 +957,17 @@ describe("hito viral B6 (medición manual)", () => {
 });
 
 describe("control del Worker desde Telegram (v3.1)", () => {
+  // El circuito 7500 (src/retry.ts) es estado global del proceso:
+  // otros archivos de la suite lo disparan (retry-a4,
+  // circleci-dispatch) y, si queda abierto, dispatchCerebro
+  // devuelve false sin llamar a GitHub y /iniciar no dispara
+  // panel-start. Aislado pasaba; en la suite completa fallaba por
+  // ese orden. Se resetea antes de cada test de control, como ya
+  // hace circleci-dispatch.test.ts en su beforeEach.
+  beforeEach(() => {
+    resetQuotaBreakerState();
+  });
+
   function seedLinked(db: FakeD1, tenant = "sebastian", chatId = "1111111111"): void {
     db.seed("telegram_links", { chat_id: chatId, tenant_id: tenant, linked_at: 1000, last_sent_day: null });
   }

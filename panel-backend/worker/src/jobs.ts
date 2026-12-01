@@ -26,10 +26,12 @@ import {
   PANEL_PLATFORMS,
   accountPausedUntilMs,
   clipLanguage,
+  countPublishedLast24h,
   DAILY_FLOOR_PER_PLATFORM,
   effectiveSettings,
   getApiAccountByPlatform,
   getClip,
+  getSabiasQue,
   getSettings,
   getTelegramLinkByTenant,
   isRestDayEffective,
@@ -37,9 +39,15 @@ import {
   listClipStats,
   listPublishedClips,
   listQueueClips,
+  listSabiasQue,
   boostBonusByClip,
+  sabiasQuePlatformsForLanguage,
+  sabiasQueToClipRow,
+  setSabiasQueEstado,
+  type SabiasQueRow,
   EVENT_DEDUPE_WINDOW_MS,
   lastIdenticalNotificationAt,
+  MOMENT_TOLERANCE_S,
   logClipEvent,
   logWorkerEvent,
   maturityOut,
@@ -102,6 +110,7 @@ import {
 export { MAX_RETRIES_PER_DAY, RETRY_BACKOFF_MINUTES_SRC as RETRY_BACKOFF_MINUTES, RETRY_BACKOFF_MS_SRC as RETRY_BACKOFF_MS };
 export { MAX_TRANSIENT_RETRIES };
 import { cycleGate, idleCycleGate, markCycleReview, type CycleGateDecision } from "./cycle-gate";
+import { rollingMaxFor, sabiasQueRollingMaxFor } from "./limits";
 import { heavySlotForCycle } from "./subrequest-budget";
 // Gates (publishGate, seoForPlatform, santiagoDayKey): viven en
 // gate.ts desde 2026-11-18 (hallazgo M1) para que el dispatch
@@ -117,8 +126,29 @@ import {
   qualityGateForClip,
   qualityGateUnmeasured,
 } from "./quality-gate";
+// Encolado (2026-11-30 noche): las primitivas de encolado viven en
+// enqueue.ts; aquí se importan las que usa el ciclo y se re-exportan
+// todas para los importadores existentes (index.ts, mcp.ts, tests).
+import {
+  linkedPlatforms,
+  maybeMarkSabiasQuePublished,
+  tryEnqueueClipPublish,
+  tryEnqueueSabiasQuePublish,
+} from "./enqueue";
+export {
+  enqueuePublishJobs,
+  enqueueSabiasQueJobs,
+  findSameMomentPostedJob,
+  idempotencyKey,
+  linkedPlatforms,
+  maybeMarkSabiasQuePublished,
+  sabiasQueIdempotencyKey,
+  tryEnqueueClipPublish,
+  tryEnqueueSabiasQuePublish,
+  type EnqueuePublishResult,
+} from "./enqueue";
 
-export type JobKind = "vod_check" | "cut" | "subtitle" | "package" | "publish" | "metrics";
+export type JobKind = "vod_check" | "cut" | "subtitle" | "package" | "publish" | "metrics" | "publish_sabias_que";
 export type JobState = "scheduled" | "processing" | "posted" | "failed" | "draft" | "awaiting_captcha";
 
 export interface JobRow {
@@ -126,6 +156,9 @@ export interface JobRow {
   tenant_id: Tenant;
   kind: JobKind;
   clip_id: number | null;
+  /** 0046: job de un "sabías que" (kind='publish_sabias_que'):
+   *  referencia la fila sabias_que; clip_id es NULL en ese caso. */
+  sabias_que_id?: number | null;
   platform: PanelPlatform | null;
   api_account_id: number | null;
   state: JobState;
@@ -258,11 +291,7 @@ async function fencedJobUpdate(
   return updateChanged(res);
 }
 
-export async function idempotencyKey(clipId: number, platform: PanelPlatform, accountId: number, dayKey: string): Promise<string> {
-  const raw = `${clipId}|${platform}|${accountId}|${dayKey}`;
-  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw));
-  return [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
+
 
 // ---------------------------------------------------------------------------
 // Notificaciones: visibles en el panel SIEMPRE; por Telegram SOLO
@@ -495,806 +524,160 @@ export async function maybeAlertQualityDiscards(
   }
 }
 
-// ---------------------------------------------------------------------------
-// Encolar publicación (lo que hace el botón Publicar y el Worker
-// automático): un job por plataforma, idempotente.
-// ---------------------------------------------------------------------------
-export async function enqueuePublishJobs(
-  db: D1Database,
-  clip: ClipRow,
-  accountIdByPlatform: Partial<Record<PanelPlatform, number>>,
-  title: string,
-  caption: string,
-  r2Key: string | null,
-  // Manual (2026-11-19, migración 0029): el job nace marcado
-  // manual=1 cuando lo encola "Publicar ahora" (desde la orden
-  // 09:25, 2026-11-21, el re-chequeo y la reserva aplican tope,
-  // piso 90 min y rolling TAMBIÉN a manuales); 0 si es
-  // automático.
-  manual = false,
-  // next_run_at del job nuevo (SPEC quitar-franjas v2,
-  // 2026-11-26): lo calcula tryEnqueueClipPublish — en
-  // automático es la última publicación + azar(90–180 min); en
-  // manual es null (corre en cuanto el ciclo lo toma); en manual
-  // PROGRAMADO es el instante pedido (ajustado al piso de 90 min
-  // si hace falta).
-  nextRunAtMs: number | null = null,
-  // Plataformas a encolar (regla 14:10 + programación): solo
-  // estas, no todas las del clip. Por defecto (sin pasarla),
-  // todas las del clip (compatibilidad). tryEnqueueClipPublish
-  // pasa solo la plataforma que pasó el gate, para que una
-  // plataforma que frena no reciba job por arrastre de otra que
-  // sí pasó.
-  platforms?: PanelPlatform[],
-  // Republicación explícita (P0 #5, auditoría #11): si el job
-  // con la key base ya está `posted`, el clip ya salió hoy en
-  // esta plataforma y un nuevo enqueue es una REPUBLICACIÓN:
-  // la key nueva lleva el sufijo |repubN (se prueba repub1,
-  // repub2... hasta encontrar una key libre) para no chocar
-  // con la UNIQUE. Sin este flag, un job `posted` se devuelve
-  // tal cual (dedup: no se publica dos veces por accidente).
-  republish = false,
-  // Día (YYYY-MM-DD Santiago) de la key de idempotencia. Por
-  // defecto, hoy. tryEnqueueClipPublish pasa el día del instante
-  // de referencia (el programado, si se agenda a futuro): la key
-  // pertenece al día de la PUBLICACIÓN, no al del enqueue, para
-  // que dos enqueues del mismo clip para el mismo día colisionen
-  // como deben (dedup) y una republicación use el sufijo |repubN
-  // del día correcto.
-  dayKey?: string,
-  // Salida opcional de motivos bloqueados (F1.4, spec 2026-11-24):
-  // si un revive se niega por tope de reintentos, el motivo se
-  // añade aquí (sin el prefijo "<platform>: ", que lo pone el
-  // llamador al volcarlo a `blocked`).
-  blockedOut?: string[],
-): Promise<JobRow[]> {
-  const created: JobRow[] = [];
-  const day = dayKey ?? santiagoDayKey();
-  // DOS COLAS (0019): el job guarda el idioma del clip. Es lo que
-  // permite contar los topes por plataforma+idioma (ver POST
-  // /publish) y lo que el Worker usa para no cruzar idiomas al
-  // resolver credenciales (ver publish/index.ts).
-  const language = clipLanguage(clip);
-  // A2: los cambios de publish_states de todas las plataformas se
-  // aplican en UN solo UPDATE al final (updateClipPublishStates),
-  // no uno por plataforma. El finally cubre el caso de que el bucle
-  // falle a mitad: los jobs ya creados quedan con su estado.
-  const publishPatches: Array<{
-    platform: PanelPlatform;
-    patch: Partial<PlatformPublishEntry> & { state: PlatformPublishEntry["state"] };
-  }> = [];
-  try {
-  for (const platform of platforms ?? parsePlatforms(clip.platforms)) {
-    const accountId = accountIdByPlatform[platform] ?? 0;
-    let key = await idempotencyKey(clip.id, platform, accountId, day);
-    let existing = await db
-      .prepare("SELECT * FROM jobs WHERE tenant_id = ? AND idempotency_key = ? AND state IN ('scheduled','processing','posted','draft','failed')")
-      .bind(clip.tenant_id, key)
-      .first<JobRow>();
-    // P0 #5 (|repubN): si el job con la key base ya está `posted`
-    // y esto es una republicación explícita, la key base chocaría
-    // con la UNIQUE. Se prueba |repub1, |repub2... hasta encontrar
-    // una key libre (el job nuevo es una publicación nueva, no un
-    // duplicado del que ya salió).
-    if (existing && existing.state === "posted" && republish) {
-      for (let n = 1; n <= 10; n++) {
-        const repubKey = await idempotencyKey(clip.id, platform, accountId, `${day}|repub${n}`);
-        const repubExisting = await db
-          .prepare("SELECT * FROM jobs WHERE tenant_id = ? AND idempotency_key = ? AND state IN ('scheduled','processing','posted','draft','failed')")
-          .bind(clip.tenant_id, repubKey)
-          .first<JobRow>();
-        if (!repubExisting) {
-          key = repubKey;
-          existing = null;
-          break;
-        }
-      }
-    }
-    if (existing) {
-      // Re-publicar un job en draft/failed lo re-encola en vez de
-      // insertar un duplicado con el mismo idempotency_key (eso
-      // reventaba POST /publish con 500 por la UNIQUE).
-      if (existing.state === "draft" || existing.state === "failed") {
-        // F1.4 (spec 2026-11-24): el revive NO toca `attempts`
-        // (conserva el valor guardado: el UPDATE anterior lo
-        // ponía a 0 y borraba el conteo de reintentos del día,
-        // burlando el tope de F2.5). Y si el job ya agotó sus 3
-        // reintentos hoy, no se revive: queda en draft y el
-        // llamador lo cuenta como bloqueado con el motivo de tope.
-        if (retriesToday(existing, day) >= MAX_RETRIES_PER_DAY) {
-          blockedOut?.push(`tope de reintentos por hoy: ${retriesToday(existing, day)}/${MAX_RETRIES_PER_DAY}`);
-          continue;
-        }
-        await db
-          .prepare(
-            "UPDATE jobs SET state = 'scheduled', api_account_id = ?, title = ?, caption = ?, r2_key = ?, retryable = 1, last_error = NULL, next_run_at = ?, updated_at = ?, run_token = ?, slot_day = ?, manual = ? WHERE id = ? AND tenant_id = ?",
-          )
-          .bind(accountId || null, title, caption, r2Key, nowMs(), nowMs(), null, null, manual ? 1 : 0, existing.id, clip.tenant_id)
-          .run();
-        const row = await db.prepare("SELECT * FROM jobs WHERE id = ? AND tenant_id = ?").bind(existing.id, clip.tenant_id).first<JobRow>();
-        if (row) created.push(row);
-        publishPatches.push({
-          platform,
-          patch: {
-            state: "programado",
-            scheduledFor: new Date().toISOString(),
-            note: "En cola de publicación automática.",
-          },
-        });
-        continue;
-      }
-      created.push(existing);
-      continue;
-    }
-    const res = await db
-      .prepare(
-        "INSERT INTO jobs (tenant_id, kind, clip_id, platform, api_account_id, state, idempotency_key, title, caption, r2_key, language, attempts, retryable, next_run_at, created_at, updated_at, manual) " +
-          "VALUES (?, 'publish', ?, ?, ?, 'scheduled', ?, ?, ?, ?, ?, 0, 1, ?, ?, ?, ?)",
-      )
-      .bind(clip.tenant_id, clip.id, platform, accountId || null, key, title, caption, r2Key, language, nextRunAtMs, nowMs(), nowMs(), manual ? 1 : 0)
-      .run();
-    const row = await db.prepare("SELECT * FROM jobs WHERE id = ? AND tenant_id = ?").bind(res.meta.last_row_id, clip.tenant_id).first<JobRow>();
-    if (row) created.push(row);
-    publishPatches.push({
-      platform,
-      patch: {
-        state: "programado",
-        scheduledFor: new Date().toISOString(),
-        note: "En cola de publicación automática.",
-      },
-    });
-  }
-  } finally {
-    // El estado de publicación es un espejo: si falla, los jobs ya
-    // están creados y el llamador lo verá; nunca rompe el enqueue.
-    if (publishPatches.length > 0) {
-      await updateClipPublishStates(db, clip.id, publishPatches, clip.tenant_id).catch(() => undefined);
-    }
-  }
-  return created;
-}
 
-// ---------------------------------------------------------------------------
-// CUENTAS VINCULADAS (regla del usuario 2026-11-21 14:10: "a las
-// cuentas que tenga vinculadas le subes vídeos"). Al publicar para
-// un tenant, se publica en TODAS sus cuentas vinculadas (conectadas
-// y verificadas) en el idioma del clip, no en un subconjunto fijo:
-// las plataformas destino se resuelven desde las cuentas vinculadas
-// del tenant en ese idioma (verify_ok=1 y credencial), no desde una
-// lista fija. La cuenta de Meta sirve a Instagram y a Facebook.
-// ---------------------------------------------------------------------------
-export async function linkedPlatforms(
-  db: D1Database,
-  tenant: Tenant,
-  language: string,
-): Promise<PanelPlatform[]> {
-  const out: PanelPlatform[] = [];
-  const ready = async (platform: string): Promise<boolean> => {
-    const acc = await getApiAccountByPlatform(db, tenant, platform, language);
-    return !!acc && acc.verify_ok === 1 && !!(acc.credential_enc || acc.credential);
-  };
-  if (await ready("youtube")) out.push("youtube_shorts");
-  if (await ready("tiktok")) out.push("tiktok");
-  if (await ready("meta")) out.push("instagram_reels", "facebook_reels");
-  return out;
-}
 
-// ---------------------------------------------------------------------------
-// Encolar publicación con gates (lo que hace el botón Publicar).
-// Es EL MISMO camino para el botón y para el auto-enqueue: la
-// resolución de cuentas por plataforma+idioma, los topes, el
-// espaciamiento, el SEO y el resto de publishGate se evalúan aquí,
-// con los contadores frescos. Cada plataforma que frena queda en
-// `blocked` con el motivo LITERAL del gate y se registra en
-// clip_events (y, si lo pide el llamador, también en
-// worker_events): ningún freno es silencioso.
-// ---------------------------------------------------------------------------
-export interface EnqueuePublishResult {
-  jobs: JobRow[];
-  blocked: string[];
-  /** Frenos que se SALTARON por publicar a mano (2026-11-19):
-   *  un motivo por plataforma ("tope diario..." /
-   *  "espaciamiento..."). Vacío si no se saltó nada o si el
-   *  enqueue fue automático. El front lo muestra como aviso. */
-  warnings: string[];
-  /** Instante programado EFECTIVO (ms epoch): el pedido, o el
-   *  ajustado hacia adelante si violaba el piso de 90 min (SPEC
-   *  quitar-franjas v2). null si no se programó a futuro. El
-   *  endpoint lo devuelve para informar el ajuste. */
-  scheduledForMs?: number | null;
-}
 
 // ---------------------------------------------------------------------------
 // Proyección rolling (B3), tope diario proyectado (B3.6) y ancla de
-// 24 h (D2) — spec 2026-11-27. Un job no nace para rebotar en
-// ejecución: el planificador proyecta lo que habrá publicado o
-// programado cuando llegue su hora, y si no cabe, no se crea.
+// 24 h (D2) — spec 2026-11-27: viven en floor.ts desde 2026-11-30
+// noche (extracción de jobs.ts, sin cambiar comportamiento). Aquí
+// solo queda el re-export de los topes (single-source en limits.ts).
 // ---------------------------------------------------------------------------
 
 /** Tope rolling 24 h vigente para una plataforma (mismo cálculo
- *  que el gate: YouTube usa su propio tope). */
-function rollingMaxFor(platform: PanelPlatform, eff: EffectiveSettings): number {
-  return platform === "youtube_shorts"
-    ? (eff.rolling_24h_max_youtube ?? eff.rolling_24h_max)
-    : eff.rolling_24h_max;
+ *  que el gate: YouTube usa su propio tope). Vive en limits.ts
+ *  (single-source desde 2026-11-30 noche: gate.ts lo necesita y
+ *  no puede importar de jobs.ts por el ciclo jobs→gate); aquí
+ *  se re-exporta por compatibilidad con los importadores
+ *  existentes. */
+export { rollingMaxFor, sabiasQueRollingMaxFor };
+
+// ---------------------------------------------------------------------------
+// Auto-enqueue de "SABÍAS QUE" (0046, orden del usuario 2026-11-30
+// 13:02: los "sabías que" se publican SOLOS cuando están listos y
+// verificados — reemplaza la regla anterior de sí por pieza).
+// Detrás del ajuste sabias_que_auto_publish (default true cuando
+// el módulo se activa): apagado, no hace nada. Encendido, cada
+// ciclo toma los "sabías que" en estado `listo` (ordenados por su
+// propio score DESC, como la lista del panel) y encola solos los
+// que tienen verificación plano por plano APROBADA, pasando
+// EXACTAMENTE por tryEnqueueSabiasQuePublish — el mismo publishGate
+// que el botón Encolar, con los topes PROPIOS de la cola (rolling
+// 24 h 5, plan/techo diario por plataforma (5 en todas, CUOTAS
+// 2026-11-30 13:18), SEO 80, viralidad 45, piso 90 min, 15 min entre
+// plataformas, día libre, pausa por spam, calentamiento). Sin verificación aprobada NO se encola
+// nunca (aunque esté en `listo`): esa es la guarda que sustituye
+// al sí por pieza. Tampoco se tocan `borrador` ni `en_revision`:
+// el descubridor sigue metiendo candidatos en `borrador` y solo el
+// humano los lleva a `listo` (guion + verificación obligatorios).
+// Los contadores son de la cola "sabías que": un clip publicado no
+// quita ni da cupo aquí, ni viceversa (REGLA 2026-11-30 11:43). El
+// escalonado 90–180 min entre publicaciones lo aplica el
+// re-chequeo en ejecución (retry "min90"): los jobs nacen con
+// next_run_at NULL como un manual inmediato y, si al vencer
+// publicarían a menos de 90 min de la anterior en esa plataforma,
+// se reprograman a última + azar(90–180). Cada auto-enqueue queda
+// en worker_events (kind "sabias_que"); los frenos ya los registra
+// tryEnqueueSabiasQuePublish con su motivo literal. Como el
+// auto-enqueue de clips, un fallo aquí nunca tumba el ciclo.
+// Se llama en runWorkerCycle DESPUÉS del auto-enqueue de clips y
+// ANTES de procesar los jobs, para que lo encolado en este ciclo
+// ya se ejecute en este mismo ciclo.
+// ---------------------------------------------------------------------------
+export interface AutoEnqueueSabiasQueResult {
+  enabled: boolean;
+  considered: number;
+  enqueued: number;
+  blocked: number;
 }
 
-/** Marca de espera por rolling en jobs.last_error: la escribe
- *  applyPublishResult al reprogramar un job frenado por el tope
- *  rolling ("gate de publicación: tope rolling 24 h alcanzado:
- *  N/M en <platform> ..."). Es la prueba de que ese job YA esperó
- *  una vez por rolling (las esperas no tocan `attempts`, ver
- *  applyPublishResult, así que el contador no sirve aquí). */
-const ROLLING_WAIT_LAST_ERROR_LIKE = "%tope rolling 24 h%";
+/** Máx. "sabías que" encolados por ciclo (REGLA GENERAL 2026-11-30
+ *  13:24, volumen máximo sin baneo): 5, el tope diario por
+ *  plataforma/cuenta (CUOTAS 13:18). Antes era 3 — el mismo piso
+ *  que el mínimo diario — y un solo ciclo no podía llenar una
+ *  plataforma hasta su tope: con cola verificada suficiente el
+ *  ciclo debe apuntar al 5, no al 3. El gate sigue frenando por
+ *  plataforma (rolling 5, plan 5, espaciamiento 90–180 min), así
+ *  que el tope por ciclo nunca crea más de lo que cabe en el día.
+ *  OJO presupuesto de subrequests (~50/invocación, P0 27-11):
+ *  5 ítems × 4 plataformas es el peor caso de este pase; si el
+ *  ciclo volviera a chocar con "Too many subrequests", bajar de
+ *  nuevo a 3 NO cambia el volumen diario (el ciclo siguiente, 5
+ *  min después, encola el resto), solo retrasa el llenado. */
+const AUTO_ENQUEUE_MAX_SABIAS_QUE_PER_CYCLE = 5;
 
-/** Ventana rolling proyectada en un instante C: publicados con
- *  `updated_at` en (C-24 h, C] + programados/en curso con
- *  `next_run_at` en (C-24 h, C]. Un `next_run_at` NULL es "para
- *  ahora": cuenta (si `now` cae en la ventana) y su instante es
- *  `now`. Devuelve el conteo, su desglose, el instante más viejo
- *  de la ventana (V), para empujar a V+24 h, y cuántos programados
- *  se EXCLUYERON del conteo.
- *
- *  P0 (2026-11-27, romper el autobloqueo rolling): un job
- *  programado NO cuenta cuando ya esperó por rolling (su
- *  last_error lleva el motivo de rolling: se reprogramó a V+24 h
- *  y seguir contándolo bloquea para siempre la creación de jobs
- *  nuevos mientras el viejo espera — el caso IG 8/3 del 27-11)
- *  ni cuando está vencido tras haber rebotado (next_run_at <= now
- *  con last_error: ya tuvo su oportunidad y el ciclo lo
- *  re-ejecuta igual; contarlo además duplicaría el hueco). Un job
- *  vencido SIN last_error (fresco, aún no ejecutado) SÍ cuenta:
- *  va a publicar en el próximo ciclo (B3.5, sin regresión). El
- *  gate de ejecución sigue siendo el guardia real (solo cuenta
- *  posted), así que excluir de la PROYECCIÓN no viola ningún
- *  tope de plataforma: solo deja de negarse a crear jobs nuevos
- *  mientras los viejos esperan. */
-async function projectedRolling(
-  db: D1Database,
-  tenant: Tenant,
-  platform: PanelPlatform,
-  language: string,
-  candidate: number,
-  now: number,
-): Promise<{ count: number; posted: number; scheduled: number; oldest: number | null; excluded: number }> {
-  const from = candidate - 24 * 3600 * 1000;
-  const posted = await db.prepare(
-    "SELECT COUNT(*) AS n, MIN(updated_at) AS oldest_at FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND state = 'posted' AND updated_at > ? AND updated_at <= ?",
-  )
-    .bind(tenant, platform, language, from, candidate)
-    .first<{ n: number; oldest_at: number | null }>()
-    .catch(() => null);
-  const sched = await db.prepare(
-    "SELECT COUNT(*) AS n, MIN(next_run_at) AS oldest_at FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND state IN ('scheduled','processing') AND next_run_at > ? AND next_run_at <= ? AND (last_error IS NULL OR last_error NOT LIKE ?) AND (next_run_at > ? OR last_error IS NULL)",
-  )
-    .bind(tenant, platform, language, from, candidate, ROLLING_WAIT_LAST_ERROR_LIKE, now)
-    .first<{ n: number; oldest_at: number | null }>()
-    .catch(() => null);
-  const nullSched = await db.prepare(
-    "SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND state IN ('scheduled','processing') AND next_run_at IS NULL AND (last_error IS NULL OR last_error NOT LIKE ?)",
-  )
-    .bind(tenant, platform, language, ROLLING_WAIT_LAST_ERROR_LIKE)
-    .first<{ n: number }>()
-    .catch(() => null);
-  // Excluidos (para el motivo del panel: posted vs proyectado vs
-  // excluidos): el total de programados en la ventana sin los
-  // filtros de arriba, menos los que sí cuentan. Una lectura más
-  // por consulta; las lecturas no cuentan en la cuota D1.
-  const totalSched = await db.prepare(
-    "SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND state IN ('scheduled','processing') AND next_run_at > ? AND next_run_at <= ?",
-  )
-    .bind(tenant, platform, language, from, candidate)
-    .first<{ n: number }>()
-    .catch(() => null);
-  const totalNullSched = await db.prepare(
-    "SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND state IN ('scheduled','processing') AND next_run_at IS NULL",
-  )
-    .bind(tenant, platform, language)
-    .first<{ n: number }>()
-    .catch(() => null);
-  // Un NULL es "para ahora": solo cuenta si `now` cae en la
-  // ventana (el job publicará en el próximo ciclo, ~now).
-  const nullCounts = (nullSched?.n ?? 0) > 0 && candidate - now < 24 * 3600 * 1000;
-  const nullTotalCounts = (totalNullSched?.n ?? 0) > 0 && candidate - now < 24 * 3600 * 1000;
-  const postedN = posted?.n ?? 0;
-  const schedN = (sched?.n ?? 0) + (nullCounts ? (nullSched?.n ?? 0) : 0);
-  const totalSchedN = (totalSched?.n ?? 0) + (nullTotalCounts ? (totalNullSched?.n ?? 0) : 0);
-  const excluded = Math.max(0, totalSchedN - schedN);
-  const instants = [posted?.oldest_at ?? null, sched?.oldest_at ?? null, nullCounts ? now : null]
-    .filter((v): v is number => v !== null);
-  return { count: postedN + schedN, posted: postedN, scheduled: schedN, oldest: instants.length > 0 ? Math.min(...instants) : null, excluded };
-}
-
-/** Proyección B3 (spec 2026-11-27): empuja el candidato a V+24 h
- *  (V = instante más viejo de la ventana proyectada) mientras la
- *  ventana siga llena, máx 3 empujes. Un candidato empujado fuera
- *  del día actual de Santiago no se crea (no-derrame): el
- *  candidato INICIAL sí puede caer pasada la medianoche. Si no
- *  cabe, devuelve el motivo de bloqueo con el literal exacto del
- *  gate (el conteo es el de la evaluación que frenó la
- *  colocación: pre-empuje en el no-derrame, P(C') tras 3
- *  empujes). Si cabe, `projected` es P(C') para el gate. */
-async function projectRollingCandidate(
-  db: D1Database,
-  tenant: Tenant,
-  platform: PanelPlatform,
-  language: string,
-  candidate: number,
-  rollingMax: number,
-  now: number,
-): Promise<{ candidate: number; blocked: string | null; projected: number; posted: number; scheduled: number; excluded: number }> {
-  const todayKey = santiagoDayKeyMs(now);
-  let c = candidate;
-  for (let push = 0; push < 3; push++) {
-    const w = await projectedRolling(db, tenant, platform, language, c, now);
-    if (w.count < rollingMax) return { candidate: c, blocked: null, projected: w.count, posted: w.posted, scheduled: w.scheduled, excluded: w.excluded };
-    // Ventana llena: empujar a V+24 h. Sin V el conteo no puede
-    // bajar solo con el tiempo: no se crea.
-    if (w.oldest === null) {
-      return { candidate: c, blocked: `tope rolling 24 h alcanzado: ${w.count}/${rollingMax} en ${platform} (últimas 24 h)`, projected: w.count, posted: w.posted, scheduled: w.scheduled, excluded: w.excluded };
+export async function autoEnqueueSabiasQue(env: Env, tenant: Tenant): Promise<AutoEnqueueSabiasQueResult> {
+  const none: AutoEnqueueSabiasQueResult = { enabled: false, considered: 0, enqueued: 0, blocked: 0 };
+  try {
+    const settings = await getSettings(env.DB, tenant);
+    const eff = effectiveSettings(settings);
+    if (!eff.sabias_que_auto_publish) return none;
+    // A4: circuito 7500 — con la cuota agotada ni se mira la lista:
+    // cada intento escribiría eventos que morirían con 7500.
+    if (await checkQuotaBreaker(env.DB, tenant, Date.now())) {
+      return { enabled: true, considered: 0, enqueued: 0, blocked: 0 };
     }
-    const next = w.oldest + 24 * 3600 * 1000;
-    if (santiagoDayKeyMs(next) !== todayKey) {
-      // No-derrame: el empuje sacó el candidato del día actual;
-      // el conteo que frena es el de ANTES del empuje.
-      return { candidate: c, blocked: `tope rolling 24 h alcanzado: ${w.count}/${rollingMax} en ${platform} (últimas 24 h)`, projected: w.count, posted: w.posted, scheduled: w.scheduled, excluded: w.excluded };
+    // Solo `listo`, ordenados por score propio DESC (listSabiasQue
+    // ya ordena así: el mejor primero, sin medir al final).
+    let ready: SabiasQueRow[];
+    try {
+      ready = await listSabiasQue(env.DB, tenant, { estado: "listo" });
+    } catch (e) {
+      // Módulo sin instalar (migración 0046 sin aplicar): la tabla
+      // no existe y la auto-publicación simplemente no está activa.
+      // Sin evento: un fallo aquí escribiría en cada ciclo y
+      // rompería el silencio del ciclo (la revisión periódica solo
+      // escribe su marca; ver cycle-gate.test.ts).
+      if (e instanceof Error && /no such table: sabias_que/i.test(e.message)) return none;
+      throw e;
     }
-    c = next;
-  }
-  // Tras 3 empujes, una última evaluación en C'.
-  const w = await projectedRolling(db, tenant, platform, language, c, now);
-  if (w.count < rollingMax) return { candidate: c, blocked: null, projected: w.count, posted: w.posted, scheduled: w.scheduled, excluded: w.excluded };
-  return { candidate: c, blocked: `tope rolling 24 h alcanzado: ${w.count}/${rollingMax} en ${platform} (últimas 24 h)`, projected: w.count, posted: w.posted, scheduled: w.scheduled, excluded: w.excluded };
-}
-
-/** Tope diario proyectado B3.6 (spec 2026-11-27): publicados de
- *  hoy (posted_day = día del candidato) + programados/en curso
- *  con next_run_at en (now, C']. Si llega al techo o al plan, no
- *  se crea el job, con el literal exacto del gate (techo antes
- *  que plan, como el gate). */
-async function projectedDailyBlock(
-  db: D1Database,
-  tenant: Tenant,
-  platform: PanelPlatform,
-  language: string,
-  candidate: number,
-  now: number,
-  max: number,
-  plan: number,
-): Promise<string | null> {
-  const dayKey = santiagoDayKeyMs(candidate);
-  const posted = await db.prepare(
-    "SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND state = 'posted' AND posted_day = ?",
-  )
-    .bind(tenant, platform, language, dayKey)
-    .first<{ n: number }>()
-    .catch(() => null);
-  const sched = await db.prepare(
-    "SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND state IN ('scheduled','processing') AND next_run_at > ? AND next_run_at <= ?",
-  )
-    .bind(tenant, platform, language, now, candidate)
-    .first<{ n: number }>()
-    .catch(() => null);
-  const projected = (posted?.n ?? 0) + (sched?.n ?? 0);
-  if (projected >= max) return `tope diario alcanzado: ${projected}/${max} en ${platform}`;
-  if (projected >= plan) return `plan del día cubierto: ${projected}/${plan} en ${platform} (techo ${max})`;
-  return null;
-}
-
-/** Ancla D2 (orden del usuario 2026-11-27 06:43, ventana 24 h):
- *  el primer job del día del tenant se ancla a ~00:00 (inicio del
- *  día + azar 0–30 min), no deriva con el retardo 90–180 min desde
- *  la última subida de ayer. Solo rama automática (no manual ni
- *  programado). Si el día del candidato ya tiene algún job
- *  (publicado o programado, cualquier plataforma), no hay ancla.
- *  El ancla respeta el piso de 90 min desde la última subida y
- *  nunca cae en el pasado. */
-async function anchorFirstJobOfDay(
-  db: D1Database,
-  tenant: Tenant,
-  candidate: number,
-  lastPostedAtMs: number | null,
-  now: number,
-  rng: () => number,
-): Promise<number> {
-  const dayKey = santiagoDayKeyMs(candidate);
-  const dayStart = santiagoWallToUtcMs(dayKey, "00:00");
-  const dayEnd = dayStart + 24 * 3600 * 1000;
-  const postedToday = await db.prepare(
-    "SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND state = 'posted' AND posted_day = ?",
-  )
-    .bind(tenant, dayKey)
-    .first<{ n: number }>()
-    .catch(() => null);
-  if ((postedToday?.n ?? 0) > 0) return candidate;
-  const schedToday = await db.prepare(
-    "SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND state IN ('scheduled','processing') AND next_run_at >= ? AND next_run_at < ?",
-  )
-    .bind(tenant, dayStart, dayEnd)
-    .first<{ n: number }>()
-    .catch(() => null);
-  if ((schedToday?.n ?? 0) > 0) return candidate;
-  const jitter = Math.floor(rng() * 30) * 60 * 1000;
-  let anchored = dayStart + jitter;
-  if (lastPostedAtMs !== null) anchored = Math.max(anchored, lastPostedAtMs + MIN_PUBLISH_SPACING_MS);
-  anchored = Math.max(anchored, now);
-  return anchored;
-}
-export async function tryEnqueueClipPublish(
-  env: Env,
-  tenant: Tenant,
-  clip: ClipRow,
-  opts: {
-    actor?: string;
-    logToWorkerEvents?: boolean;
-    manual?: boolean;
-    /** Plataformas destino explícitas (override): si se pasan,
-     *  son las únicas que se encolan (cada una frena con motivo
-     *  si no hay cuenta vinculada en ese idioma). Si no se pasan,
-     *  las plataformas son la UNIÓN de las del clip y las de sus
-     *  cuentas vinculadas (regla 14:10). */
-    platforms?: PanelPlatform[];
-    /** Instante programado (ms epoch, ISO 8601 en el endpoint):
-     *  si viene y es futuro, los jobs nacen con next_run_at =
-     *  ese instante (ajustado al piso de 90 min si hace falta, ver
-     *  más abajo) y el gate se evalúa EN ESE INSTANTE (tope
-     *  diario, calentamiento y piso 90 min para ese día, lo mejor
-     *  que se pueda calcular al agendar; el re-chequeo del ciclo
-     *  vuelve a aplicar todo al ejecutar). Si no viene,
-     *  publicación inmediata (ahora). */
-    scheduledForMs?: number | null;
-    /** Republicación explícita (P0 #5, auditoría #11): publicar
-     *  DE NUEVO el mismo clip en la misma plataforma el mismo
-     *  día (la plataforma borró el vídeo). Solo salta la puerta
-     *  "mismo clip hoy"; el resto sigue frenando igual y el job
-     *  nuevo lleva la key con sufijo |repubN. */
-    republish?: boolean;
-    /** Generador de azar para el retardo 90–180 min (SPEC
-     *  quitar-franjas v2): Math.random() por defecto; los tests
-     *  pasan un RNG falso para probar determinísticamente. */
-    rng?: () => number;
-  } = {},
-): Promise<EnqueuePublishResult> {
-  const db = env.DB;
-  const actor = opts.actor ?? "usuario";
-  if (clip.archived) {
-    const reason = "clip archivado";
-    await logClipEvent(db, clip.id, "publicado", actor, `Publicación frenada: ${reason}.`, true, tenant);
-    if (opts.logToWorkerEvents) await logWorkerEvent(db, "auto_publish", `Clip #${clip.id} frenado: ${reason}.`, tenant);
-    return { jobs: [], blocked: [reason], warnings: [] };
-  }
-  const settings = await getSettings(db, tenant);
-  const eff = effectiveSettings(settings);
-  // DOS COLAS (0019): la cuenta se resuelve POR PLATAFORMA +
-  // IDIOMA DEL CLIP. Un clip en inglés solo puede salir por la
-  // cuenta en inglés; si no hay cuenta en ese idioma (o no
-  // tiene credencial verificada), la plataforma queda frenada
-  // con el motivo — NUNCA se publica en el canal del otro
-  // idioma y NUNCA se auto-crea una cuenta aquí.
-  const clipLang = clipLanguage(clip);
-  // Instante de referencia para el gate: si se programa a futuro,
-  // el gate se evalúa EN EL INSTANTE PROGRAMADO (tope diario,
-  // calentamiento y piso 90 min de ESE día); si no, ahora.
-  const now = nowMs();
-  const scheduledForMs = opts.scheduledForMs ?? null;
-  let refMs = scheduledForMs !== null && scheduledForMs > now ? scheduledForMs : now;
-  let refDayKey = santiagoDayKeyMs(refMs);
-  // PLATAFORMAS DESTINO (regla 14:10, 2026-11-21): por defecto la
-  // UNIÓN de las del clip y las de sus cuentas vinculadas en el
-  // idioma del clip (una cuenta vinculada que el clip no listaba
-  // también recibe el vídeo); un override explícito limita a esa
-  // lista. Una plataforma sin cuenta vinculada queda frenada con
-  // motivo por el gate (nunca se publica en el canal de otro
-  // idioma ni se auto-crea cuenta).
-  const linked = await linkedPlatforms(db, tenant, clipLang);
-  let targetPlatforms = opts.platforms
-    ? opts.platforms.filter((p): p is PanelPlatform => (PANEL_PLATFORMS as readonly string[]).includes(p))
-    : [...new Set([...parsePlatforms(clip.platforms), ...linked])];
-  // F1b.1 (spec 2026-11-24): un clip sellado como `publicado`
-  // vuelve a evaluarse para las plataformas vinculadas que le
-  // faltan respecto a su lista (linked − listed): se sigue
-  // adelante SOLO con esas. Si no le falta ninguna, "clip ya
-  // publicado" como hoy.
-  if (clip.status === "publicado") {
-    const listed = parsePlatforms(clip.platforms);
-    const missing = linked.filter((p) => !listed.includes(p));
-    const wanted = opts.platforms ? opts.platforms.filter((p) => missing.includes(p)) : missing;
-    if (wanted.length === 0) {
-      const reason = "clip ya publicado";
-      await logClipEvent(db, clip.id, "publicado", actor, `Publicación frenada: ${reason}.`, true, tenant);
-      if (opts.logToWorkerEvents) await logWorkerEvent(db, "auto_publish", `Clip #${clip.id} frenado: ${reason}.`, tenant);
-      return { jobs: [], blocked: [reason], warnings: [] };
-    }
-    targetPlatforms = wanted;
-  }
-  // Escalado de topes (0017): recálculo diario (no-op si ya se
-  // hizo hoy); el gate usa el estado guardado de cada cuenta.
-  await refreshAccountMaturity(db, tenant, eff).catch(() => undefined);
-  const accountIdByPlatform: Partial<Record<PanelPlatform, number>> = {};
-  const maturityByPlatform: Partial<Record<PanelPlatform, { limit: number; plan: number; stage: string }>> = {};
-  const accountLanguageByPlatform: Partial<Record<PanelPlatform, "es" | "en" | null>> = {};
-  const accountReadyByPlatform: Partial<Record<PanelPlatform, boolean>> = {};
-  const accountRowByPlatform: Partial<Record<PanelPlatform, { id: number }>> = {};
-  for (const p of targetPlatforms) {
-    const want = p === "youtube_shorts" ? "youtube" : p === "tiktok" ? "tiktok" : "meta";
-    const acc = await getApiAccountByPlatform(db, tenant, want, clipLang);
-    if (!acc) {
-      accountLanguageByPlatform[p] = null;
-      accountReadyByPlatform[p] = false;
-      continue;
-    }
-    accountRowByPlatform[p] = acc;
-    accountLanguageByPlatform[p] = acc.language === "en" ? "en" : "es";
-    const ready = acc.verify_ok === 1 && !!(acc.credential_enc || acc.credential);
-    accountReadyByPlatform[p] = ready;
-    if (ready) {
-      accountIdByPlatform[p] = acc.id;
-      // SPEC piso-3-por-dia v2 §4: la madurez se resuelve con la
-      // plataforma de panel (la fila Meta sirve a IG y FB).
-      const m = maturityOut(acc, eff, Date.now(), toApiPlatform(p));
-      maturityByPlatform[p] = { limit: m.effective_daily_limit, plan: m.effective_daily_plan, stage: m.stage };
-    }
-  }
-  // MANUAL PROGRAMADO (SPEC quitar-franjas v2): sin franjas, se
-  // acepta cualquier hora futura. Si la hora pedida viola el piso
-  // de 90 min de alguna plataforma (contra su última publicación
-  // o contra otro job ya agendado de la misma plataforma+idioma),
-  // se mueve hacia adelante al primer instante válido para TODAS
-  // las plataformas y se informa el ajuste en el resultado
-  // (scheduledForMs). Sin esto, el gate frenaría esa plataforma
-  // en refMs y la dejaría fuera.
-  let effectiveScheduledForMs = scheduledForMs;
-  if (scheduledForMs !== null && scheduledForMs > now) {
-    let floor = scheduledForMs;
-    for (const p of targetPlatforms) {
-      const lastP = await db.prepare(
-        "SELECT updated_at FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND state = 'posted' ORDER BY updated_at DESC LIMIT 1",
-      ).bind(tenant, p, clipLang).first<{ updated_at: number }>();
-      if (lastP?.updated_at) floor = Math.max(floor, lastP.updated_at + MIN_PUBLISH_SPACING_MS);
-      const pendP = await db.prepare(
-        "SELECT MAX(next_run_at) AS max_at FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND state = 'scheduled' AND next_run_at IS NOT NULL",
-      ).bind(tenant, p, clipLang).first<{ max_at: number | null }>();
-      if (pendP?.max_at) floor = Math.max(floor, pendP.max_at + MIN_PUBLISH_SPACING_MS);
-    }
-    effectiveScheduledForMs = floor;
-    refMs = effectiveScheduledForMs;
-    refDayKey = santiagoDayKeyMs(refMs);
-  }
-  // Gates por plataforma: la que frena queda pendiente con motivo.
-  // ORDEN (spec 2026-11-27, B3 + D2): primero el candidato C
-  // (con ancla D2 si es el primer job del día), luego la
-  // proyección rolling (B3) y el tope diario proyectado (B3.6), y
-  // SOLO entonces el gate, evaluado en refMs = C' con el conteo
-  // rolling proyectado. Así un job no nace para rebotar en
-  // ejecución: si no cabe, no se crea.
-  const jobs: JobRow[] = [];
-  const blocked: string[] = [];
-  const warnings: string[] = [];
-  const manual = opts.manual ?? false;
-  // (La puerta de calidad B4 ya no tiene aviso manual: desde el
-  // refuerzo del validador, 2026-11-21, un clip sin veredicto
-  // válido no se publica ni a mano, así que no hay "publicado
-  // pese a no tener veredicto" que avisar. El bloqueo queda en
-  // `blocked` por plataforma, con el motivo del gate.)
-  for (const platform of targetPlatforms) {
-    const seo = seoForPlatform(clip, platform);
-    const rng = opts.rng ?? Math.random;
-    // Última subida real (para el candidato y el ancla D2).
-    const lastPosted = await db
-      .prepare(
-        "SELECT updated_at FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND state = 'posted' ORDER BY updated_at DESC LIMIT 1",
-      )
-      .bind(tenant, platform, clipLang)
-      .first<{ updated_at: number }>();
-    const lastPostedAtMs = lastPosted?.updated_at ?? null;
-    // --- 1. Candidato C ---
-    let candidate: number;
-    if (effectiveScheduledForMs !== null && effectiveScheduledForMs > now) {
-      // Manual programado: el instante pedido (ya ajustado al
-      // piso de 90 min arriba).
-      candidate = effectiveScheduledForMs;
-    } else if (manual) {
-      // Manual inmediato: C = ahora (el job nace con
-      // next_run_at = null y corre en cuanto el ciclo lo toma).
-      candidate = now;
-    } else {
-      // Automático (SPEC quitar-franjas v2, opción A): última
-      // publicación + azar(90–180 min) de SU plataforma+idioma
-      // (nunca antes de ahora).
-      candidate = lastPostedAtMs !== null ? lastPostedAtMs + randomPublishDelayMs(rng) : now;
-      candidate = Math.max(candidate, now);
-      // D2: ancla del primer job del día a ~00:00.
-      candidate = await anchorFirstJobOfDay(db, tenant, candidate, lastPostedAtMs, now, rng);
-      // (1) Invariante del programador: no crear un job pendiente
-      // a menos de 90 min de otro pendiente de la misma
-      // plataforma+idioma.
-      const pending = await db.prepare(
-        "SELECT MAX(next_run_at) AS max_at FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND state = 'scheduled' AND next_run_at IS NOT NULL",
-      ).bind(tenant, platform, clipLang).first<{ max_at: number | null }>();
-      if (pending?.max_at) candidate = Math.max(candidate, pending.max_at + MIN_PUBLISH_SPACING_MS);
-      // (2) Escalonado entre plataformas del mismo clip en esta
-      // llamada: ≥15 min desde el último job creado aquí.
-      const lastCreatedAt = jobs.length > 0 ? jobs[jobs.length - 1]!.next_run_at : null;
-      if (lastCreatedAt) candidate = Math.max(candidate, lastCreatedAt + 15 * 60 * 1000);
-    }
-    // --- 2. Proyección rolling B3 ---
-    const proj = await projectRollingCandidate(db, tenant, platform, clipLang, candidate, rollingMaxFor(platform, eff), now);
-    if (proj.blocked) {
-      // P0 (2026-11-27): distinguir posted / proyectado /
-      // excluidos en el motivo: los excluidos son programados que
-      // ya esperaron por rolling o vencieron tras rebotar (ver
-      // projectedRolling) y ya NO bloquean la creación.
-      const excludedTxt = proj.excluded > 0 ? `; ${proj.excluded} excluidos: vencidos o reintentados por rolling` : "";
-      blocked.push(`${platform}: ${proj.blocked}`);
-      await logClipEvent(db, clip.id, "publicado", actor, `Publicación frenada en ${platform}: ${proj.blocked}. (proyectado: ${proj.posted} posted + ${proj.scheduled} programados${excludedTxt})`, true, tenant);
-      if (opts.logToWorkerEvents) {
-        await logWorkerEvent(db, "auto_publish", `Clip #${clip.id} frenado en ${platform}: ${proj.blocked}. (proyectado: ${proj.posted} posted + ${proj.scheduled} programados${excludedTxt})`, tenant);
+    let considered = 0;
+    let enqueued = 0;
+    let blocked = 0;
+    for (const sq of ready) {
+      if (considered >= AUTO_ENQUEUE_MAX_SABIAS_QUE_PER_CYCLE) break;
+      // GUARDA DE VERIFICACIÓN (orden 2026-11-30 13:02): solo
+      // `listo` CON verificación plano por plano aprobada se
+      // encola solo. Aprobar a `listo` ya exige guion y
+      // verificación no vacíos, pero aquí se comprueba de nuevo
+      // (fail-closed): un `listo` sin verificación nunca sale
+      // solo, venga de donde venga la fila.
+      if (!sq.verificacion || !sq.verificacion.trim()) {
+        await logWorkerEvent(
+          env.DB,
+          "sabias_que",
+          `Auto-enqueue: sabías que #${sq.id} frenado: está listo pero sin verificación plano por plano aprobada.`,
+          tenant,
+        ).catch(() => {});
+        continue;
       }
-      continue;
-    }
-    candidate = proj.candidate;
-    // --- 3. Tope diario proyectado B3.6 ---
-    const accountDailyLimit = maturityByPlatform[platform]?.limit ?? null;
-    const accountDailyPlan = maturityByPlatform[platform]?.plan ?? null;
-    const maxBase = platformMax(eff, toApiPlatform(platform));
-    const max = accountDailyLimit !== null ? Math.min(accountDailyLimit, maxBase) : maxBase;
-    const plan = effectiveDailyPlan(platform, settings, accountDailyLimit, accountDailyPlan);
-    const dailyBlock = await projectedDailyBlock(db, tenant, platform, clipLang, candidate, now, max, plan);
-    if (dailyBlock) {
-      blocked.push(`${platform}: ${dailyBlock}`);
-      await logClipEvent(db, clip.id, "publicado", actor, `Publicación frenada en ${platform}: ${dailyBlock}.`, true, tenant);
-      if (opts.logToWorkerEvents) {
-        await logWorkerEvent(db, "auto_publish", `Clip #${clip.id} frenado en ${platform}: ${dailyBlock}.`, tenant);
-      }
-      continue;
-    }
-    // --- 4. Gate, evaluado en refMs = C' ---
-    // Al programar a futuro, el día es el del instante
-    // programado, no hoy; la key de idempotencia pertenece al día
-    // de la PUBLICACIÓN, no al del enqueue.
-    refMs = candidate;
-    refDayKey = santiagoDayKeyMs(candidate);
-    // Topes POR plataforma+idioma (0019): solo cuentan las
-    // publicaciones de ESE DÍA en este idioma (jobs.language).
-    const publishedToday = await db
-      .prepare(
-        "SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND state = 'posted' AND posted_day = ?",
-      )
-      .bind(tenant, platform, clipLang, refDayKey)
-      .first<{ n: number }>();
-    const clipToday = await db
-      .prepare(
-        "SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND clip_id = ? AND platform = ? AND state = 'posted' AND posted_day = ?",
-      )
-      .bind(tenant, clip.id, platform, refDayKey)
-      .first<{ n: number }>();
-    // POSTED-EVER (F1, spec 2026-11-24): el mismo clip ya salió
-    // en ESTA plataforma otro día (sin filtro de día): el gate
-    // solo miraba posted_day=hoy y por eso el 102 se duplicó en
-    // TikTok. El `posted_day` del posted más reciente va al motivo.
-    const clipEver = await db
-      .prepare(
-        "SELECT posted_day FROM jobs WHERE tenant_id = ? AND clip_id = ? AND platform = ? AND state = 'posted' ORDER BY updated_at DESC LIMIT 1",
-      )
-      .bind(tenant, clip.id, platform)
-      .first<{ posted_day: string | null }>();
-    // MISMO CLIP EN OTRA PLATAFORMA (F2b, spec 2026-11-24):
-    // `state IN ('posted','processing')`, no solo posted: un
-    // hermano en `processing` cuenta como última subida del clip
-    // en otra plataforma (los grupos del ciclo se despachan en
-    // paralelo y cada uno reclama antes de re-chequear).
-    const clipOther = await db
-      .prepare(
-        "SELECT updated_at FROM jobs WHERE tenant_id = ? AND clip_id = ? AND platform <> ? AND state IN ('posted','processing') ORDER BY updated_at DESC LIMIT 1",
-      )
-      .bind(tenant, clip.id, platform)
-      .first<{ updated_at: number }>();
-    const accRow = accountRowByPlatform[platform];
-    const mat = maturityByPlatform[platform];
-    const gateCtx = {
-      clip,
-      seoScore: seo.score,
-      seoOverride: seo.override,
-      publishedToday: publishedToday?.n ?? 0,
-      lastPublishedAtMs: lastPostedAtMs,
-      streamerAllowed: true, // el permiso se verifica en el puente con streamers.yaml
-      settings,
-      accountDailyLimit,
-      accountDailyPlan,
-      // Calentamiento (reglas 2026-11-19): si la cuenta no es
-      // establecida, su tope de etapa frena TAMBIÉN a mano.
-      warmupDailyLimit: mat && mat.stage !== "establecida" ? mat.plan : null,
-      // Rolling PROYECTADO (B3): lo que habrá en la ventana
-      // cuando llegue C', no solo lo publicado hasta ahora.
-      publishedLast24h: proj.projected,
-      clipPublishedTodayOnPlatform: (clipToday?.n ?? 0) > 0,
-      clipPublishedEverOnPlatform: clipEver !== null,
-      clipLastPublishedOnPlatformDay: clipEver?.posted_day ?? null,
-      republish: opts.republish === true,
-      clipLastPublishedOtherPlatformMs: clipOther?.updated_at ?? null,
-      // Pausa por spam (48 h, settings account_pauses) y día
-      // libre semanal (determinista por cuenta+semana). Al
-      // programar a futuro, el día libre es el del instante
-      // programado.
-      pausedUntilMs: accRow ? accountPausedUntilMs(settings, accRow.id) : null,
-      isRestDay: accRow ? isRestDayEffective(`acc-${accRow.id}`, refMs, settings, accRow.id) : false,
-      nowMs: refMs,
-      accountLanguage: accountLanguageByPlatform[platform],
-      accountReady: accountReadyByPlatform[platform],
-      // Manual (2026-11-19 + orden 09:25 SIN AMONTONAR): ya NO
-      // salta tope ni piso 90 min; respeta todas las reglas
-      // anti-baneo igual que la automática.
-      manual,
-    };
-    const gate = publishGate(platform, gateCtx);
-    if (gate) {
-      blocked.push(`${platform}: ${gate}`);
-      await logClipEvent(db, clip.id, "publicado", actor, `Publicación frenada en ${platform}: ${gate}.`, true, tenant);
-      if (opts.logToWorkerEvents) {
-        await logWorkerEvent(db, "auto_publish", `Clip #${clip.id} frenado en ${platform}: ${gate}.`, tenant);
-      }
-      continue;
-    }
-    // P0 (2026-11-27, fallo abierto del juez): el gate pasó pero
-    // la calidad NO se midió (pendiente_revision con hard_pasa
-    // true). No es un aprobado: queda registrado en warnings (el
-    // panel lo muestra) y en clip_events / worker_events, con el
-    // motivo del juez tal cual lo guardó el cerebro.
-    const unmeasuredReason = qualityGateUnmeasured(clip);
-    if (unmeasuredReason !== null) {
-      const warn = `calidad no medida en ${platform}: ${unmeasuredReason} — publica por fallo abierto del juez`;
-      warnings.push(warn);
-      await logClipEvent(db, clip.id, "publicado", actor, warn, true, tenant);
-      if (opts.logToWorkerEvents) {
-        await logWorkerEvent(db, "auto_publish", `Clip #${clip.id}: ${warn}`, tenant);
+      considered++;
+      const r = await tryEnqueueSabiasQuePublish(env, tenant, sq, { actor: "worker", auto: true });
+      blocked += r.blocked.length;
+      if (r.jobs.length > 0) {
+        // El estado pasa a `en_cola` como en el botón Encolar:
+        // sin esto, maybeMarkSabiasQuePublished nunca lo marcaría
+        // `publicado` (exige en_cola) y el ciclo siguiente lo
+        // volvería a encolar (la idempotencia lo frenaría, pero
+        // el estado quedaría mal).
+        await setSabiasQueEstado(env.DB, sq.id, tenant, "en_cola").catch(() => undefined);
+        enqueued += r.jobs.length;
+        await logWorkerEvent(
+          env.DB,
+          "sabias_que",
+          `Auto-enqueue: sabías que #${sq.id} encolado en ${r.jobs.map((j) => j.platform).join(", ")} (listo + verificado).`,
+          tenant,
+        ).catch(() => {});
       }
     }
-    // --- 5. Crear el job ---
-    const title = clip.seo_title || clip.title;
-    const caption = clip.seo_description || clip.seo_title || clip.title;
-    // La key del MP4 vive en el clip desde la 0016 (la guarda el
-    // PUT /video); el fallback a jobs cubre clips subidos antes
-    // de ella. Sin key, el job nace sin r2_key y el Worker lo
-    // deja en draft ("el clip no tiene MP4 en R2").
-    const r2Key = clip.video_r2_key
-      ? { r2_key: clip.video_r2_key }
-      : await db
-          .prepare("SELECT r2_key FROM jobs WHERE clip_id = ? AND tenant_id = ? AND r2_key IS NOT NULL LIMIT 1")
-          .bind(clip.id, tenant)
-          .first<{ r2_key: string }>();
-    // next_run_at: el candidato proyectado C'. El manual inmediato
-    // nace con null (corre en cuanto el ciclo lo toma); el manual
-    // PROGRAMADO, con el instante pedido (o su empuje por B3, si
-    // el tope rolling lo movió). Solo se encola ESTA plataforma
-    // (la que pasó el gate): enqueuePublishJobs ya no re-encola
-    // todas las del clip.
-    let nextRunAt: number | null;
-    if (effectiveScheduledForMs !== null && effectiveScheduledForMs > now) {
-      nextRunAt = candidate;
-    } else if (manual) {
-      nextRunAt = null;
-    } else {
-      nextRunAt = candidate;
-    }
-    const blockedOut: string[] = [];
-    jobs.push(...(await enqueuePublishJobs(db, clip, accountIdByPlatform, title, caption, r2Key?.r2_key ?? null, manual, nextRunAt, [platform], opts.republish === true, refDayKey, blockedOut)));
-    // F1.4: un revive negado por tope de reintentos cuenta como
-    // bloqueado con el motivo de tope (con el prefijo de la
-    // plataforma, como los frenos del gate).
-    for (const b of blockedOut) blocked.push(`${platform}: ${b}`);
+    return { enabled: true, considered, enqueued, blocked };
+  } catch (e) {
+    // Que el auto-enqueue falle nunca tumba el ciclo ni la cola.
+    await logWorkerEvent(
+      env.DB,
+      "sabias_que",
+      `Auto-enqueue de sabías que falló: ${e instanceof Error ? e.message : String(e)}`,
+      tenant,
+    ).catch(() => {});
+    return { enabled: true, considered: 0, enqueued: 0, blocked: 0 };
   }
-  // Cada plataforma que pasó el gate encoló solo su job (ya no hay
-  // duplicados por re-encolar todas en cada llamada); el dedup
-  // queda por seguridad.
-  const seen = new Set<number>();
-  const uniqueJobs = jobs.filter((j) => (seen.has(j.id) ? false : (seen.add(j.id), true)));
-  return { jobs: uniqueJobs, blocked, warnings, scheduledForMs: effectiveScheduledForMs };
 }
 
 // ---------------------------------------------------------------------------
 // Auto-enqueue de tops medidos (2026-11-19, auto-boost).
-// Detrás del ajuste auto_publish_top (default OFF, en Ajustes): sin
-// encenderlo, esto no hace nada. Cuando está encendido, toma la Cola
+// Detrás del ajuste auto_publish_top (default ON desde 2026-11-30
+// noche, decisión del usuario; se apaga en Ajustes): apagado, esto
+// no hace nada. Cuando está encendido, toma la Cola
 // ya ordenada con el boost por tops medidos y encola solos los
 // primeros clips sin job publish vigente (máx. 3 por ciclo), pasando
 // EXACTAMENTE el mismo publishGate que el botón Publicar (vía
@@ -2061,6 +1444,20 @@ export async function markPosted(db: D1Database, job: JobRow, platformId: string
   if (job.clip_id && job.platform) {
     await stampCampaignSubmissionPosted(db, job.tenant_id, job.clip_id, job.platform, evidenceUrl, postedAtMs).catch(() => 0);
   }
+  // 0046: cierre del "sabías que": si este posted completa todas
+  // sus plataformas, el estado pasa a publicado.
+  if (job.sabias_que_id) {
+    await logWorkerEvent(db, "sabias_que", `Sabías que #${job.sabias_que_id} publicado en ${job.platform}: ${evidenceUrl}`, job.tenant_id).catch(() => undefined);
+    await maybeMarkSabiasQuePublished(db, job.sabias_que_id, job.tenant_id);
+  }
+}
+
+/** Etiqueta legible de un job para los avisos (0046): los jobs de
+ *  "sabías que" no tienen clip_id y el "#?" no dice nada. */
+export function jobLabel(job: JobRow): string {
+  if (job.clip_id) return `clip #${job.clip_id}`;
+  if (job.sabias_que_id) return `sabías que #${job.sabias_que_id}`;
+  return `job #${job.id}`;
 }
 
 export async function markFailed(db: D1Database, job: JobRow, reason: string, retryable: boolean, env?: Env): Promise<void> {
@@ -2125,7 +1522,7 @@ export async function markFailed(db: D1Database, job: JobRow, reason: string, re
   await notify(db, {
     kind: "failed",
     clipId: job.clip_id,
-    message: `Falló la subida en ${job.platform ?? job.kind} (clip #${job.clip_id ?? "?"}): ${reason}. Revisar en Tracking.`,
+    message: `Falló la subida en ${job.platform ?? job.kind} (${jobLabel(job)}): ${reason}. Revisar en Tracking.`,
   }, job.tenant_id, env);
 }
 
@@ -2144,7 +1541,7 @@ export async function markDraft(db: D1Database, job: JobRow, reason: string, env
   await notify(db, {
     kind: "info",
     clipId: job.clip_id,
-    message: `Borrador en ${job.platform ?? job.kind} (clip #${job.clip_id ?? "?"}): ${reason}`,
+    message: `Borrador en ${job.platform ?? job.kind} (${jobLabel(job)}): ${reason}`,
   }, job.tenant_id, env);
 }
 
@@ -2305,11 +1702,19 @@ export async function runWorkerCycle(
   // isWorkerRunning — es el único punto donde /parar lo detiene —
   // y ANTES de procesar los jobs, para que lo encolado en este
   // ciclo ya se ejecute en este mismo ciclo. Detrás del ajuste
-  // auto_publish_top (default OFF): apagado, no hace nada. Con el
+  // auto_publish_top (default ON desde 2026-11-30 noche): apagado, no hace nada. Con el
   // freno de presupuesto activo, no se crea ningún job masivo:
   // el ciclo solo termina lo que ya estaba encolado.
   const auto = guard.shouldWrite("bulk-job")
     ? await autoEnqueueTopClips(env, tenant).catch(() => ({ enabled: false, considered: 0, enqueued: 0, blocked: 0 }))
+    : { enabled: false, considered: 0, enqueued: 0, blocked: 0 };
+  // Auto-enqueue de "SABÍAS QUE" (0046, orden 2026-11-30 13:02):
+  // DESPUÉS del de clips y ANTES de procesar los jobs, con el
+  // mismo freno de presupuesto: solo los `listo` con verificación
+  // plano por plano aprobada, con sus topes propios. Detrás de
+  // sabias_que_auto_publish (default true); apagado, no hace nada.
+  const sqAuto = guard.shouldWrite("bulk-job")
+    ? await autoEnqueueSabiasQue(env, tenant).catch(() => ({ enabled: false, considered: 0, enqueued: 0, blocked: 0 }))
     : { enabled: false, considered: 0, enqueued: 0, blocked: 0 };
   // Escalado de topes (0017): el recálculo de madurez corre como
   // mucho UNA vez al día por cuenta (maturity_checked_day); el resto
@@ -2463,7 +1868,7 @@ export async function runWorkerCycle(
       // runEngagement ya registra su propio fallo.
     }
   }
-  return { ran: true, processed, stalled: stalled.length, autoEnqueued: auto.enqueued, gate, retention };
+  return { ran: true, processed, stalled: stalled.length, autoEnqueued: auto.enqueued + sqAuto.enqueued, gate, retention };
 }
 
 /** B2.5 (spec 2026-11-27): un job que lleva >24 h esperando deja
@@ -2559,7 +1964,7 @@ export async function applyPublishResult(env: Env, db: D1Database, job: JobRow, 
         [r.reason ?? "captcha", nowMs()],
       );
       if (!changed) break;
-      await notify(db, { kind: "captcha", clipId: job.clip_id, message: `TikTok pide captcha (clip #${job.clip_id ?? "?"}): ${r.reason ?? ""} Resuélvelo en el navegador y el job se retoma solo.` }, job.tenant_id, env);
+      await notify(db, { kind: "captcha", clipId: job.clip_id, message: `TikTok pide captcha (${jobLabel(job)}): ${r.reason ?? ""} Resuélvelo en el navegador y el job se retoma solo.` }, job.tenant_id, env);
       break;
     }
     case "error":

@@ -105,7 +105,7 @@ describe("publicación manual: los frenos TAMBIÉN frenan (orden 09:25, SIN AMON
 
 describe("rateLimitGate: el aviso del freno saltado", () => {
   test("tope lleno → devuelve el motivo; sin freno → null", () => {
-    expect(rateLimitGate("youtube_shorts", gateCtx({ publishedToday: 6 }))).toMatch(/tope diario alcanzado: 6\/6/);
+    expect(rateLimitGate("youtube_shorts", gateCtx({ publishedToday: 5 }))).toMatch(/tope diario alcanzado: 5\/5/);
     expect(rateLimitGate("youtube_shorts", gateCtx({ publishedToday: 0 }))).toBeNull();
   });
 

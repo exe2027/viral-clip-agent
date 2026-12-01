@@ -35,6 +35,16 @@ const CLIP_KEY_RE = /^clips\/[a-z]+\/\d+\//;
 /** Prefijo válido de una key de marca de agua (tenant). */
 export const WATERMARK_KEY_RE = /^watermarks\/[a-z]+\//;
 
+/** Key R2 del MP4 de un "sabías que" (0046): mismo bucket y mismo
+ *  patrón que los clips, con prefijo sabias_que para no mezclar. */
+export function r2KeyForSabiasQue(sabiasQueId: number, filename: string, tenant: Tenant): string {
+  const safe = filename.replace(/[^A-Za-z0-9._-]/g, "_");
+  const rand = [...crypto.getRandomValues(new Uint8Array(8))]
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+  return `sabias_que/${tenant}/${sabiasQueId}/${rand}_${safe}`;
+}
+
 export function r2KeyForClip(clipId: number, filename: string, tenant: Tenant): string {
   const safe = filename.replace(/[^A-Za-z0-9._-]/g, "_");
   // 64 bits aleatorios por subida: la key no se puede adivinar

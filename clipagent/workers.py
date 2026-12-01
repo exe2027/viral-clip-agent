@@ -89,15 +89,23 @@ def step_compute_requirements():
 #: Reintento de un clip retenido por la política (límites, horario).
 RETAINED_RETRY_S = 24 * 3600
 #: Duración de un clip cortado a partir de un pico.
-#: REGLAS 2026-11-18 (usuario): 60 s es el TOPE DURO, no la duración;
-#: el objetivo es 40 s (20 s pre-roll + 20 s tras el pico).
+#: REGLAS 2026-11-18 (usuario): 60 s es el TOPE DURO, no la duración.
+#: REGLA 2026-11-30 (usuario): el clip NO dura siempre lo mismo —
+#: ventana VARIABLE [pico-20, pico+40]: inicio fijo 20 s antes del
+#: pico y fin cuando se acaba el hype (fin del burst de chat), con
+#: tope pico+40 (ver clipagent/clip_window.py). Un hype corto da
+#: un clip corto; un hype largo se corta en 60 s.
 #: La regla 40-60 / 25-35 fue ELIMINADA por el usuario el
 #: 2026-11-21 08:47 ("para siempre, en todo el canal"): no hay
 #: mínimo ni rango prohibido, solo el tope de 60 s (P0 #6).
 #: CLIP_MIN_DURATION_S se eliminó con ella; la duración pedida
 #: solo se recorta al tope (ver _cut_peaks).
+#: CLIP_DURATION_S queda como FALLBACK (40 s) cuando no se conoce
+#: el fin del hype (p. ej. corte manual sin chat); el flujo normal
+#: usa la duración variable por pico (clip_duration_s).
 CLIP_PRE_S = 20             # empieza 20 s antes del pico
-CLIP_DURATION_S = 40        # objetivo: 40 s por clip
+CLIP_DURATION_S = 40        # fallback: 40 s por clip sin fin de hype conocido
+CLIP_POST_MAX_S = 40        # tope tras el pico (ver clip_window)
 CLIP_MAX_DURATION_S = 60    # tope duro: ningún clip por encima de 60 s
 
 
@@ -176,10 +184,16 @@ def detect_peaks(chat_path, top_n=5, lang="both"):
     selected = [(p[0], p[1], p[2]) for p in kept]
     _peak_cat = {(p[0]): (p[3], p[4], p[5]) for p in kept}
     peaks = []
+    from .clip_window import clip_window_for_peak, hype_end_from_chat
     for peak_ts, score, multiple in selected:
         viral = score_clip(detail[peak_ts], multiple,
                            rank=rank_map.get(peak_ts))
         d = detail[peak_ts]
+        # Duración VARIABLE (regla 2026-11-30): inicio fijo pico-20
+        # y fin cuando se acaba el hype del chat, tope pico+40.
+        # Sin fin de hype detectable, el tope (60 s totales).
+        _hype_end = hype_end_from_chat(scores, detail, peak_ts)
+        _window = clip_window_for_peak(peak_ts, hype_end_ts=_hype_end)
         cat, game, streamer = _peak_cat.get(peak_ts, (None, None, None))
         # Puerta de render PRE-CORTE (regla del usuario 2026-11-18):
         # el pico solo se corta si ya pasa las puertas con el paquete
@@ -249,6 +263,12 @@ def detect_peaks(chat_path, top_n=5, lang="both"):
             "hype_ratio": d.get("hype_ratio"),
             "hype_velocity_z": d.get("hype_velocity_z"),
             "hype_components": d.get("hype_components"),
+            # Duración VARIABLE (regla 2026-11-30): el clip dura lo
+            # que dure el momento tras el pico (tope pico+40).
+            # advance_pipeline la usa para el job de corte.
+            "hype_end_ts": _window["hype_end_ts"],
+            "clip_duration_s": _window["duration"],
+            "clip_capped": _window["capped"],
         })
     return {
         "peaks": peaks,
@@ -1210,9 +1230,13 @@ def advance_pipeline(store, job, result, cfg=None):
             start = max(0.0, float(peak["start"]) - CLIP_PRE_S)
             # Regla 2026-11-21 08:47 (P0 #6): la duración 40-60 /
             # 25-35 fue eliminada; solo queda el tope duro de 60 s.
-            # La duración pedida solo se recorta al tope, nunca se
-            # alarga hasta 40.
-            dur = float(payload.get("duration", CLIP_DURATION_S))
+            # Regla 2026-11-30: duración VARIABLE por pico — el
+            # clip dura lo que dure el momento (clip_duration_s,
+            # medido en detect_peaks del fin del burst de chat);
+            # sin ella, el fallback del payload (40 s). La duración
+            # pedida solo se recorta al tope, nunca se alarga.
+            dur = float(peak.get("clip_duration_s")
+                        or payload.get("duration", CLIP_DURATION_S))
             dur = min(CLIP_MAX_DURATION_S, dur)
             out = os.path.join(clips_dir, f"clip_{i:02d}.mp4")
             p = dict(payload)

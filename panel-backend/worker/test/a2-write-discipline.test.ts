@@ -313,15 +313,21 @@ describe("contadores agregados (A2, migración 0034)", () => {
   test("muestreo horario: +30 min no suma, +61 min suma 1", async () => {
     const { d1 } = makeDb();
     const msg = "Clip #102 frenado en tiktok: tope diario alcanzado.";
-    await recordEventCounter(d1, "worker_events", "sebastian", "auto_publish", msg, NOW, NOW);
-    await recordEventCounter(d1, "worker_events", "sebastian", "auto_publish", msg, NOW, NOW + 30 * MIN);
+    // Base 2 h dentro de la ventana de 6 h: con NOW = Date.now()
+    // el +61 min podía cruzar el borde de ventana y abrir OTRO
+    // contador (count 1 en la ventana nueva) en vez de sumar en
+    // este — fallo por el reloj (~17% de las corridas: NOW a menos
+    // de 61 min del borde), no del código.
+    const base = eventWindowStart(NOW) + 2 * HOUR;
+    await recordEventCounter(d1, "worker_events", "sebastian", "auto_publish", msg, base, base);
+    await recordEventCounter(d1, "worker_events", "sebastian", "auto_publish", msg, base, base + 30 * MIN);
     let rows = await listEventCounters(d1, "sebastian", 0);
     expect(rows).toHaveLength(1);
     expect(rows[0]?.count).toBe(1);
-    await recordEventCounter(d1, "worker_events", "sebastian", "auto_publish", msg, NOW, NOW + 61 * MIN);
+    await recordEventCounter(d1, "worker_events", "sebastian", "auto_publish", msg, base, base + 61 * MIN);
     rows = await listEventCounters(d1, "sebastian", 0);
     expect(rows[0]?.count).toBe(2);
-    expect(rows[0]?.last_at).toBe(NOW + 61 * MIN);
+    expect(rows[0]?.last_at).toBe(base + 61 * MIN);
   });
 
   test("ventana nueva: el recordatorio abre otro contador", async () => {

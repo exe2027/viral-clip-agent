@@ -1200,12 +1200,15 @@ describe("Piso 3/día: pase del piso en autoEnqueueTopClips (§2)", () => {
     db.seed("clips", clipRow({ id: 1, score: 90 }));
     db.seed("clips", clipRow({ id: 2, score: 80 }));
     db.seed("clips", clipRow({ id: 3, score: 70 }));
-    // 3 publicados en TikTok en las últimas 24 h, pero AYER
-    // (publishedToday=0, publishedLast24h=3): el rolling frena
-    // aunque el piso de hoy esté en 0.
+    // 5 publicados en TikTok en las últimas 24 h, pero AYER
+    // (publishedToday=0, publishedLast24h=5): el rolling frena
+    // aunque el piso de hoy esté en 0. (CUOTAS 2026-11-30 13:18:
+    // el rolling es 5, no 3.)
     seedPostedJob(db, { id: 901, clip_id: 901, platform_id: "TT1", posted_day: YESTERDAY, created_at: FROZEN_MS - 1 * 3600_000, updated_at: FROZEN_MS - 1 * 3600_000 });
     seedPostedJob(db, { id: 902, clip_id: 902, platform_id: "TT2", posted_day: YESTERDAY, created_at: FROZEN_MS - 2 * 3600_000, updated_at: FROZEN_MS - 2 * 3600_000 });
     seedPostedJob(db, { id: 903, clip_id: 903, platform_id: "TT3", posted_day: YESTERDAY, created_at: FROZEN_MS - 3 * 3600_000, updated_at: FROZEN_MS - 3 * 3600_000 });
+    seedPostedJob(db, { id: 904, clip_id: 904, platform_id: "TT4", posted_day: YESTERDAY, created_at: FROZEN_MS - 4 * 3600_000, updated_at: FROZEN_MS - 4 * 3600_000 });
+    seedPostedJob(db, { id: 905, clip_id: 905, platform_id: "TT5", posted_day: YESTERDAY, created_at: FROZEN_MS - 5 * 3600_000, updated_at: FROZEN_MS - 5 * 3600_000 });
     const env = makeEnv(db, new FakeR2());
     const r = await withFrozenDate(FROZEN_ISO, () => autoEnqueueTopClips(env, "sebastian"));
     expect(r.enabled).toBe(true);
@@ -1216,6 +1219,41 @@ describe("Piso 3/día: pase del piso en autoEnqueueTopClips (§2)", () => {
     const events = floorEvents(db);
     expect(events).toHaveLength(1);
     expect(events[0]?.message as string).toContain("Piso 3/día no cubierto en tiktok es: 0/3 publicados hoy, motivo: rolling.");
+  });
+
+  test("CUOTAS 3–5: con 2 publicados en TikTok ES en 24 h, el ciclo encola al menos 1 más (piso 3)", async () => {
+    const db = new FakeD1();
+    await seedAllAccounts(db);
+    seedRunning(db);
+    seedSettings(db, { auto_publish_top: true });
+    // 2 publicados hoy en TikTok, hace 3 y 4 h (fuera del piso de
+    // 90 min, dentro del rolling 5): el piso 3 exige 1 más.
+    seedPostedJob(db, { id: 901, clip_id: 901, platform_id: "TT1", posted_day: FROZEN_DAY, created_at: FROZEN_MS - 3 * 3600_000, updated_at: FROZEN_MS - 3 * 3600_000 });
+    seedPostedJob(db, { id: 902, clip_id: 902, platform_id: "TT2", posted_day: FROZEN_DAY, created_at: FROZEN_MS - 4 * 3600_000, updated_at: FROZEN_MS - 4 * 3600_000 });
+    db.seed("clips", clipRow({ id: 1, score: 90 }));
+    db.seed("clips", clipRow({ id: 2, score: 80, language: "en" }));
+    db.seed("clips", clipRow({ id: 3, score: 70, language: "en" }));
+    const env = makeEnv(db, new FakeR2());
+    const r = await withFrozenDate(FROZEN_ISO, () => autoEnqueueTopClips(env, "sebastian"));
+    expect(r.enabled).toBe(true);
+    expect(scheduledJobs(db, "tiktok")).toHaveLength(1);
+  });
+
+  test("CUOTAS: los 5 publicados de kaez en TikTok no gastan el cupo de sebastián", async () => {
+    const db = new FakeD1();
+    await seedAllAccounts(db);
+    seedRunning(db);
+    seedSettings(db, { auto_publish_top: true });
+    // 5 publicados de KAEZ en TikTok en las últimas 24 h: el
+    // rolling de sebastián sigue en 0 (los conteos son por tenant).
+    for (let i = 0; i < 5; i++) {
+      seedPostedJob(db, { id: 901 + i, tenant_id: "kaez", clip_id: 901 + i, platform_id: `TTK${i}`, posted_day: FROZEN_DAY, created_at: FROZEN_MS - (i + 1) * 3600_000, updated_at: FROZEN_MS - (i + 1) * 3600_000 });
+    }
+    db.seed("clips", clipRow({ id: 1, score: 90 }));
+    const env = makeEnv(db, new FakeR2());
+    const r = await withFrozenDate(FROZEN_ISO, () => autoEnqueueTopClips(env, "sebastian"));
+    expect(r.enabled).toBe(true);
+    expect(scheduledJobs(db, "tiktok")).toHaveLength(1);
   });
 
   test("respeta los topes MAX_*_PER_CYCLE: con el presupuesto gastado el pase no corre ni escribe evento", async () => {
@@ -1301,7 +1339,7 @@ describe("Piso 3/día: pase del piso en autoEnqueueTopClips (§2)", () => {
     expect(events).toHaveLength(3);
   });
 
-  test("YT con 2 publicados hoy encola exactamente 1 (para en el piso 3, no hasta 6)", async () => {
+  test("YT con 2 publicados hoy encola exactamente 1 (para en el piso 3, no hasta 5)", async () => {
     const db = new FakeD1();
     await seedAllAccounts(db);
     seedRunning(db);
@@ -1354,7 +1392,7 @@ describe("B3.5: el planificador proyecta la ventana rolling al crear", () => {
     const db = new FakeD1();
     await seedAccount(db, "tiktok", 10);
     seedRunning(db);
-    seedSettings(db, {});
+    seedSettings(db, { rolling_24h_max: 3 }); // B3.5 prueba la proyección, no la cuota: rolling fijado en 3
     const clip = clipRow({ id: 1, platforms: JSON.stringify(["tiktok"]) });
     db.seed("clips", clip);
     // 2 posted hoy (11:00, 12:00) + 1 scheduled (12:30): ventana llena (tope 3).
@@ -1371,7 +1409,7 @@ describe("B3.5: el planificador proyecta la ventana rolling al crear", () => {
     const db = new FakeD1();
     await seedAccount(db, "tiktok", 10);
     seedRunning(db);
-    seedSettings(db, {});
+    seedSettings(db, { rolling_24h_max: 3 }); // B3.5 prueba la proyección, no la cuota: rolling fijado en 3
     const clip = clipRow({ id: 1, platforms: JSON.stringify(["tiktok"]) });
     db.seed("clips", clip);
     // 2 posted ayer (14:00, 15:00) + 1 scheduled ayer (16:00): ventana llena a las 13:00.
@@ -1390,7 +1428,7 @@ describe("B3.5: el planificador proyecta la ventana rolling al crear", () => {
     const db = new FakeD1();
     await seedAccount(db, "tiktok", 10);
     seedRunning(db);
-    seedSettings(db, {});
+    seedSettings(db, { rolling_24h_max: 3 }); // B3.5 prueba la proyección, no la cuota: rolling fijado en 3
     const clip = clipRow({ id: 1, platforms: JSON.stringify(["tiktok"]) });
     db.seed("clips", clip);
     seedPostedJob(db, { id: 901, clip_id: 901, posted_day: FROZEN_DAY, created_at: FROZEN_MS - 2 * 3600_000, updated_at: FROZEN_MS - 2 * 3600_000 });
@@ -1412,7 +1450,7 @@ describe("B3.5: el planificador proyecta la ventana rolling al crear", () => {
     const db = new FakeD1();
     await seedAccount(db, "tiktok", 10);
     seedRunning(db);
-    seedSettings(db, {});
+    seedSettings(db, { rolling_24h_max: 3 }); // B3.5 prueba la proyección, no la cuota: rolling fijado en 3
     const clip = clipRow({ id: 1, platforms: JSON.stringify(["tiktok"]) });
     db.seed("clips", clip);
     const env = makeEnv(db, new FakeR2());
@@ -1426,7 +1464,7 @@ describe("B3.5: el planificador proyecta la ventana rolling al crear", () => {
     const db = new FakeD1();
     await seedAccount(db, "tiktok", 10);
     seedRunning(db);
-    seedSettings(db, {});
+    seedSettings(db, { rolling_24h_max: 3 }); // B3.5 prueba la proyección, no la cuota: rolling fijado en 3
     const clip = clipRow({ id: 1, platforms: JSON.stringify(["tiktok"]) });
     db.seed("clips", clip);
     // 2 posted hoy (11:00, 12:00) + 1 scheduled (12:30) con
@@ -1446,7 +1484,7 @@ describe("B3.5: el planificador proyecta la ventana rolling al crear", () => {
     const db = new FakeD1();
     await seedAccount(db, "tiktok", 10);
     seedRunning(db);
-    seedSettings(db, {});
+    seedSettings(db, { rolling_24h_max: 3 }); // B3.5 prueba la proyección, no la cuota: rolling fijado en 3
     const clip = clipRow({ id: 1, platforms: JSON.stringify(["tiktok"]) });
     db.seed("clips", clip);
     // Igual que el anterior, pero la espera fue por espaciamiento
@@ -1466,7 +1504,7 @@ describe("B3.5: el planificador proyecta la ventana rolling al crear", () => {
     const db = new FakeD1();
     await seedAccount(db, "tiktok", 10);
     seedRunning(db);
-    seedSettings(db, {});
+    seedSettings(db, { rolling_24h_max: 3 }); // B3.5 prueba la proyección, no la cuota: rolling fijado en 3
     const clip = clipRow({ id: 1, platforms: JSON.stringify(["tiktok"]) });
     db.seed("clips", clip);
     // 3 posted hoy (ventana llena de verdad) + 1 scheduled con
@@ -1494,7 +1532,7 @@ describe("B3.6: el tope diario proyectado frena la creación", () => {
     const db = new FakeD1();
     await seedAccount(db, "tiktok", 10);
     seedRunning(db);
-    seedSettings(db, { tiktok_plan: 2 });
+    seedSettings(db, { tiktok_plan: 2, tiktok_max: 3 }); // B3.6 prueba la proyección del plan: techo fijado en 3
     const clip = clipRow({ id: 1, platforms: JSON.stringify(["tiktok"]) });
     db.seed("clips", clip);
     seedScheduledJob(db, { id: 903, clip_id: 903, next_run_at: FROZEN_MS + 1 * 3600_000, created_at: FROZEN_MS, updated_at: FROZEN_MS });
@@ -1509,7 +1547,7 @@ describe("B3.6: el tope diario proyectado frena la creación", () => {
     const db = new FakeD1();
     await seedAccount(db, "tiktok", 10);
     seedRunning(db);
-    seedSettings(db, { rolling_24h_max: 6 });
+    seedSettings(db, { rolling_24h_max: 6, tiktok_plan: 3, tiktok_max: 3 }); // B3.6 prueba la proyección del techo: techo fijado en 3
     const clip = clipRow({ id: 1, platforms: JSON.stringify(["tiktok"]) });
     db.seed("clips", clip);
     [1, 2, 3].forEach((h, i) => {
@@ -1519,6 +1557,26 @@ describe("B3.6: el tope diario proyectado frena la creación", () => {
     const r = await withFrozenDate(FROZEN_ISO, () => tryEnqueueClipPublish(env, "sebastian", clip as unknown as ClipRow, { actor: "worker", rng: () => 0 }));
     expect(r.jobs).toHaveLength(0);
     expect(r.blocked).toEqual(["tiktok: tope diario alcanzado: 3/3 en tiktok"]);
+  });
+
+  test("diagnóstico 2026-11-30: 2 programados que YA rebotaron por rolling no consumen el tope diario", async () => {
+    const db = new FakeD1();
+    await seedAccount(db, "tiktok", 10);
+    seedRunning(db);
+    seedSettings(db, { rolling_24h_max: 6, tiktok_plan: 2, tiktok_max: 2 });
+    const clip = clipRow({ id: 1, platforms: JSON.stringify(["tiktok"]) });
+    db.seed("clips", clip);
+    // Dos jobs programados que ya rebotaron por el tope rolling:
+    // tuvieron su oportunidad y el ciclo los re-ejecuta igual;
+    // sin este fix la proyección diaria los cuenta (2/2) y ningún
+    // clip nuevo se puede encolar en todo el día.
+    [1, 2].forEach((h, i) => {
+      seedScheduledJob(db, { id: 903 + i, clip_id: 903 + i, next_run_at: FROZEN_MS + h * 3600_000, created_at: FROZEN_MS, updated_at: FROZEN_MS, last_error: "gate de publicación: tope rolling 24 h alcanzado: 3/3 en tiktok (últimas 24 h)" });
+    });
+    const env = makeEnv(db, new FakeR2());
+    const r = await withFrozenDate(FROZEN_ISO, () => tryEnqueueClipPublish(env, "sebastian", clip as unknown as ClipRow, { actor: "worker", rng: () => 0 }));
+    expect(r.jobs).toHaveLength(1);
+    expect(r.blocked).toEqual([]);
   });
 });
 

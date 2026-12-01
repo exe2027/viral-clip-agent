@@ -1021,6 +1021,42 @@ def burn_and_enqueue(bridge, streamer, vod_id, out_dir, clip, cfg=None,
         return None, (f"validación final: "
                       f"{final_review.get('motivo') or ''}: "
                       f"{'revisión humana' if human else 'no se encola'}")
+    # Clasificador de tipos (2026-11-30, "sabías que"): con la
+    # transcripción del segmento (SRT) + la plantilla (rubius =
+    # hay webcam; rubius_sin_webcam = gameplay solo). La
+    # clasificación viaja en el dict del clip (el manifiesto y
+    # el run la registran) y, si el formato es "sabías que" y
+    # la config lo activa, crea un BORRADOR en el panel (nunca
+    # encola: el panel solo encola con aprobación manual).
+    # Nunca tumba el encolado del clip.
+    clip["clasificacion"] = None
+    try:
+        from .clasificador import (classify,
+                                   load_clasificador_config,
+                                   maybe_create_sabias_que_borrador)
+        from .llm import get_llm_client
+        _ccfg = load_clasificador_config(cfg)
+        _llm = (get_llm_client()
+                if _ccfg.get("juez_gemini") else None)
+        _visual = clip.get("visual")
+        _ai = clip.get("ai")
+        _real = clip.get("real")
+        clip["clasificacion"] = classify(
+            {
+                "transcript": transcript_text_for_srt(
+                    sub.get("srt") or ""),
+                "texto_pantalla": title,
+                "visual": _visual if isinstance(_visual, dict) else {},
+                "chat": [],
+                "has_webcam": plantilla != "rubius_sin_webcam",
+                "ai": _ai if isinstance(_ai, dict) else {},
+                "real": _real if isinstance(_real, dict) else {},
+                "idioma": lang,
+            },
+            llm_client=_llm, umbral=_ccfg["umbral"],
+            margen=_ccfg["margen_minimo"])
+    except Exception:  # noqa: BLE001 - sin clasificación, no tumba
+        clip["clasificacion"] = None
     start = int(clip.get("start", 0))
     end = int(start + (clip.get("duration") or 0))
     seo_txt = ", ".join(
@@ -1097,6 +1133,52 @@ def burn_and_enqueue(bridge, streamer, vod_id, out_dir, clip, cfg=None,
         payload["source_key"] = source_key
     if viral_payload:
         payload["viral"] = viral_payload
+    # DEDUP ENTRE TENANTS (regla del usuario 2026-11-30 13:19):
+    # el mismo momento no se encola en las dos cuentas. Fail-open:
+    # si el otro tenant no está configurado o no responde, se sigue.
+    from .cross_tenant import check_moment_other_tenant, moment_key
+    _key = moment_key(streamer, vod_id_int,
+                      source_key if source_key else None,
+                      start, end, lang)
+    _dup, _verificado, _motivo = check_moment_other_tenant(_key)
+    if _dup is not None:
+        return None, (f"mismo momento ya en el otro tenant: {_motivo}")
+    # COLA COMPARTIDA (regla del usuario 2026-11-30 13:57): el
+    # momento se encola en UN solo tenant, por turno y con cupo.
+    # Fail-open: sin tenant, sin contadores o sin bridge del otro
+    # tenant, se encola igual (el dedup de arriba ya frenó el
+    # duplicado).
+    try:
+        from .cross_tenant import other_tenant_bridge
+        from .shared_pool import (
+            TENANTS, SharedPool, TenantCapacity, decide_moment)
+        _my_tenant = getattr(bridge, "tenant", None)
+        if _my_tenant not in TENANTS:
+            raise ValueError("sin tenant en el bridge")
+        _my_cap = TenantCapacity()
+        _other_cap = None
+        try:
+            _my_cap = TenantCapacity(bridge.get_counters())
+        except Exception:  # noqa: BLE001 - fail-open
+            pass
+        try:
+            _other_bridge, _ = other_tenant_bridge()
+            if _other_bridge is not None:
+                _other_cap = TenantCapacity(
+                    _other_bridge.get_counters())
+        except Exception:  # noqa: BLE001 - fail-open
+            pass
+        _decision, _why = decide_moment(
+            _key, "clips", _my_tenant, _my_cap,
+            other_capacity=_other_cap,
+            in_other_queue=False, in_my_queue=False)
+        if _decision in ("del_otro", "sin_cupo"):
+            return None, f"cola compartida: {_why}"
+        SharedPool().claim(_key, "clips", _my_tenant)
+    except ValueError:
+        pass
+    except Exception:  # noqa: BLE001 - fail-open
+        pass
     try:
         created = bridge.create_clip(payload)
         panel_id = created.get("id")
@@ -1110,6 +1192,29 @@ def burn_and_enqueue(bridge, streamer, vod_id, out_dir, clip, cfg=None,
                 pass
     except Exception as e:  # noqa: BLE001 - el panel no tumba la corrida
         return None, f"panel: no se pudo encolar ({e})"
+    # Borrador "sabías que" (2026-11-30): solo si la clasificación
+    # dice formato "sabías que" Y config.yaml activa
+    # crear_borrador_sabias_que (por defecto OFF). El borrador
+    # nace en `borrador` y solo el humano lo aprueba y encola en
+    # el panel; si no toca, no se crea nada. Nunca tumba la
+    # corrida: el clip ya está en la Cola.
+    clip["sabias_que_id"] = None
+    try:
+        _sq_id, _sq_motivo = maybe_create_sabias_que_borrador(
+            bridge, clip.get("clasificacion"), title,
+            fuente_autor=streamer,
+            fuente_url=(f"https://www.twitch.tv/videos/{vod_id}"
+                        if vod_id else ""),
+            fuente_credito=streamer,
+            score=panel_score(total, seo, chat_multiple),
+            cfg=cfg)
+        clip["sabias_que_id"] = _sq_id
+        if _sq_id:
+            print(f"[vod] sabías que #{_sq_id} creado en borrador "
+                  f"({clip['clasificacion']['tipo']}, {lang})",
+                  flush=True)
+    except Exception:  # noqa: BLE001 - el borrador no tumba nada
+        clip["sabias_que_id"] = None
     # SEO + veredicto al panel por PATCH (2026-11-24, auto-seo,
     # reconciliado con §3.8): el POST YA lleva viral_score,
     # viral_breakdown, priority y seo_scores planos (es seguro
@@ -1185,7 +1290,21 @@ def _process_manifest_clips(bridge, streamer_name, vod_id, out_dir,
     """
     enqueued = 0
     enqueued_here = []
-    for clip in (manifest.get("clips") or [])[:top_n]:
+    # COLA COMPARTIDA, orden ponderado (reconciliación 2026-11-30:
+    # "aleatorio empezando por los de más puntaje"): el lote se
+    # consume en sorteo aleatorio con probabilidad proporcional a
+    # viral_score.total — los de más puntaje salen antes con más
+    # probabilidad, pero el orden no es fijo. Semilla = VOD + día:
+    # las dos corridas (seba/kaez) ordenan IGUAL el mismo
+    # manifiesto, como el sorteo de dueño de draw_owner.
+    from .shared_pool import weighted_order
+    _clips = weighted_order(
+        manifest.get("clips") or [],
+        score_fn=lambda c: ((c.get("viral_score") or {}).get("total")
+                            or 0),
+        seed_key=f"vod:{vod_id}",
+    )
+    for clip in _clips[:top_n]:
         if enqueued >= remaining:
             break
         start = clip.get("start", 0)

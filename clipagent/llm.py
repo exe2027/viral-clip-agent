@@ -482,6 +482,53 @@ class GeminiLLMClient(LLMClient):
         except (KeyError, IndexError, TypeError):
             return ""
 
+    def generate_with_images(self, prompt: str, images) -> str:
+        """VQA: prompt + fotogramas (bytes JPEG/PNG) al mismo modelo.
+
+        Para el clasificador (``clipagent/clasificador.py``): el
+        juez responde las preguntas fijas viendo los fotogramas,
+        no solo la transcripción. Sin clave, sin imágenes o si
+        la API falla: "" (el llamador usa el fallback por reglas).
+        ``images``: iterable de bytes (JPEG/PNG).
+        """
+        import base64
+
+        if not self.api_key:
+            return ""
+        frames = [b for b in (images or []) if b]
+        if not frames:
+            return self.generate(prompt)
+        parts = [{"text": prompt}]
+        for blob in frames:
+            mime = ("image/png" if blob[:8] == b"\x89PNG\r\n\x1a\n"
+                    else "image/jpeg")
+            parts.append({"inline_data": {
+                "mime_type": mime,
+                "data": base64.b64encode(blob).decode("ascii")}})
+        url = ("https://generativelanguage.googleapis.com/v1beta/models/"
+               f"{self.model}:generateContent?key={self.api_key}")
+        body = {"contents": [{"parts": parts}]}
+        if self.request_fn is not None:
+            status, payload = self.request_fn("POST", url, {}, body)
+        else:
+            data = json.dumps(body).encode("utf-8")
+            req = urllib.request.Request(
+                url, data=data, method="POST",
+                headers={"Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(req, timeout=60) as resp:
+                    status, payload = resp.status, json.load(resp)
+            except urllib.error.HTTPError:
+                return ""
+            except Exception:
+                return ""
+        if status != 200:
+            return ""
+        try:
+            return payload["candidates"][0]["content"]["parts"][0]["text"]
+        except (KeyError, IndexError, TypeError):
+            return ""
+
 
 def _norm_variant_title(text):
     """Normalización local para comparar títulos (como

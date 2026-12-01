@@ -42,6 +42,11 @@
 //     tampoco hay clips recientes. Tener clips viejos en Cola NO
 //     salva: si el último llegó hace más de 60 min, el flujo está
 //     parado aunque la Cola no esté vacía.
+//   - unknown_live: en marcha, sin clips nuevos en 60 min, pero
+//     NO SE PUDO comprobar si hay directos ES en GTA VI (sin
+//     credencial de Twitch, API caída...): no se afirma ni atasco
+//     ni espera. Nunca dispara la alerta de atascado y nunca se
+//     pinta como ATASCADO: el motivo dice qué faltó comprobar.
 //   - ok: llegó un clip en los últimos 60 min
 //
 // La función pura validateWorkerSupply no toca D1 (testeable sin
@@ -62,7 +67,7 @@ export const NO_LIVE_DISPATCH_STUCK_MS = 2 * 60 * 60 * 1000;
 /** La alerta de atascado por Telegram se repite como mucho 1 vez cada 6 h. */
 export const STUCK_ALERT_MIN_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
-export type WorkerSupplyStatus = "ok" | "stopped" | "blocked" | "stuck" | "no_live_es";
+export type WorkerSupplyStatus = "ok" | "stopped" | "blocked" | "stuck" | "no_live_es" | "unknown_live";
 
 export interface WorkerSupplyInput {
   running: boolean;
@@ -77,6 +82,13 @@ export interface WorkerSupplyInput {
    *  se consulta cuando haría falta para decidir un atasco, nunca
    *  en el camino ok/parado/bloqueado. */
   liveEsGta6: number | null;
+  /** ¿Se INTENTÓ comprobar los directos (liveEsGta6) y devolvió
+   *  null? Sin intentar (false o ausente, el pase solo con D1),
+   *  un null sigue siendo "stuck" (veredicto previo, para decidir
+   *  si hace falta mirar directos). Con intento fallido (true),
+   *  el veredicto es "unknown_live": no se pudo verificar, no se
+   *  pinta como ATASCADO. Solo collectWorkerSupply lo pone a true. */
+  liveCheckAttempted?: boolean;
   /** Clips en Cola (en_carpeta/aprobado/programado, no archivados). */
   queueCount: number;
   /** MAX(created_at) de clips no archivados, o null si nunca hubo uno. */
@@ -155,9 +167,9 @@ export function validateWorkerSupply(input: WorkerSupplyInput, nowMs: number): W
   // umbrales, y la Cola llevaba 60+ min sin clips → el piloto decía
   // ATASCADO sin estarlo). Sin material en vivo no hay atasco: es
   // espera. El motivo dice el último barrido y la próxima corrida.
-  // liveEsGta6 null = no se pudo comprobar (sin credencial de
-  // Twitch o API caída): no se afirma que no hay directos y se
-  // mantiene el veredicto anterior (stuck).
+  // liveEsGta6 null CON intento fallido (liveCheckAttempted) es
+  // "unknown_live" (ver abajo): no se pudo comprobar, no se afirma
+  // ni atasco ni espera y no se pinta como ATASCADO.
   if (input.liveEsGta6 === 0) {
     const lastSweepMin =
       input.lastLiveDispatchAt !== null ? Math.max(0, Math.round((nowMs - input.lastLiveDispatchAt) / 60_000)) : null;
@@ -174,6 +186,17 @@ export function validateWorkerSupply(input: WorkerSupplyInput, nowMs: number): W
     };
   }
   if (input.lastClipAt === null) {
+    if (input.liveEsGta6 === null && input.liveCheckAttempted === true) {
+      return {
+        ...base,
+        status: "unknown_live",
+        reason:
+          `Sin verificar: nunca ha llegado un clip con ${input.activeInfluencers} streamer(s) activo(s) ` +
+          `con permiso en el panel (ES ${input.activeEs} · EN ${input.activeEn}), pero NO se pudo comprobar ` +
+          `si hay directos ES en GTA VI ahora mismo (sin credencial de Twitch o API caída). No es un ` +
+          `atasco confirmado ni espera: revisa la credencial de Twitch y vuelve a mirar.`,
+      };
+    }
     return {
       ...base,
       status: "stuck",
@@ -182,6 +205,19 @@ export function validateWorkerSupply(input: WorkerSupplyInput, nowMs: number): W
         `con permiso en el panel (ES ${input.activeEs} · EN ${input.activeEn}). ` +
         `Con 18 streamers entre ES y EN en el cerebro, casi imposible que no haya un live o VOD: ` +
         `revisa el dispatch al cerebro y la credencial de Twitch.`,
+    };
+  }
+  if (input.liveEsGta6 === null && input.liveCheckAttempted === true) {
+    return {
+      ...base,
+      status: "unknown_live",
+      reason:
+        `Sin verificar: sin clips nuevos en ${hoursSinceLastClip} h con ${input.activeInfluencers} streamer(s) ` +
+        `activo(s) con permiso en el panel (ES ${input.activeEs} · EN ${input.activeEn})` +
+        (input.queueCount > 0 ? ` (hay ${input.queueCount} en Cola, pero son viejos: el último llegó hace ${hoursSinceLastClip} h)` : ` (Cola vacía)`) +
+        `, pero NO se pudo comprobar si hay directos ES en GTA VI ahora mismo (sin credencial de Twitch o ` +
+        `API caída). No es un atasco confirmado ni espera: revisa la credencial de Twitch y vuelve a mirar.` +
+        (input.failedJobs24h > 0 ? ` Hay ${input.failedJobs24h} job(s) fallidos en 24 h.` : ""),
     };
   }
   return {
@@ -283,6 +319,9 @@ export async function collectWorkerSupply(
     activeEs,
     activeEn,
     liveEsGta6: null,
+    // Primer pase solo con D1 (sin intentar comprobar directos):
+    // sirve para decidir si hace falta mirar directos.
+    liveCheckAttempted: false,
     queueCount,
     lastClipAt,
     failedJobs24h,
@@ -294,9 +333,12 @@ export async function collectWorkerSupply(
   const dispatchStale =
     lastLiveDispatchAt !== null && nowMs - lastLiveDispatchAt > NO_LIVE_DISPATCH_STUCK_MS;
   if (dispatchStale) return d1only;
-  // ¿Hay alguien en directo en GTA VI ahora mismo? Sin env no se
-  // puede comprobar: se mantiene el veredicto solo con D1.
+  // ¿Hay alguien en directo en GTA VI ahora mismo? Sin env ni
+  // checkLive no se puede ni intentar: se mantiene el veredicto
+  // solo con D1 (stuck). Con intento fallido (null), segundo pase
+  // con liveCheckAttempted=true → "unknown_live".
   let liveEsGta6: number | null = null;
+  const attempted = !!(opts.checkLive || opts.env);
   try {
     if (opts.checkLive) {
       liveEsGta6 = await opts.checkLive(db, tenant);
@@ -306,6 +348,10 @@ export async function collectWorkerSupply(
   } catch {
     liveEsGta6 = null;
   }
+  // Chequeo intentado pero sin resultado (null): segundo pase con
+  // liveCheckAttempted=true → "unknown_live" (no se pudo verificar,
+  // no se pinta como ATASCADO ni dispara su alerta).
+  if (liveEsGta6 === null && attempted) return validateWorkerSupply({ ...input, liveEsGta6: null, liveCheckAttempted: true }, nowMs);
   if (liveEsGta6 === null) return d1only;
   return validateWorkerSupply({ ...input, liveEsGta6 }, nowMs);
 }

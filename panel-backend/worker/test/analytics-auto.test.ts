@@ -816,16 +816,29 @@ async function withFrozenDate<T>(iso: string, fn: () => Promise<T>): Promise<T> 
 }
 
 describe("auto-enqueue de tops (runWorkerCycle)", () => {
-  test("apagado por defecto (sin auto_publish_top): no encola nada", async () => {
+  test("apagado explícito (auto_publish_top: false): no encola nada", async () => {
     const db = new FakeD1();
     seedAccount(db);
     seedRunning(db);
+    seedSettings(db, { auto_publish_top: false });
     db.seed("clips", clipRow({ id: 1 }));
     const env = makeEnv(db, new FakeR2());
     const r = await runWorkerCycle(env, "sebastian");
     expect(r.ran).toBe(true);
     expect(r.autoEnqueued).toBe(0);
     expect(db.tables["jobs"] ?? []).toHaveLength(0);
+  });
+
+  test("encendido por defecto (sin auto_publish_top, decisión 2026-11-30 noche): encola el top", async () => {
+    const db = new FakeD1();
+    seedAccount(db);
+    seedRunning(db);
+    db.seed("clips", clipRow({ id: 1 }));
+    const env = makeEnv(db, new FakeR2());
+    const r = await withFrozenDate("2026-11-19T16:00:00.000Z", () => runWorkerCycle(env, "sebastian"));
+    expect(r.ran).toBe(true);
+    expect(r.autoEnqueued).toBe(1);
+    expect(db.tables["jobs"] ?? []).toHaveLength(1);
   });
 
   test("encendido y gate que pasa: encola el top y el ciclo lo ejecuta (sin MP4 → draft, no publica)", async () => {
