@@ -140,6 +140,33 @@
           <button id="btnRunFacebook" type="button" class="ghost">Cortar de Facebook</button>
         </div>
         <div class="row row-fill">
+          <button id="btnToggleSabias" type="button" class="ghost">¿Sabías que...? — crear un corto con un dato</button>
+        </div>
+        <div id="sabiasForm" class="hidden">
+          <div class="row row-fill">
+            <input id="sabiasClaim" type="text" placeholder="El dato en una frase (p. ej. Ese clip viral que circula como GTA 6 es en realidad GTA 5 en Fort Zancudo)" aria-label="Dato en una frase">
+          </div>
+          <div class="row row-fill">
+            <select id="sabiasGame" aria-label="Juego real">
+              <option value="GTA V">GTA V</option>
+              <option value="GTA 6">GTA 6</option>
+            </select>
+            <input id="sabiasEvidence" type="url" inputmode="url" placeholder="URL de YouTube del video (el B-roll)" aria-label="URL de YouTube del video">
+          </div>
+          <div class="row row-fill">
+            <input id="sabiasInspiration" type="url" inputmode="url" placeholder="URL de inspiración (opcional, nunca se descarga)" aria-label="URL de inspiración opcional">
+          </div>
+          <div class="row row-fill">
+            <textarea id="sabiasScript" rows="3" placeholder="Guion en español (60-90 palabras)" aria-label="Guion en español"></textarea>
+          </div>
+          <div class="row row-fill">
+            <input id="sabiasStart" type="number" min="0" value="0" aria-label="Segundo de inicio del segmento">
+            <input id="sabiasDuration" type="number" min="30" max="45" value="40" aria-label="Duración en segundos (30-45)">
+            <button id="btnRunSabias" type="button" class="ghost">Crear ¿Sabías que...?</button>
+          </div>
+          <p class="dim">El programa corta el corto solo y lo deja en la Cola para que lo apruebes: nunca se publica solo.</p>
+        </div>
+        <div class="row row-fill">
           <button id="btnRunCompilation" type="button" class="ghost">Crear recopilación larga</button>
         </div>
         <p class="dim">Al iniciar, el Worker dispara el cerebro en GitHub Actions y el cron cada 5 min avanza la cola solo. Parado, la cola queda en pausa y nada se pierde. El loop sigue aunque cierres sesión, cierres el navegador o apagues el teléfono: Iniciar guarda el estado en el Worker y el cron trabaja solo desde ahí.</p>

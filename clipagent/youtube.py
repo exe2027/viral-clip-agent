@@ -523,6 +523,35 @@ def _norm_channel(value):
     return v.split("?")[0].split("/")[0].lstrip("@")
 
 
+def youtube_game_from_evidence(vod):
+    """Juego canónico de una evidencia de YouTube (título +
+    categoría), o None si no se puede distinguir.
+
+    "GTA V" o "GTA 6" (canónico); si el título/categoría menciona
+    AMBOS, None (ambiguo: no se afirma un juego). No existe
+    verificador de GTA V antes de este cambio: youtube_vod_is_gta6
+    y youtube_game_from_title solo saben de GTA VI.
+    """
+    import re as _re
+
+    vod = vod or {}
+    text = " ".join([
+        str(vod.get("title") or ""),
+        str(vod.get("category") or ""),
+    ]).lower()
+    mentions_v = bool(_re.search(
+        r"\bgta\s*(v|5)\b|grand theft auto\s*(v|5)\b", text))
+    mentions_6 = bool(_re.search(
+        r"\bgta\s*(6|vi)\b|grand theft auto\s*(6|vi)\b", text))
+    if mentions_v and mentions_6:
+        return None
+    if mentions_v:
+        return "GTA V"
+    if mentions_6:
+        return "GTA 6"
+    return None
+
+
 def youtube_vod_is_gta6(vod, expected_channel=""):
     """¿Este VOD de YouTube es GTA VI (título + canal)?
 

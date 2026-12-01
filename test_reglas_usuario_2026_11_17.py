@@ -173,11 +173,15 @@ class TestReglasSubtitulos20261117(unittest.TestCase):
         # effective_subtitle_margin_v). Todos los estilos llevan
         # MarginV 12 SALVO rubius (default 2026-11-19, todos los
         # clips a rubius): palabra por palabra blanca SOBRE el
-        # gameplay, MarginV 900.
+        # gameplay, MarginV 900; y SALVO rubius_sin_webcam
+        # (corrección del usuario 2026-11-30 19:49, v5.8.2):
+        # misma palabra blanca, misma letra, pero BAJO el vídeo
+        # (y ~1720-1820, MarginV 100), NUNCA al medio (900-1020)
+        # que tapaba la acción.
         self.assertEqual(subtitle_min_margin_v(), 0)
         self.assertEqual(subtitle_min_margin_v(load_config()), 0)
         for name, style in load_config()["subtitle_styles"].items():
-            expected = 900 if name == "rubius" else 12
+            expected = {"rubius": 900, "rubius_sin_webcam": 100}.get(name, 12)
             self.assertEqual(style["margin_v"], expected, name)
         ref = load_config()["subtitle_styles"]["ref"]
         self.assertEqual(ref["margin_v"], 12)

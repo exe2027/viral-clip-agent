@@ -61,6 +61,8 @@ import math
 import re
 from datetime import datetime, timezone
 
+from .metadata import GAME_ALIASES
+
 PLATFORMS = ("youtube_shorts", "tiktok", "instagram_reels", "facebook_reels")
 
 WEIGHTS = {
@@ -145,8 +147,34 @@ def _caps_words(text):
     return out
 
 
+def _keyword_forms(keyword):
+    """Formas del keyword que cuentan como el mismo juego.
+
+    "GTA V" y "GTA 5" son el mismo juego (GAME_ALIASES): un texto
+    que dice "GTA 5" con keyword "GTA V" NO es "sin keyword" —
+    penalizarlo sería un falso negativo del scorer (caso piloto A
+    de ¿Sabías que...?: el guion dice GTA 5 y el juego real es
+    GTA V). Sin keyword conocida: solo la forma literal.
+    """
+    if not keyword:
+        return []
+    key = str(keyword).strip().lower()
+    forms = {key}
+    for canonical, aliases in GAME_ALIASES.items():
+        if key == canonical.lower() or key in aliases:
+            forms.add(canonical.lower())
+            forms.update(aliases)
+    return sorted(forms)
+
+
+def _keyword_in(text, keyword):
+    low = (text or "").lower()
+    return any(form in low for form in _keyword_forms(keyword))
+
+
 def _keyword_count(text, keyword):
-    return (text or "").lower().count((keyword or "").lower()) if keyword else 0
+    low = (text or "").lower()
+    return sum(low.count(form) for form in _keyword_forms(keyword))
 
 
 # ---------------------------------------------------------------------------
@@ -166,10 +194,10 @@ def title_component(title, keyword="GTA 6", game_verified=True, visible=None):
     notes = []
     value = 0
     head = title[:40]
-    if keyword and keyword.lower() in head.lower():
+    if keyword and _keyword_in(head, keyword):
         value += 40
         notes.append(f"keyword '{keyword}' en los primeros 40 caracteres (+40)")
-    elif keyword and keyword.lower() in title.lower():
+    elif keyword and _keyword_in(title, keyword):
         value += 20
         notes.append(f"keyword '{keyword}' fuera de los primeros 40 caracteres (+20)")
     else:
@@ -204,7 +232,7 @@ def title_component(title, keyword="GTA 6", game_verified=True, visible=None):
         value += 5
         notes.append("título muy corto en palabras (+5)")
     # Promesa de gameplay GTA 6 sin verificar: -20% en Título.
-    if "gameplay" in title.lower() and keyword and keyword.lower() in title.lower():
+    if "gameplay" in title.lower() and keyword and _keyword_in(title, keyword):
         if not game_verified or visible == "cams-only":
             value = value * 0.8
             notes.append("promesa de 'gameplay GTA 6' sin verificar: -20% en Título")
@@ -223,10 +251,10 @@ def description_component(description, keyword="GTA 6"):
     notes = []
     value = 0
     head = description[:120]
-    if keyword and keyword.lower() in head.lower():
+    if keyword and _keyword_in(head, keyword):
         value += 40
         notes.append("hook + keyword en los primeros 120 car. (+40)")
-    elif keyword and keyword.lower() in description.lower():
+    elif keyword and _keyword_in(description, keyword):
         value += 20
         notes.append("keyword fuera de los primeros 120 car. (+20)")
     else:
@@ -310,14 +338,15 @@ def tags_component(tags, hashtags, platform, lang="es", keyword="GTA 6",
         notes.append("solo amplio o solo nicho (+15)")
     else:
         notes.append("sin mezcla amplio/nicho (+0)")
-    kw = (keyword or "").lower().replace(" ", "")
-    # Relevancia: tag del juego (keyword) o tag del canal del tenant
+    kw_forms = [f.replace(" ", "") for f in _keyword_forms(keyword)]
+    # Relevancia: tag del juego (keyword o cualquiera de sus alias:
+    # "GTA 5" vale como "GTA V") o tag del canal del tenant
     # (channel_tag, p. ej. el tag del canal del tenant: lo pasa
     # quien conoce la identidad del tenant; sin él, el tag del
     # juego sigue dando el +30). Nunca un literal de un tenant
     # concreto en el código común (2026-11-19, cerebro genérico).
     ct = (channel_tag or "").lower().replace(" ", "").lstrip("#")
-    relevant = any(kw in p.replace(" ", "")
+    relevant = any(any(kw in p.replace(" ", "") for kw in kw_forms)
                    or (ct and ct in p.replace(" ", ""))
                    for p in pool)
     if relevant:
@@ -391,7 +420,7 @@ def coherence_component(title, game_verified, visible, keyword="GTA 6"):
     notes = []
     blocks = []
     low = title.lower()
-    names_game = bool(keyword and keyword.lower() in low) or "gta" in low
+    names_game = bool(keyword and _keyword_in(low, keyword)) or "gta" in low
     claims_gameplay = "gameplay" in low and names_game
     if claims_gameplay and (not game_verified or visible == "cams-only"):
         blocks.append("el título promete 'gameplay GTA 6' pero el juego "

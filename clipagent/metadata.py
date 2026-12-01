@@ -541,6 +541,27 @@ def _norm_title(title: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+def _fact_check_exempt_aliases(low, game):
+    """Alias de juegos que el título nombra SOLO para negarlos
+    (fact-check ¿Sabías que...?, SPEC-sabias-que v2 §5a): el
+    patrón exacto 'no es <falso>, es <real>' con <real> un alias
+    del juego de la ficha. Solo ese alias queda exento del fallo
+    de juego veraz; cualquier otro juego nombrado fuera del
+    patrón sigue fallando."""
+    exempt = set()
+    allowed = GAME_ALIASES.get(game or "", set())
+    if not allowed:
+        return exempt
+    real = "|".join(re.escape(a) for a in sorted(allowed))
+    for alias, canonical in KNOWN_GAMES.items():
+        if canonical == game:
+            continue
+        if re.search(r"\bno\s+es\s+" + re.escape(alias) +
+                     r"\b.{0,40}?\bes\s+(?:" + real + r")\b", low):
+            exempt.add(alias)
+    return exempt
+
+
 def _pattern_pack_id(pack):
     """ID de trazabilidad de un pack: v{version}:{generated_at}:{lang}."""
     if not isinstance(pack, dict):
@@ -1158,7 +1179,8 @@ def check_title_detail(title, moment_card):
     for alias in found_games:
         canonical = KNOWN_GAMES[alias]
         allowed = GAME_ALIASES.get(game or "", set())
-        if alias not in allowed:
+        if alias not in allowed and \
+                alias not in _fact_check_exempt_aliases(low, game):
             reasons.append(f"el título dice '{canonical}' pero el juego real "
                            f"es '{card.get('game_label')}'")
     # Un título sin juego nombrado nunca falla por juego; si el juego es

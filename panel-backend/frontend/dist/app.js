@@ -460,7 +460,7 @@ async function loadJobs() {
 async function workerAction(path, okText, btn, loadingText) {
   if (workerBusy) return;
   workerBusy = true;
-  const btns = [$("btnStart"), $("btnStop"), $("btnRunOnce"), $("btnRefreshW"), $("btnRunYoutube"), $("btnRunFacebook"), $("btnRunCompilation"), $("btnStartCfg"), $("btnStopCfg"), $("btnStartHero"), $("btnStopHero")].filter(Boolean);
+  const btns = [$("btnStart"), $("btnStop"), $("btnRunOnce"), $("btnRefreshW"), $("btnRunYoutube"), $("btnRunFacebook"), $("btnRunSabias"), $("btnRunCompilation"), $("btnStartCfg"), $("btnStopCfg"), $("btnStartHero"), $("btnStopHero")].filter(Boolean);
   const labels = btns.map((b) => b.innerHTML);
   btns.forEach((b) => { b.disabled = true; });
   if (btn) btn.innerHTML = esc(loadingText);
@@ -3863,6 +3863,41 @@ $("btnRunFacebook").addEventListener("click", async () => {
     const r = await api("/api/worker/run-facebook", { method: "POST", body: JSON.stringify({ facebook_url: url }) });
     if (r && r.ok === false) showMsg("No se pudo despachar: " + (r.reason || r.error || "motivo desconocido"), "err");
     else { showMsg("Reel despachado: el programa lo corta solo y lo deja en la Cola.", "info"); $("facebookUrl").value = ""; }
+    await loadWorker();
+  } catch (e) { showMsg(e.message, "err"); }
+  finally { workerBusy = false; setLoading(btn, false); }
+});
+// Formato ¿Sabías que...? (SPEC-sabias-que v2 §2, §7): el usuario
+// rellena el dato, el juego, la URL de YouTube (B-roll), la URL de
+// inspiración (opcional, nunca se descarga), el guion, el inicio y
+// la duración; despacha POST /api/worker/run-sabias-que. El tenant
+// viene de la sesión, nunca del cuerpo. El programa lo corta solo
+// y lo deja en la Cola: nunca se publica solo.
+$("btnToggleSabias").addEventListener("click", () => {
+  $("sabiasForm").classList.toggle("hidden");
+  if (!$("sabiasForm").classList.contains("hidden")) $("sabiasClaim").focus();
+});
+$("btnRunSabias").addEventListener("click", async () => {
+  const claim = ($("sabiasClaim").value || "").trim();
+  const game = $("sabiasGame").value;
+  const evidence = ($("sabiasEvidence").value || "").trim();
+  const inspiration = ($("sabiasInspiration").value || "").trim();
+  const script = ($("sabiasScript").value || "").trim();
+  const start = Number($("sabiasStart").value);
+  const duration = Number($("sabiasDuration").value);
+  if (!claim) { showMsg("Escribe primero el dato en una frase.", "err"); $("sabiasClaim").focus(); return; }
+  if (!evidence) { showMsg("Pega primero la URL de YouTube del video (el B-roll).", "err"); $("sabiasEvidence").focus(); return; }
+  if (!script) { showMsg("Escribe primero el guion en español (60-90 palabras).", "err"); $("sabiasScript").focus(); return; }
+  if (workerBusy) return;
+  workerBusy = true;
+  const btn = $("btnRunSabias");
+  setLoading(btn, true, "Despachando…");
+  try {
+    const body = { fact_claim: claim, fact_game: game, fact_evidence_url: evidence, script_es: script, start_sec: start, duration_s: duration, language: "es" };
+    if (inspiration) body.inspiration_url = inspiration;
+    const r = await api("/api/worker/run-sabias-que", { method: "POST", body: JSON.stringify(body) });
+    if (r && r.ok === false) showMsg("No se pudo despachar: " + (r.reason || r.error || "motivo desconocido"), "err");
+    else { showMsg("¿Sabías que...? despachado: el programa lo corta solo y lo deja en la Cola para que lo apruebes.", "info"); $("sabiasClaim").value = ""; $("sabiasEvidence").value = ""; $("sabiasInspiration").value = ""; $("sabiasScript").value = ""; }
     await loadWorker();
   } catch (e) { showMsg(e.message, "err"); }
   finally { workerBusy = false; setLoading(btn, false); }

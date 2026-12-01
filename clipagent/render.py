@@ -3571,11 +3571,57 @@ def detect_vod_facecam(video_path, duration, cfg=None, n_samples=5):
             "samples": samples, "hits": hits, "boxes": voted}
 
 
+def _ffmpeg_filter_path(path):
+    """Ruta escapada para un filtro ffmpeg (ass='...')."""
+    return "'" + str(path).replace("\\", "\\\\").replace("'", "'\\''") + "'"
+
+
+def build_overlay_cmd(video_path, output_path, banner_png=None,
+                      ass_path=None, crf=23, preset="fast"):
+    """Comando ffmpeg de segunda pasada sobre un clip ya cortado:
+    banner PNG + subtítulos ASS quemados.
+
+    Banner en (103, 811) — la geometría de rubius.py
+    (BANNER_X0/X1/Y0/Y1 = 103, 967, 811, 1099) — visible solo
+    0,5-3,5 s (BANNER_SHOW); el ASS (guion) empieza a los 3,5 s,
+    así que nunca se pisan. El audio se copia sin re-codificar.
+
+    None si no hay nada que quemar (el llamador usa el clip tal
+    cual). Pensado para ¿Sabías que...? (spec v2 §4): el render
+    normal no pasa por aquí y no cambia.
+    """
+    if not banner_png and not ass_path:
+        return None
+    cmd = ["ffmpeg", "-y", "-v", "error", "-i", str(video_path)]
+    if banner_png:
+        cmd += ["-i", str(banner_png)]
+    if banner_png and ass_path:
+        graph = ("[0:v][1:v]overlay=103:811:"
+                 "enable='between(t,0.5,3.5)'[vtmp];"
+                 f"[vtmp]ass={_ffmpeg_filter_path(ass_path)}[vout]")
+    elif banner_png:
+        graph = ("[0:v][1:v]overlay=103:811:"
+                 "enable='between(t,0.5,3.5)'[vout]")
+    else:
+        graph = f"[0:v]ass={_ffmpeg_filter_path(ass_path)}[vout]"
+    return cmd + ["-filter_complex", graph,
+                  "-map", "[vout]", "-map", "0:a",
+                  "-c:a", "copy",
+                  "-c:v", "libx264", "-preset", preset,
+                  "-crf", str(crf), "-pix_fmt", "yuv420p",
+                  "-movflags", "+faststart", str(output_path)]
+
+
 def cut_clip_with_layout(video_path, start_sec, duration, output_path,
                          crf=23, preset="fast", crop="center",
                          layout_mode="auto", cfg=None, game_voice=None,
-                         hype_s=None):
+                         hype_s=None, banner_png=None, ass_path=None):
     """Corta un clip vertical 1080x1920 con layout responsive.
+
+    ``banner_png`` / ``ass_path`` (opcionales, ¿Sabías que...?):
+    segunda pasada con build_overlay_cmd que quema el banner del
+    título (0,5-3,5 s) y los subtítulos ASS sobre el clip ya
+    cortado. Sin ellos, el comportamiento es el de siempre.
 
     Devuelve la decisión de layout (para el manifiesto). Si el layout
     es uno solo para todo el clip, un solo pase de ffmpeg; si cambia
@@ -3657,6 +3703,19 @@ def cut_clip_with_layout(video_path, start_sec, duration, output_path,
     if r.returncode != 0:
         raise RuntimeError(f"ffmpeg falló cortando {output_path}:\n"
                            f"{r.stderr.strip()[-2000:]}")
+    if banner_png or ass_path:
+        # Segunda pasada (¿Sabías que...?, spec v2 §4): banner +
+        # ASS quemados sobre el clip ya cortado. El audio se copia.
+        tmp_path = f"{output_path}.overlay.mp4"
+        overlay_cmd = build_overlay_cmd(
+            output_path, tmp_path, banner_png=banner_png,
+            ass_path=ass_path, crf=crf, preset=preset)
+        r2 = subprocess.run(overlay_cmd, capture_output=True, text=True)
+        if r2.returncode != 0:
+            raise RuntimeError(
+                f"ffmpeg falló quemando banner/ASS en {output_path}:\n"
+                f"{r2.stderr.strip()[-2000:]}")
+        os.replace(tmp_path, output_path)
     decision["output"] = output_path
     return decision
 

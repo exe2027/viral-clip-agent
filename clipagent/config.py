@@ -403,6 +403,27 @@ DEFAULT_CONFIG = {
         "title_len": [40, 55],
         "gemini_retries": 2,
     },
+    # Formato ¿Sabías que...? (SPEC-sabias-que v2, 2026-12-01):
+    # fuente única de los criterios del formato; load_sabias_config
+    # falla fuerte si falta la sección o una clave (sin defaults
+    # silenciosos). Espejo en config.yaml `sabias_que:`.
+    "sabias_que": {
+        "enabled": True,
+        "min_duration_s": 30,
+        "max_duration_s": 45,
+        "languages": ["es"],
+        "require_human_approval": True,
+        "disputed_phrases": ["13 años", "13 years", "tardó 13 años",
+                             "13 años en desarrollarse"],
+        "script_link_words": ["es", "en", "la", "el", "los", "las",
+                              "un", "una", "y", "o", "pero", "como",
+                              "que", "de", "con", "por", "su", "se",
+                              "lo", "al", "del", "a"],
+        "allow_instagram_download": False,
+        "state_file": "sabias-claims.json",
+        "cooldown_days": 7,
+        "primary_source_channels": ["rockstargames"],
+    },
 }
 
 

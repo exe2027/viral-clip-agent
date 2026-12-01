@@ -50,6 +50,9 @@ KNOWN_TOP_KEYS = {
     # valida en clipagent/clasificador.py
     # (load_clasificador_config).
     "clasificador",
+    # Formato ¿Sabías que...? (2026-12-01); se valida en
+    # clipagent/sabias_que.py (load_sabias_config).
+    "sabias_que",
     # Señales de Uri (2026-11-17): solo diagnóstico, no puntaje.
     "signals",
     # Títulos verdad (spec 2026-11-25, R9.1): fuente única de las
