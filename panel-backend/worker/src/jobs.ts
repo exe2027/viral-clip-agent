@@ -51,7 +51,6 @@ import {
   logClipEvent,
   logWorkerEvent,
   maturityOut,
-  parsePlatforms,
   platformMax,
   queueClipCompare,
   randomPublishDelayMs,
@@ -751,6 +750,11 @@ interface FloorChannelState {
   /** Clips ya intentados para este canal en este pase (no se reintentan: el gate no cambia dentro del ciclo). */
   tried: Set<number>;
   blocked: string[];
+  /** REGLA 2026-12-01: el canal frenó el clip elegido solo por un
+   *  motivo que se resuelve en minutos (cross15/min90/spacing):
+   *  espera a ESE clip en este pase y no toma otro clip por ese
+   *  hueco (el ciclo siguiente lo reintenta ahí). */
+  waitingShortLived?: boolean;
 }
 
 /**
@@ -766,6 +770,18 @@ export function resetFloorEventLogForTests(): void {
 }
 
 const AUTO_ENQUEUE_MAX_CLIPS_PER_CYCLE = 5;
+
+/** Cupo de diversidad (2026-12-02, orden del usuario): máximo 2
+ *  momentos distintos por influencer, día (Chile) e idioma en el
+ *  auto-enqueue. Cuenta publicados de hoy (posted_day = hoy) +
+ *  programados para hoy (next_run_at dentro del día Chile), el
+ *  mismo criterio de "hoy" del pase del piso. Clips sin
+ *  influencer_id no se bloquean; los "sabías que" van por su
+ *  propio pase (kind publish_sabias_que, clip_id NULL) y tampoco.
+ *  Fail-open: si el ciclo no encoló nada y solo quedaban clips
+ *  sobre el cupo, pasa el mejor de ellos (registrado en
+ *  worker_events) para no dejar la cola muerta. */
+const MAX_MOMENTS_PER_INFLUENCER_PER_DAY = 2;
 
 /** Máx. clips escaneados por ciclo (60, F4, spec 2026-11-24):
  *  clips visitados, incluidos los saltados por hasVigente o por
@@ -933,24 +949,118 @@ export async function autoEnqueueTopClips(env: Env, tenant: Tenant): Promise<Aut
     }
     const queue = await listQueueClips(env.DB, tenant);
     const today = santiagoDayKey();
+    // Cupo de diversidad: momentos de hoy por influencer+idioma.
+    // Dos lecturas acotadas (publicados de hoy por posted_day y
+    // programados, que son pocos) + una lectura por clip distinto
+    // para su influencer. Si algo falla, el cupo arranca vacío
+    // (fail-open: nunca tumba el ciclo por diversidad).
+    const diversityDayStartMs = santiagoWallToUtcMs(today, "00:00");
+    const diversityDayEndMs = santiagoWallToUtcMs(santiagoDayKeyMs(Date.now() + 86400000), "00:00");
+    const momentsToday = new Map<string, Set<number>>();
+    const countedClipIds = new Set<number>();
+    try {
+      type DiversityJob = { clip_id: number | null; state: string; posted_day: string | null; next_run_at: number | null };
+      const postedRows = await env.DB.prepare(
+        "SELECT clip_id, state, posted_day, next_run_at FROM jobs WHERE tenant_id = ? AND kind = 'publish' AND state = 'posted' AND posted_day = ?",
+      ).bind(tenant, today).all<DiversityJob>();
+      const scheduledRows = await env.DB.prepare(
+        "SELECT clip_id, state, posted_day, next_run_at FROM jobs WHERE tenant_id = ? AND kind = 'publish' AND state IN ('scheduled','processing')",
+      ).bind(tenant).all<DiversityJob>();
+      const todayClipIds = new Set<number>();
+      for (const j of postedRows.results) {
+        if (j.clip_id !== null && j.clip_id !== undefined) todayClipIds.add(j.clip_id);
+      }
+      for (const j of scheduledRows.results) {
+        if (j.clip_id === null || j.clip_id === undefined) continue;
+        if (j.next_run_at !== null && j.next_run_at >= diversityDayStartMs && j.next_run_at < diversityDayEndMs) {
+          todayClipIds.add(j.clip_id);
+        }
+      }
+      for (const clipId of todayClipIds) {
+        const row = await env.DB.prepare(
+          "SELECT id, influencer_id, language FROM clips WHERE tenant_id = ? AND id = ?",
+        ).bind(tenant, clipId).first<{ id: number; influencer_id: number | null; language: string | null }>();
+        if (!row || row.influencer_id === null || row.influencer_id === undefined) continue;
+        const key = `${row.influencer_id}|${clipLanguage(row)}`;
+        if (!momentsToday.has(key)) momentsToday.set(key, new Set());
+        momentsToday.get(key)?.add(clipId);
+        countedClipIds.add(clipId);
+      }
+    } catch {
+      // Sin conteo: el cupo no frena este ciclo.
+    }
+    const overDiversityCap = (clip: ClipRow): boolean => {
+      if (clip.influencer_id === null || clip.influencer_id === undefined) return false;
+      // El mismo momento ya contado hoy (completar plataformas
+      // que faltan) no es un momento nuevo: no se bloquea.
+      if (countedClipIds.has(clip.id)) return false;
+      const key = `${clip.influencer_id}|${clipLanguage(clip)}`;
+      return (momentsToday.get(key)?.size ?? 0) >= MAX_MOMENTS_PER_INFLUENCER_PER_DAY;
+    };
+    const noteMomentEnqueued = (clip: ClipRow): void => {
+      if (clip.influencer_id === null || clip.influencer_id === undefined) return;
+      if (countedClipIds.has(clip.id)) return;
+      const key = `${clip.influencer_id}|${clipLanguage(clip)}`;
+      if (!momentsToday.has(key)) momentsToday.set(key, new Set());
+      momentsToday.get(key)?.add(clip.id);
+      countedClipIds.add(clip.id);
+    };
+    const skippedOverCap: ClipRow[] = [];
+    const noteSkippedOverCap = (clip: ClipRow): void => {
+      if (!skippedOverCap.some((c) => c.id === clip.id)) skippedOverCap.push(clip);
+    };
     let considered = 0;
     let enqueued = 0;
     let blocked = 0;
     let qualityBlocked = 0;
     let evaluated = 0;
     let scanned = 0;
+    // REGLA 2026-12-01 (mismo video en todas las redes, orden del
+    // usuario 1-dic): plataformas en espera por un freno de minutos
+    // (cross15 / min90 / spacing) de UN clip: en este ciclo no se
+    // les da otro clip por ese hueco; el ciclo siguiente reintenta
+    // el mismo clip ahí (need lo sigue incluyendo mientras no
+    // tenga job). Así TikTok no toma el clip #2 mientras el #1
+    // solo espera 15 min por su hermano de YouTube. Un freno duro
+    // o de día (rolling, tope diario, sin credencial) NO espera:
+    // ese momento no puede salir ahí hoy y la plataforma sí toma
+    // otro clip. La espera es por ciclo (5 min) y por
+    // plataforma+idioma; no toca cuotas, dedup ni el freno A4
+    // (los motivos cortos no son duros, así que no aparcan el clip).
+    const waitingShortLived = new Set<string>(); // `${platform}|${language}`
     // Intenta encolar un clip (F1/F1b/F3/F4): calcula las
     // plataformas que aún necesitan trabajo, respeta el freno A4
     // y llama a tryEnqueueClipPublish con ese conjunto como
     // override. Devuelve true si encoló al menos un job.
-    const attemptClip = async (clip: ClipRow, countEvaluated: boolean): Promise<boolean> => {
+    const attemptClip = async (
+      clip: ClipRow,
+      countEvaluated: boolean,
+      diversityMode: "normal" | "failOpen" | "exempt" = "normal",
+    ): Promise<boolean> => {
       // B4.1 (spec 2026-11-27): un clip con veredicto rechazado
       // FIRME no se evalúa: ni considered/evaluated, ni intento
       // A4, ni evento de freno. El salto va ANTES de la siembra
       // A4, del chequeo A4 y del cálculo de `need`.
       if (qualityGateForClip(clip).hard === true) return false;
+      // Retenido para revisión humana (publish_blocked): el gate lo
+      // frena en TODAS las plataformas hasta desbloquearlo en el
+      // Editor; evaluarlo consume el presupuesto del ciclo y deja
+      // sin hueco a clips viables (seba 2026-12-02: los retenidos
+      // top de la Cola aparcaban el auto-enqueue entero).
+      if (clip.publish_blocked === 1) return false;
+      // Cupo de diversidad: sobre el cupo se salta sin gastar
+      // presupuesto; queda anotado para el fail-open de fin de
+      // ciclo si no hubo ninguna alternativa que encolara.
+      const wasOverCap = overDiversityCap(clip);
+      if (wasOverCap && diversityMode === "normal") {
+        noteSkippedOverCap(clip);
+        return false;
+      }
       const need = await platformsNeedingWork(env.DB, tenant, clip);
       if (need.length === 0) return false;
+      const clipLang = clipLanguage(clip);
+      const needOpen = need.filter((p) => !waitingShortLived.has(`${p}|${clipLang}`));
+      if (needOpen.length === 0) return false;
       // Freno A4 por clip (memoria + siembra por lectura): un clip
       // que ya falló hoy no se reintenta cada minuto. Sin escribir
       // nada: el salto no deja evento (el motivo ya quedó en
@@ -966,8 +1076,15 @@ export async function autoEnqueueTopClips(env: Env, tenant: Tenant): Promise<Aut
       // hasVigente y por A4 son gratis).
       considered++;
       if (countEvaluated) evaluated++;
-      const r = await tryEnqueueClipPublish(env, tenant, clip, { actor: "worker", logToWorkerEvents: true, platforms: need });
+      const r = await tryEnqueueClipPublish(env, tenant, clip, { actor: "worker", logToWorkerEvents: true, platforms: needOpen });
       blocked += r.blocked.length;
+      // REGLA 2026-12-01: plataformas que frenaron este clip solo
+      // por minutos esperan a este clip en este ciclo (ver arriba).
+      for (const b of r.blocked) {
+        if (b.includes(": ") && shortLivedBlock([b])) {
+          waitingShortLived.add(`${b.slice(0, b.indexOf(": "))}|${clipLang}`);
+        }
+      }
       // Puerta de calidad B4: los bloqueos por calidad cuentan
       // aparte; si hubo al menos uno, se revisa la tasa del día
       // (solo lecturas + aviso si supera el 30%, nunca tumba el
@@ -977,10 +1094,11 @@ export async function autoEnqueueTopClips(env: Env, tenant: Tenant): Promise<Aut
         clearAutoEnqueueState(clip.id);
         await clearAutoEnqueueAttemptPersisted(env.DB, tenant, clip.id, today);
         enqueued += r.jobs.length;
+        noteMomentEnqueued(clip);
         await logWorkerEvent(
           env.DB,
           "auto_publish",
-          `Auto-enqueue: clip #${clip.id} encolado en ${r.jobs.map((j) => j.platform).join(", ")} (top de la Cola con boost).`,
+          `Auto-enqueue: clip #${clip.id} encolado en ${r.jobs.map((j) => j.platform).join(", ")} (top de la Cola con boost).${wasOverCap && diversityMode === "failOpen" ? " Cupo de diversidad: pasó por fail-open (sin alternativa en el ciclo)." : ""}`,
           tenant,
         ).catch(() => {});
         return true;
@@ -995,6 +1113,12 @@ export async function autoEnqueueTopClips(env: Env, tenant: Tenant): Promise<Aut
     };
     for (const clip of queue) {
       if (considered >= AUTO_ENQUEUE_MAX_CLIPS_PER_CYCLE || evaluated >= AUTO_ENQUEUE_MAX_EVALUATED_PER_CYCLE || scanned >= AUTO_ENQUEUE_MAX_SCANNED_PER_CYCLE) break;
+      // Saltos en memoria (calidad dura / retenido): no leen D1, no
+      // consumen el presupuesto de escaneo. Sin esto, 60 clips
+      // viejos sin veredicto al tope de la Cola agotan el ciclo y
+      // los viables validados de más abajo nunca se evalúan
+      // (seba 2026-12-02: TT/FB/EN sin jobs con cuota libre).
+      if (qualityGateForClip(clip).hard === true || clip.publish_blocked === 1) continue;
       scanned++;
       await attemptClip(clip, true);
     }
@@ -1009,7 +1133,9 @@ export async function autoEnqueueTopClips(env: Env, tenant: Tenant): Promise<Aut
       let sealedDone = 0;
       for (const clip of sealed) {
         if (considered >= AUTO_ENQUEUE_MAX_CLIPS_PER_CYCLE || sealedDone >= 2) break;
-        if (await attemptClip(clip, false)) sealedDone++;
+        // Sellado = momento ya publicado: completar plataformas
+        // no es un momento nuevo, exento del cupo de diversidad.
+        if (await attemptClip(clip, false, "exempt")) sealedDone++;
       }
     }
     // PASE DEL PISO 3/DÍA (SPEC piso-3-por-dia v2 §2): después del
@@ -1107,6 +1233,13 @@ export async function autoEnqueueTopClips(env: Env, tenant: Tenant): Promise<Aut
         // rechazado firme no se evalúa (ni `tried`, ni `need`, ni
         // A4, ni evento).
         if (qualityGateForClip(clip).hard === true) return false;
+        if (clip.publish_blocked === 1) return false;
+        // Cupo de diversidad también en el piso: sobre el cupo se
+        // salta (queda para el fail-open si nada encoló).
+        if (overDiversityCap(clip)) {
+          noteSkippedOverCap(clip);
+          return false;
+        }
         if (ch.tried.has(clip.id)) return false;
         ch.tried.add(clip.id);
         let need = needCache.get(clip.id);
@@ -1143,6 +1276,7 @@ export async function autoEnqueueTopClips(env: Env, tenant: Tenant): Promise<Aut
           clearAutoEnqueueState(clip.id);
           await clearAutoEnqueueAttemptPersisted(env.DB, tenant, clip.id, today);
           enqueued += r.jobs.length;
+          noteMomentEnqueued(clip);
           for (const j of r.jobs) {
             ch.scheduledToday++;
             if (j.next_run_at !== null && j.next_run_at !== undefined) {
@@ -1160,21 +1294,52 @@ export async function autoEnqueueTopClips(env: Env, tenant: Tenant): Promise<Aut
         if (hasHardBlock(r.blocked)) await recordAutoEnqueueAttempt(env.DB, tenant, clip.id, Date.now(), today);
         return false;
       };
-      for (const ch of channels) {
-        while (ch.postedToday + ch.scheduledToday < ch.floor) {
+      // REGLA 2026-12-01 (mismo video en todas las redes, orden del
+      // usuario 1-dic): el pase del piso elige el momento UNA vez y
+      // lo intenta en TODOS los canales con déficit de su idioma
+      // antes de pasar al siguiente clip. Antes era al revés
+      // (canal por canal, cada canal elegía su clip desde el tope
+      // de la Cola): si la puerta de un canal frenaba el clip top
+      // —credencial, día libre, rolling, espaciamiento— ese canal
+      // tomaba el siguiente clip y cada red terminaba con vídeos
+      // distintos (grids distintos en TikTok e Instagram, 1-dic).
+      // El bucle es clip-mayor: por cada clip de la Cola, todos
+      // sus canales con déficit; se repite mientras algún canal
+      // progrese. Si un canal frena el clip elegido SOLO por un
+      // motivo que se resuelve en minutos (cross15 / min90 /
+      // spacing), ese canal ESPERA a ese clip en este pase (no
+      // toma otro clip por ese hueco: el ciclo siguiente lo
+      // reintenta ahí, bucle principal mediante); si el freno es
+      // duro o de día (rolling, tope diario, sin credencial…),
+      // el canal sí pasa al siguiente clip, porque ese momento
+      // no puede salir ahí hoy. Las puertas no se relajan: gate,
+      // rolling, tope diario, piso 90 min y 15 min entre
+      // plataformas deciden igual por canal; solo cambia QUÉ clip
+      // se intenta en cada canal. El presupuesto compartido
+      // (considered/evaluated/scanned) y la cota de no-derrame se
+      // mantienen; ch.tried impide reintentar el mismo (clip,
+      // canal) en el ciclo.
+      let floorProgressed = true;
+      while (floorProgressed) {
+        if (considered >= AUTO_ENQUEUE_MAX_CLIPS_PER_CYCLE || evaluated >= AUTO_ENQUEUE_MAX_EVALUATED_PER_CYCLE || scanned >= AUTO_ENQUEUE_MAX_SCANNED_PER_CYCLE) break;
+        floorProgressed = false;
+        for (const clip of queue) {
           if (considered >= AUTO_ENQUEUE_MAX_CLIPS_PER_CYCLE || evaluated >= AUTO_ENQUEUE_MAX_EVALUATED_PER_CYCLE || scanned >= AUTO_ENQUEUE_MAX_SCANNED_PER_CYCLE) break;
-          let progressed = false;
-          for (const clip of queue) {
-            if (ch.postedToday + ch.scheduledToday >= ch.floor) break;
+          const clipLang = clipLanguage(clip);
+          for (const ch of channels) {
+            if (ch.language !== clipLang) continue;
+            if (ch.waitingShortLived) continue;
+            if (ch.postedToday + ch.scheduledToday >= ch.floor) continue;
             if (considered >= AUTO_ENQUEUE_MAX_CLIPS_PER_CYCLE || evaluated >= AUTO_ENQUEUE_MAX_EVALUATED_PER_CYCLE || scanned >= AUTO_ENQUEUE_MAX_SCANNED_PER_CYCLE) break;
-            if (clipLanguage(clip) !== ch.language) continue;
-            if (await attemptClipForChannel(clip, ch)) progressed = true;
+            const blockedBefore = ch.blocked.length;
+            if (await attemptClipForChannel(clip, ch)) {
+              floorProgressed = true;
+            } else if (shortLivedBlock(ch.blocked.slice(blockedBefore))) {
+              // El clip elegido solo espera minutos en este canal:
+              // no se sustituye por otro clip en este pase.
+              ch.waitingShortLived = true;
+            }
           }
-          // Una pasada completa por la Cola sin encolar nada para
-          // este canal no se repite: el gate no cambia dentro del
-          // ciclo (los jobs creados para otros canales solo pueden
-          // endurecerlo, nunca aflojarlo).
-          if (!progressed) break;
         }
       }
       // Evento de déficit por canal que sigue corto (un evento por
@@ -1193,6 +1358,15 @@ export async function autoEnqueueTopClips(env: Env, tenant: Tenant): Promise<Aut
           tenant,
         ).catch(() => {});
       }
+    }
+    // Fail-open de diversidad: si el ciclo no encoló nada y solo
+    // quedaban clips sobre el cupo (sin alternativa que saliera),
+    // pasa el mejor de ellos para no dejar la cola muerta. Dentro
+    // del presupuesto del ciclo; el motivo queda en el evento.
+    if (enqueued === 0 && skippedOverCap.length > 0
+      && considered < AUTO_ENQUEUE_MAX_CLIPS_PER_CYCLE
+      && evaluated < AUTO_ENQUEUE_MAX_EVALUATED_PER_CYCLE) {
+      await attemptClip(skippedOverCap[0] as ClipRow, true, "failOpen");
     }
     if (qualityBlocked > 0) {
       await maybeAlertQualityDiscards(env.DB, tenant, env).catch(() => "failed" as const);
@@ -1227,8 +1401,12 @@ async function platformsNeedingWork(
     .all<{ id: number; platform: string; state: string; posted_day: string | null }>()
     .catch(() => ({ results: [] as Array<{ id: number; platform: string; state: string; posted_day: string | null }> }));
   const linked = await linkedPlatforms(db, tenant, clipLanguage(clip));
-  const listed = parsePlatforms(clip.platforms);
-  return [...new Set([...listed, ...linked])].filter(
+  // Solo plataformas con cuenta lista EN EL IDIOMA del clip: la
+  // lista guardada en el clip trae las 4 siempre, y un clip EN
+  // pedía Instagram/Facebook en inglés (cuentas que no existen),
+  // consumiendo el presupuesto del ciclo sin poder salir nunca
+  // ahí (seba 2026-12-02). EN = YouTube + TikTok; ES = las 4.
+  return linked.filter(
     (p) => !vigente.results.some(
       (j) => j.platform === p && (j.state === "scheduled" || j.state === "processing" || j.state === "posted"),
     ),
@@ -1245,6 +1423,21 @@ function hasHardBlock(blocked: string[]): boolean {
   return blocked.some((b) => {
     const reason = b.includes(": ") ? b.slice(b.indexOf(": ") + 2) : b;
     return !classifyGateBlock(reason).transient;
+  });
+}
+
+/** ¿El bloqueo se resuelve SOLO en minutos, dentro del mismo día?
+ *  (REGLA 2026-12-01, mismo video en todas las redes): retry kinds
+ *  cross15 / min90 / spacing — el canal espera a ese clip en este
+ *  pase en vez de tomar otro. Rolling / tope diario / mañana no
+ *  entran: ese momento no puede salir ahí hoy y el canal sí puede
+ *  tomar otro clip. Un motivo no reconocido clasifica duro
+ *  (fail-closed) y tampoco espera. */
+function shortLivedBlock(blocked: string[]): boolean {
+  return blocked.some((b) => {
+    const reason = b.includes(": ") ? b.slice(b.indexOf(": ") + 2) : b;
+    const retry = classifyGateBlock(reason).retry;
+    return retry === "cross15" || retry === "min90" || retry === "spacing";
   });
 }
 

@@ -71,6 +71,22 @@ auditoría no esté en verde. El cliente de subida directa por API
 (TikTok Direct Post, Graph API) NO está implementado todavía: es
 trabajo futuro, después de que cada cuenta pase su auditoría.
 
+### Etiqueta de juego en Instagram (observado 2026-12-01)
+- Los reels de GTA 6 publicados por Graph API salen etiquetados
+  por Instagram como «Grand Theft Auto V» (2013) en la sección
+  Juegos — visto en el reel de DjMariio (carreras de GTA 6,
+  30-nov). La API no tiene parámetro de juego: el contenedor solo
+  manda `media_type=REELS`, `video_url` y `caption` (ver
+  `panel-backend/worker/src/publish/instagram.ts`); la categoría
+  interna del panel es «GTA VI». La etiqueta la pone Instagram por
+  detección automática, y GTA VI (lanzado 19-nov-2026) aún no está
+  en su catálogo: cae en GTA V, el más parecido. No se arregla
+  desde el código ni editando el reel ya publicado (Editar solo
+  permite caption, etiquetas de personas, ubicación y texto
+  alternativo). Cuando Meta agregue GTA VI al catálogo, los reels
+  nuevos deberían etiquetarse bien solos; vigilar el próximo reel
+  de Instagram antes de tocar nada.
+
 ## Auditoría de cuentas — `audit_accounts()`
 
 Checklist pasa/no-pasa por cuenta. Sin fila en verde, esa cuenta

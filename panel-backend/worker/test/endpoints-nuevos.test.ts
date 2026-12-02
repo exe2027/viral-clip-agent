@@ -369,7 +369,7 @@ describe("influencers", () => {
       body: { platform: "twitch", handle: "OtroStreamer", permission: true, active: true },
     });
     expect(r.status).toBe(400);
-    expect(String(r.json.error)).toContain("10 del lanzamiento");
+    expect(String(r.json.error)).toContain("24 streamers habilitados");
     const list = await call(env, "GET", "/api/influencers", { token: await tokenFor("seba", "sebastian") });
     expect(list.json.influencers).toEqual([]);
   });
@@ -402,7 +402,7 @@ describe("influencers", () => {
     const tok = await tokenFor("seba", "sebastian");
     const activate = await call(env, "PATCH", "/api/influencers/1", { token: tok, body: { active: true } });
     expect(activate.status).toBe(400);
-    expect(String(activate.json.error)).toContain("10 del lanzamiento");
+    expect(String(activate.json.error)).toContain("24 streamers habilitados");
     const edit = await call(env, "PATCH", "/api/influencers/1", { token: tok, body: { notes: "pendiente de permiso", permission: true } });
     expect(edit.status).toBe(200);
     expect((edit.json.influencer as Record<string, unknown>).notes).toBe("pendiente de permiso");

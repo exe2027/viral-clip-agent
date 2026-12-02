@@ -35,12 +35,7 @@ export {
   type WarmupStage,
 } from "./limits";
 // Ajustes (2026-11-30 noche): viven en settings.ts; aquí se
-// re-exportan para los importadores existentes. El `export { type
-// EffectiveSettings }` de abajo NO mete el nombre en el ámbito
-// local (re-export no es import): refreshAccountMaturity lo usa
-// como tipo, así que hace falta este import local (fix tsc
-// TS2304 preexistente del merge v5.8.2).
-import type { EffectiveSettings } from "./settings";
+// re-exportan para los importadores existentes.
 export {
   DAILY_FLOOR_PER_PLATFORM,
   DEFAULT_PANEL_SETTINGS,
@@ -309,18 +304,6 @@ export interface ViralData {
   // patch significa BORRARLO (ver mergeViralJson): el merge de
   // viral no tiene otra forma de quitar una clave.
   hold_reason?: string | null;
-  // Formato ¿Sabías que...? (SPEC-sabias-que v2, 2026-12-01): un
-  // trabajo de dato verificable. job_type "sabias_que" marca el
-  // clip; fact_claim/fact_game/script_es son el dato; subtitles_source
-  // "script" = subtítulos del guion, NO de transcripción (un
-  // subtitles_complete=0 honesto); retention_reason = motivo de
-  // retención visible en la Cola (el trabajo nunca auto-publica).
-  job_type?: "sabias_que";
-  fact_claim?: string;
-  fact_game?: "GTA V" | "GTA 6";
-  script_es?: string;
-  subtitles_source?: "script";
-  retention_reason?: string | null;
 }
 
 /** Parsea clips.viral (string JSON) a objeto; si está vacío o roto, {}. */
@@ -536,49 +519,6 @@ export function parseViralInput(body: Record<string, unknown>): Partial<ViralDat
         out.hold_reason = v.hold_reason.trim();
       }
     }
-    // Formato ¿Sabías que...? (SPEC-sabias-que v2 §7): campos del
-    // dato, conjunto cerrado. job_type solo vale "sabias_que";
-    // fact_game solo "GTA V" | "GTA 6" (canónico, nunca "gta5").
-    if (v.job_type !== undefined) {
-      if (v.job_type !== "sabias_que") return "viral.job_type debe ser \"sabias_que\".";
-      out.job_type = "sabias_que";
-    }
-    const sabiasText = (key: "fact_claim" | "script_es", max: number): string | null => {
-      if (v[key] === undefined) return null;
-      if (typeof v[key] !== "string" || (v[key] as string).trim() === "") {
-        return `viral.${key} debe ser texto no vacío.`;
-      }
-      if ((v[key] as string).trim().length > max) {
-        return `viral.${key} no puede superar ${max} caracteres.`;
-      }
-      return null;
-    };
-    for (const [key, max] of [["fact_claim", 500], ["script_es", 5000]] as const) {
-      const e = sabiasText(key, max);
-      if (e) return e;
-      if (v[key] !== undefined) out[key] = (v[key] as string).trim();
-    }
-    if (v.fact_game !== undefined) {
-      if (v.fact_game !== "GTA V" && v.fact_game !== "GTA 6") {
-        return "viral.fact_game debe ser \"GTA V\" o \"GTA 6\" (canónico).";
-      }
-      out.fact_game = v.fact_game;
-    }
-    if (v.subtitles_source !== undefined) {
-      if (v.subtitles_source !== "script") return "viral.subtitles_source debe ser \"script\".";
-      out.subtitles_source = "script";
-    }
-    if (v.retention_reason !== undefined) {
-      if (v.retention_reason === null) {
-        out.retention_reason = null;
-      } else if (typeof v.retention_reason !== "string") {
-        return "viral.retention_reason debe ser texto (o null para quitarlo).";
-      } else if (v.retention_reason.trim().length > 500) {
-        return "viral.retention_reason no puede superar 500 caracteres.";
-      } else if (v.retention_reason.trim() !== "") {
-        out.retention_reason = v.retention_reason.trim();
-      }
-    }
   }
   // Campos sueltos (mandan sobre `viral`).
   if (body.seo_scores !== undefined) {
@@ -669,19 +609,6 @@ export function mergeViralJson(existing: string | null | undefined, patch: Parti
   if (patch.hold_reason !== undefined) {
     if (patch.hold_reason === null) delete next.hold_reason;
     else next.hold_reason = patch.hold_reason;
-  }
-  // Formato ¿Sabías que...? (SPEC-sabias-que v2 §7): los campos
-  // del dato reemplazan a los anteriores (cada trabajo tiene su
-  // propio dato); retention_reason con `null` se borra, como
-  // hold_reason.
-  if (patch.job_type !== undefined) next.job_type = patch.job_type;
-  if (patch.fact_claim !== undefined) next.fact_claim = patch.fact_claim;
-  if (patch.fact_game !== undefined) next.fact_game = patch.fact_game;
-  if (patch.script_es !== undefined) next.script_es = patch.script_es;
-  if (patch.subtitles_source !== undefined) next.subtitles_source = patch.subtitles_source;
-  if (patch.retention_reason !== undefined) {
-    if (patch.retention_reason === null) delete next.retention_reason;
-    else next.retention_reason = patch.retention_reason;
   }
   return JSON.stringify(next);
 }
@@ -1489,9 +1416,7 @@ export interface NewClip {
   publish_blocked: number;
   needs_human_transcription: number;
   subtitles_complete: number;
-  game: string; // categoría: siempre "GTA VI" (gate, ver isGtaViGame),
-  // salvo ¿Sabías que...? (job_type="sabias_que"): "GTA V" o "GTA 6"
-  // (canónico, ver parseClipInput).
+  game: string; // categoría: siempre "GTA VI" (gate, ver isGtaViGame)
   // Idioma del clip (0019): "es" | "en". El cerebro lo manda en
   // POST /api/clips; sin él, "es" (clips heredados).
   language: string;
@@ -2601,12 +2526,27 @@ export function isCampaignStreamer(handle: string | null | undefined): boolean {
   return c !== null && c.netRatePer1k >= NET_FLOOR_PER_1K_USD && c.followers >= FAME_MIN_FOLLOWERS;
 }
 
-/** Puerta de activación ampliada (2026-11-23): los 10 del lanzamiento
- *  + los 4 virales de campaña FAMOSOS (regla 18:50: Bobby Van Riper
- *  queda fuera por fama). Cualquier otro handle se puede crear
- *  desactivado, pero activarlo sigue siendo 400. */
+/** Puerta de activación (2026-12-02, orden del usuario: rotación
+ *  y cupo por influencer): espejo exacto de los 24 habilitados
+ *  (`enabled: true`) de streamers.yaml, en su orden. Antes la
+ *  puerta solo dejaba 14 (10 del lanzamiento + 4 de campaña) y
+ *  peereira7, noni y los 8 EN principales recibían 400 al
+ *  activarlos aunque el cerebro los vigila. Bobby Van Riper
+ *  queda fuera: `enabled: false` en el YAML (regla 2026-11-23
+ *  18:50, solo famosos). Esto solo PERMITE activar en el panel;
+ *  no crea ni activa filas en D1. Si streamers.yaml cambia, esta
+ *  lista cambia con él (test anti-deriva en influencers.test.ts). */
+export const ACTIVATABLE_INFLUENCER_HANDLES = [
+  "illojuan", "rubius", "auronplay", "ibai", "thegrefg", "xokas",
+  "djmariio", "knekro", "rdjavi", "westcol", "peereira7", "noni",
+  "kaicenat", "ishowspeed", "n3on", "xqc", "theburntpeanut",
+  "burn", "kaysan", "willneff", "dasgasd3m", "arthurtv",
+  "dylanpage", "bendadonnn",
+] as const;
+
 export function isActivatableInfluencer(handle: string): boolean {
-  return isLaunchInfluencer(handle) || VIRAL_CAMPAIGN_HANDLES.includes(normalizeHandle(handle));
+  return (ACTIVATABLE_INFLUENCER_HANDLES as readonly string[]).includes(
+    normalizeHandle(handle));
 }
 
 export async function listInfluencers(db: D1Database, tenant: Tenant): Promise<InfluencerRow[]> {
@@ -3392,8 +3332,16 @@ export interface NewClipStat {
 }
 
 export async function listClipStats(db: D1Database, tenant: Tenant): Promise<ClipStatRow[]> {
+  // 0047 (2026-12-01, cuota D1): antes leía TODA la tabla del
+  // tenant sin límite, 2 veces por ciclo. Máx. 500 filas recientes:
+  // el boost de Cola solo usa los últimos 7 días, la frescura de
+  // stats 24 h y las analíticas la última medición por
+  // (clip, plataforma); las 500 más recientes cubren esos usos
+  // vivos. El ORDER BY se apoya en idx_clip_stats_tenant_recorded
+  // (migración 0047); sin ese índice el LIMIT no evitaría el
+  // escaneo.
   const res = await db
-    .prepare("SELECT * FROM clip_stats WHERE tenant_id = ? ORDER BY recorded_at DESC, id DESC")
+    .prepare("SELECT * FROM clip_stats WHERE tenant_id = ? ORDER BY recorded_at DESC, id DESC LIMIT 500")
     .bind(tenant)
     .all<ClipStatRow>();
   return res.results;

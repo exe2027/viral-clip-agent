@@ -307,7 +307,7 @@ describe("plan diario (GET /api/daily-plan, constructor puro)", () => {
     };
   }
   const now = santiagoWallToUtcMs("2026-11-19", "13:00");
-  test("reparte por cuentas: TikTok 2, Instagram 1; pausa y día libre alertan y no programan", () => {
+  test("mismo video en todas las redes (REGLA 2026-12-01): TikTok 2, Instagram 1 con el MISMO clip 1; pausa y día libre alertan y no programan", () => {
     const plan = buildDailyPlan({
       fecha: "2026-11-19",
       accounts: [
@@ -336,10 +336,13 @@ describe("plan diario (GET /api/daily-plan, constructor puro)", () => {
     expect(gap).toBeLessThanOrEqual(180);
     const ig = plan.publicaciones.filter((p) => p.plataforma === "instagram");
     expect(ig).toHaveLength(1);
-    expect(ig[0]?.clip_id).toBe(3);
+    // REGLA 2026-12-01: IG toma el MISMO clip 1 que TikTok (no el
+    // 3: la regla 7 vieja, "un clip como mucho a una cuenta al
+    // día", está derogada).
+    expect(ig[0]?.clip_id).toBe(1);
     expect(plan.publicaciones.filter((p) => p.plataforma === "facebook")).toHaveLength(0);
     expect(plan.publicaciones.filter((p) => p.plataforma === "youtube")).toHaveLength(0);
-    expect(plan.en_cola).toEqual([4]);
+    expect(plan.en_cola).toEqual([3, 4]);
     expect(plan.alertas.join(" ")).toContain("semana 2");
     expect(plan.alertas.join(" ")).toContain("día libre");
     expect(plan.alertas.join(" ")).toContain("pausa");

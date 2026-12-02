@@ -7,6 +7,9 @@ import { createSessionToken } from "../src/auth";
 import type { Env } from "../src/cloudflare";
 import { encryptCredential } from "../src/crypto";
 import worker from "../src/index";
+import { ACTIVATABLE_INFLUENCER_HANDLES, isActivatableInfluencer } from "../src/db";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 
 const SECRET = Buffer.from("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb").toString("base64"); // SOLO TEST
 const KEY = Buffer.from("0123456789abcdef0123456789abcdef").toString("base64");
@@ -207,7 +210,7 @@ describe("influencers: los 10 del lanzamiento", () => {
       body: { handle: "OtroStreamer", platform: "twitch", permission: true, active: true },
     });
     expect(r.status).toBe(400);
-    expect(String(r.json.error)).toContain("10 del lanzamiento");
+    expect(String(r.json.error)).toContain("24 streamers habilitados");
   });
 
   test("PATCH reactiva IlloJuan (ya no está pausado)", async () => {
@@ -329,7 +332,7 @@ describe("puerta ampliada: los 4 virales de campaña FAMOSOS también se pueden 
       body: viralBody("Bobby Van Riper", "twitch", "https://www.twitch.tv/bobby_vanriper"),
     });
     expect(r.status).toBe(400);
-    expect(String(r.json.error)).toContain("fama");
+    expect(String(r.json.error)).toContain("Bobby Van Riper");
     const r2 = await call(env, "POST", "/api/influencers", {
       token: await tokenFor("seba", "sebastian"),
       body: { ...viralBody("Bobby Van Riper", "twitch", "https://www.twitch.tv/bobby_vanriper"), active: false },
@@ -344,8 +347,8 @@ describe("puerta ampliada: los 4 virales de campaña FAMOSOS también se pueden 
       body: viralBody("OtroStreamer", "twitch", "https://www.twitch.tv/otrostreamer"),
     });
     expect(r.status).toBe(400);
-    expect(String(r.json.error)).toContain("10 del lanzamiento");
-    expect(String(r.json.error)).toContain("Dasgasd3m");
+    expect(String(r.json.error)).toContain("24 streamers habilitados");
+    expect(String(r.json.error)).toContain("Bobby Van Riper");
   });
   test("PATCH activa a un viral creado desactivado", async () => {
     const db = new FakeD1();
@@ -363,5 +366,45 @@ describe("puerta ampliada: los 4 virales de campaña FAMOSOS también se pueden 
     });
     expect(r.status).toBe(200);
     expect((r.json.influencer as Record<string, unknown>).active).toBe(true);
+  });
+});
+
+describe("puerta de activación = 24 habilitados de streamers.yaml (2026-12-02)", () => {
+  test("anti-deriva: la lista TS espeja enabled:true del YAML", () => {
+    const yaml = readFileSync(join(import.meta.dir, "../../../streamers.yaml"), "utf8");
+    const enabled: string[] = [];
+    for (const block of yaml.split(/^  - name: /m).slice(1)) {
+      const name = (block.split("\n")[0] as string).trim();
+      if (/^    enabled: true$/m.test(block)) enabled.push(name);
+    }
+    expect(enabled).toHaveLength(24);
+    expect([...ACTIVATABLE_INFLUENCER_HANDLES]).toEqual(enabled);
+    expect(isActivatableInfluencer("bobby_vanriper")).toBe(false);
+    expect(isActivatableInfluencer("Bobby Van Riper")).toBe(false);
+    expect(isActivatableInfluencer("Kai Cenat")).toBe(true);
+    expect(isActivatableInfluencer("@IShowSpeed")).toBe(true);
+  });
+
+  test("POST activo 201 para los 10 que faltaban en la puerta", async () => {
+    const nuevos: Array<[string, string, string]> = [
+      ["peereira7", "twitch", "es"], ["noni", "twitch", "es"],
+      ["kaicenat", "twitch", "en"], ["ishowspeed", "youtube", "en"],
+      ["n3on", "kick", "en"], ["xqc", "kick", "en"],
+      ["theburntpeanut", "twitch", "en"], ["burn", "twitch", "en"],
+      ["kaysan", "twitch", "en"], ["willneff", "twitch", "en"],
+    ];
+    for (const [handle, platform, language] of nuevos) {
+      const env = makeEnv(new FakeD1());
+      const r = await call(env, "POST", "/api/influencers", {
+        token: await tokenFor("seba", "sebastian"),
+        body: {
+          handle, platform, language, permission: true, active: true,
+          game: "GTA VI",
+          publish_platforms: ["youtube", "tiktok", "instagram", "facebook"],
+        },
+      });
+      expect(r.status).toBe(201);
+      expect((r.json.influencer as Record<string, unknown>).active).toBe(true);
+    }
   });
 });

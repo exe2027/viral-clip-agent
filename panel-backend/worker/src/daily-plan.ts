@@ -144,15 +144,20 @@ export function buildDailyPlan(input: DailyPlanInput): DailyPlan {
   const publicaciones: DailyPlanPublication[] = [];
   const plannedClipPlatform = new Map<string, number>(); // `${clipId}|${panelPlatform}` -> minutos
   const plannedClipTimes = new Map<number, number[]>(); // clipId -> minutos planificados (todas las plataformas)
-  const usedClipAccount = new Set<string>(); // `${clipId}|${accountId}` (nunca 2 veces en la misma cuenta)
-  const plannedIds = new Set<number>();
-  // DIVERGENCIA RECONOCIDA (SPEC piso-3-por-dia v2 §3): el plan
-  // asigna un clip COMO MUCHO a una cuenta al día (plannedIds),
-  // mientras el auto-enqueue permite el mismo clip en varias
-  // plataformas el mismo día con 15 min. El plan puede reportar
-  // un déficit que el pase del piso no tendría: la alerta del
-  // plan usa la asignación del plan (conservadora) y el evento
-  // del pase usa los enqueues reales. No se unifica en este cambio.
+  const plannedAnywhere = new Set<number>(); // clips con al menos una publicación planificada
+  // REGLA 2026-12-01 (mismo video en todas las redes, orden del
+  // usuario 1-dic): un momento sale UNA vez y ese MISMO vídeo va a
+  // TODAS las plataformas del tenant con credencial válida (TikTok,
+  // YouTube, Instagram y Facebook; EN donde corresponda). NO es un
+  // vídeo distinto por red ni un sorteo por red. La regla 7 vieja
+  // ("repartir los clips entre plataformas, un clip como mucho a
+  // una cuenta al día", plannedIds) queda DEROGADA: el plan asigna
+  // el mismo clip a cada cuenta, con ≥15 min entre plataformas
+  // (regla 4) y ≥90 min por cuenta. La divergencia reconocida de la
+  // spec piso-3-por-dia v2 §3 queda cerrada: plan y auto-enqueue
+  // ya no discrepan en esto (el auto-enqueue ya repartía el mismo
+  // clip a todas las plataformas que le faltaban; el plan era el
+  // que repartía clips distintos por cuenta).
 
   for (const acc of accounts) {
     const label = `${acc.label} (${acc.apiPlatform === "youtube" ? "YouTube" : acc.apiPlatform === "tiktok" ? "TikTok" : acc.apiPlatform === "instagram" ? "Instagram" : "Facebook"} · ${acc.language === "en" ? "EN" : "ES"})`;
@@ -204,11 +209,12 @@ export function buildDailyPlan(input: DailyPlanInput): DailyPlan {
       alertas.push(`Cuenta ${label} a ritmo máximo (${acc.max}/día): >30 días sin restricciones y cola con viral alto.`);
     }
     // Asignar los mejores clips de la Cola que puedan salir por
-    // esta cuenta (idioma + plataforma), en orden de Cola. Un clip
-    // se asigna COMO MUCHO a una cuenta al día (regla 7: repartir
-    // los clips entre plataformas, no mandar todo a una sola; el
-    // mismo clip en 2 plataformas el mismo día queda para el
-    // día siguiente, donde el gate exige ≥15 min entre ambas).
+    // esta cuenta (idioma + plataforma), en orden de Cola.
+    // REGLA 2026-12-01 (mismo video en todas las redes): el MISMO
+    // clip va a todas las cuentas del tenant (una elección, todas
+    // las redes); el mismo clip en 2 plataformas el mismo día NO
+    // queda para el día siguiente: se separa ≥15 min entre ambas
+    // (regla 4, ver tryAssign).
     let assigned = 0;
     // PRIORIDAD DE CAMPAÑA (2026-11-23, orden del usuario 18:37):
     // los clips de streamers con campaña >= $1/1k NETO ocupan
@@ -236,22 +242,33 @@ export function buildDailyPlan(input: DailyPlanInput): DailyPlan {
       : 0;
     const tryAssign = (clip: DailyPlanClipInput, campaignPass: boolean): boolean => {
       if (assigned >= capacity) return false;
-      if (plannedIds.has(clip.id)) return false;
       if (clip.language !== acc.language) return false;
       if (!clip.platforms.includes(acc.platform)) return false;
-      if (usedClipAccount.has(`${clip.id}|${acc.id}`)) return false;
       if (plannedClipPlatform.has(`${clip.id}|${acc.platform}`)) return false;
       // Hora aleatoria (SPEC quitar-franjas v2): el cursor avanza
       // 90–180 min por publicación. Si la hora cae fuera del día,
       // el clip pasa a la cola.
-      const minutes = cursorMin;
+      // Mismo clip en distintas plataformas: mínimo 15 min entre
+      // una y otra (regla 4). REGLA 2026-12-01: si la hora del
+      // cursor cae a <15 min de la hora ya planificada del mismo
+      // clip en otra plataforma, NO se cambia de clip: se EMPUJA
+      // la hora a +15 min de esa otra (y se repite hasta que no
+      // haya choque). Así el mismo vídeo sale en todas las redes,
+      // escalonado, en vez de repartir vídeos distintos por red.
+      const crossMin = eff.cross_platform_spacing_minutes;
+      let minutes = cursorMin;
+      let changed = true;
+      while (changed && minutes < 24 * 60) {
+        changed = false;
+        for (const t of plannedClipTimes.get(clip.id) ?? []) {
+          if (Math.abs(t - minutes) < crossMin) {
+            minutes = t + crossMin;
+            changed = true;
+          }
+        }
+      }
       if (minutes >= 24 * 60) return false;
       const hora = minutesToHhmm(minutes);
-      // Mismo clip en distintas plataformas: mínimo 15 min entre
-      // una y otra (regla 4). Se verifica igual antes de devolver
-      // el plan.
-      const otherTimes = plannedClipTimes.get(clip.id) ?? [];
-      if (otherTimes.some((t) => Math.abs(t - minutes) < eff.cross_platform_spacing_minutes)) return false;
       // Piso 90 min en la misma cuenta (SPEC quitar-franjas v2):
       // el cursor ya lo garantiza (cada paso es ≥90 min), pero se
       // verifica igual antes de devolver el plan.
@@ -271,9 +288,8 @@ export function buildDailyPlan(input: DailyPlanInput): DailyPlan {
       // después de esta (azar por publicación).
       cursorMin = minutes + Math.round(randomPublishDelayMs(rng) / 60000);
       plannedClipPlatform.set(`${clip.id}|${acc.platform}`, minutes);
-      plannedClipTimes.set(clip.id, [...otherTimes, minutes]);
-      usedClipAccount.add(`${clip.id}|${acc.id}`);
-      plannedIds.add(clip.id);
+      plannedClipTimes.set(clip.id, [...(plannedClipTimes.get(clip.id) ?? []), minutes]);
+      plannedAnywhere.add(clip.id);
       assigned++;
       if (campaignPass) campaignAssigned++;
       return true;
@@ -313,7 +329,7 @@ export function buildDailyPlan(input: DailyPlanInput): DailyPlan {
     }
   }
 
-  const enCola = queue.filter((c) => !plannedIds.has(c.id)).map((c) => c.id);
+  const enCola = queue.filter((c) => !plannedAnywhere.has(c.id)).map((c) => c.id);
   // Auto-publicación visible en el plan: si está apagada, el plan
   // es solo informativo (el Worker no encolará estos tops solos).
   if (!eff.auto_publish_top) {

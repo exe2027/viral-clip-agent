@@ -6,8 +6,12 @@ antes solo con NADIE en vivo; con 24 streamers en husos distintos
 casi siempre hay alguien en vivo y el fallback no corría nunca —
 en la noche del 29 al 30-nov solo 1 de 26 corridas del Live Cutter
 llegó al modo VOD), el cerebro cambia solo a modo VOD y corta de
-los VOD más recientes (ES primero: Rubius, IlloJuan, resto ES;
-después EN en el orden de streamers.yaml), con los mismos filtros
+los VOD más recientes en rotación round-robin (2026-12-02, orden
+del usuario: sin cabeza fija Rubius/IlloJuan; el cursor
+``last_streamer`` del estado marca dónde quedó la corrida
+anterior y la siguiente empieza después de él en el orden
+ES+EN; sin cursor se arranca en el orden histórico Rubius,
+IlloJuan, resto ES, EN), con los mismos filtros
 de siempre. Lo hace el workflow Cerebro — Live Cutter (GitHub
 Actions, 100% automático): nada manual, nada local, y sigue
 trabajando aunque el usuario se desloguee (el dispatch del panel
@@ -58,7 +62,11 @@ Reglas duras (las del usuario, no se tocan salvo orden suya):
     vuelve a encolar, aunque el estado local se pierda.
   * Coste acotado: máx. 3 VODs y 4 clips por corrida (2026-11-30:
     antes 2 y 2; con ~1 corrida VOD por noche, 2 clips/día no
-    llenan ninguna cola), y cada VOD tiene 6 h de enfriamiento
+    llenan ninguna cola), máximo 1 clip encolado por influencer
+    por corrida (2026-12-02: con 3 VODs el efectivo es 3
+    clips/corrida; no se sube a 4 VODs porque el job del
+    workflow es compartido y su timeout es 60 min), y cada VOD
+    tiene 6 h de enfriamiento
     tras intentarlo. Por streamer se prueban sus 5 VODs
     terminados más recientes, no solo el último (2026-11-30: el
     último VOD de un streamer suele ser Just Chatting u otro
@@ -79,10 +87,14 @@ import sys
 import time
 from datetime import datetime
 
-# Prioridad de VODs ordenada por el usuario (2026-11-19): Rubius
-# primero, después IlloJuan; el resto de ES en el orden de
-# streamers.yaml.
+# Orden de arranque histórico (2026-11-19): Rubius, IlloJuan,
+# resto ES, EN. Desde 2026-12-02 NO es cabeza permanente: es solo
+# el orden base sobre el que rota el cursor round-robin
+# (state["last_streamer"]).
 FALLBACK_PRIORITY = ["rubius", "illojuan"]
+# Cupo de diversidad del barrido VOD (2026-12-02): máximo 1 clip
+# encolado por influencer en cada corrida.
+MAX_CLIPS_PER_STREAMER_PER_RUN = 1
 # Listones duros del fallback (2026-11-19, orden del usuario:
 # bajados de 50/90 a 45/80).
 MIN_VIRALITY = 45
@@ -206,15 +218,21 @@ def live_gta6(live_entries, streamers=None):
             if x.get("name") in known]
 
 
-def fallback_order(streamers, only=None):
-    """Orden de streamers para el fallback VOD.
+def fallback_order(streamers, only=None, cursor=None):
+    """Orden de streamers para el fallback VOD, con rotación.
 
-    ES primero (Rubius, IlloJuan, resto ES en el orden de
-    streamers.yaml) y después EN en el orden de streamers.yaml
-    (2026-11-19, fallo 3: sin ES en vivo tampoco hay EN en vivo,
-    así que los VODs EN también se procesan). Solo enabled +
-    estado concedido. `only` (nombres, minúsculas) restringe la
-    lista (dispatch manual del workflow).
+    Orden base: ES primero (Rubius, IlloJuan, resto ES en el orden
+    de streamers.yaml) y después EN (2026-11-19, fallo 3: sin ES
+    en vivo tampoco hay EN en vivo, así que los VODs EN también
+    se procesan). Solo enabled + estado concedido. `only`
+    (nombres, minúsculas) restringe la lista (dispatch manual).
+
+    Rotación round-robin (2026-12-02): `cursor` es el último
+    streamer procesado en la corrida anterior
+    (state["last_streamer"]); la lista se rota para empezar
+    DESPUÉS de él, así Rubius/IlloJuan dejan de ser la cabeza
+    permanente y el barrido llega a los 24. Sin cursor (o cursor
+    que ya no está en la lista) se devuelve el orden base.
     """
     only_set = {s.strip().lower() for s in (only or []) if s.strip()}
 
@@ -228,7 +246,14 @@ def fallback_order(streamers, only=None):
     es = _eligible("es")
     head = [e for n in FALLBACK_PRIORITY for e in es if e["name"] == n]
     tail = [e for e in es if e["name"] not in FALLBACK_PRIORITY]
-    return head + tail + _eligible("en")
+    base = head + tail + _eligible("en")
+    if cursor:
+        names = [e["name"] for e in base]
+        cur = str(cursor).strip().lower()
+        if cur in names:
+            i = names.index(cur)
+            return base[i + 1:] + base[:i + 1]
+    return base
 
 
 def _seo_score_value(entry):
@@ -1675,11 +1700,14 @@ def run(max_vods=MAX_VODS_PER_RUN, max_clips=MAX_CLIPS_PER_RUN,
     else:
         _log("Sin directos en GTA VI: modo VOD.")
     streamers = load_streamers()
-    order = fallback_order(streamers, only=only)
+    state = load_state(state_path)
+    # Rotación round-robin (2026-12-02): empezar después del
+    # último streamer procesado en la corrida anterior.
+    order = fallback_order(streamers, only=only,
+                           cursor=state.get("last_streamer"))
     if not order:
         _log("Sin streamers para el fallback.")
         return 0, "sin streamers"
-    state = load_state(state_path)
     if bridge is None and not dry_run:
         from .panel_bridge import PanelBridge
         bridge = PanelBridge.from_env()
@@ -1697,7 +1725,7 @@ def run(max_vods=MAX_VODS_PER_RUN, max_clips=MAX_CLIPS_PER_RUN,
             panel_clips = []
     influencer_names = influencer_names_by_id(bridge)
     session_clips = []
-    # Fase en vivo: entrando en modo VOD (ES primero, luego EN).
+    # Fase en vivo: entrando en modo VOD (orden rotado).
     _report_phase("modo_vod", ", ".join(e["name"] for e in order),
                   bridge=bridge, dry_run=dry_run)
     enqueued = 0
@@ -1767,6 +1795,11 @@ def run(max_vods=MAX_VODS_PER_RUN, max_clips=MAX_CLIPS_PER_RUN,
         if not vod_id:
             continue
         vods_tried += 1
+        # Cursor round-robin: este streamer quedó atendido; la
+        # próxima corrida empieza después de él. En dry-run no se
+        # avanza (no se procesó nada de verdad).
+        if not dry_run:
+            state["last_streamer"] = name
         # Fase en vivo: se refresca al empezar cada VOD (un VOD
         # tarda ~8 min; sin esto la fase envejece y el panel la
         # marca "sin señal reciente" a mitad de corrida).
@@ -1803,9 +1836,14 @@ def run(max_vods=MAX_VODS_PER_RUN, max_clips=MAX_CLIPS_PER_RUN,
                  f"(mejor grupo {_vl.get('hits', 0)}/"
                  f"{_vl.get('samples', 0)} muestras); cada clip decide "
                  "su layout solo.")
+        # Cupo por influencer (2026-12-02): máximo 1 clip
+        # encolado por streamer en esta corrida, aunque el VOD
+        # traiga 2 picos buenos; el resto del cupo es para los
+        # siguientes de la rotación.
         n_here, enqueued_here = _process_manifest_clips(
             bridge, name, vod_id, out_dir, manifest, panel_clips,
-            session_clips, lang, top_n, max_clips - enqueued,
+            session_clips, lang, top_n,
+            min(max_clips - enqueued, MAX_CLIPS_PER_STREAMER_PER_RUN),
             enqueue_fn, dry_run, influencer_names)
         enqueued += n_here
         mark_vod_attempted(state, vod_id, enqueued_here)
@@ -1823,7 +1861,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(
         description="Fallback VOD: con como mucho 1 directo en GTA VI "
                     "(ni ES ni EN), corta de los VOD más recientes (ES "
-                    "primero: Rubius, IlloJuan; después EN) y encola en "
+                    "en rotación round-robin ES+EN) y encola en "
                     "el panel sin publicar.")
     p.add_argument("--max-vods", type=int, default=MAX_VODS_PER_RUN)
     p.add_argument("--max-clips", type=int, default=MAX_CLIPS_PER_RUN)
@@ -1834,7 +1872,7 @@ def main(argv=None):
                         "2 o más, el cortador en vivo se encarga)")
     p.add_argument("--streamers", default="",
                    help="Canales a considerar, separados por comas "
-                        "(vacío = todos: ES primero, luego EN)")
+                        "(vacío = todos, en rotación ES+EN)")
     p.add_argument("--state", default=DEFAULT_STATE_PATH)
     p.add_argument("--out-dir", default=DEFAULT_OUT_DIR)
     p.add_argument("--dry-run", action="store_true",

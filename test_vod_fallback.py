@@ -210,6 +210,25 @@ class TestFallbackOrder(unittest.TestCase):
             STREAMERS, only=["kaicenat"])]
         self.assertEqual(names, ["kaicenat"])
 
+    def test_cursor_rota_despues_del_ultimo(self):
+        # 2026-12-02: round-robin, sin cabeza fija Rubius/IlloJuan.
+        names = [e["name"] for e in fallback_order(
+            STREAMERS, cursor="rubius")]
+        self.assertEqual(names, ["illojuan", "auronplay",
+                                 "kaicenat", "rubius"])
+
+    def test_cursor_ultimo_envuelve_al_inicio(self):
+        names = [e["name"] for e in fallback_order(
+            STREAMERS, cursor="kaicenat")]
+        self.assertEqual(names, ["rubius", "illojuan", "auronplay",
+                                 "kaicenat"])
+
+    def test_cursor_desconocido_orden_base(self):
+        names = [e["name"] for e in fallback_order(
+            STREAMERS, cursor="noexiste")]
+        self.assertEqual(names, ["rubius", "illojuan", "auronplay",
+                                 "kaicenat"])
+
 
 class TestClipPassesGates(unittest.TestCase):
     def test_pasa(self):
@@ -862,6 +881,63 @@ class TestRun(unittest.TestCase):
                 enqueue_fn=_enqueue)
         self.assertEqual(n, 1)
         self.assertEqual(seen["url"], vod_old["url"])
+
+    def test_rotacion_cursor_y_un_clip_por_influencer(self):
+        # 2026-12-02: con cursor en rubius la corrida empieza en
+        # illojuan, sigue auronplay, encola máximo 1 clip por
+        # influencer aunque cada VOD traiga 2 picos, y guarda el
+        # cursor en el último procesado.
+        save_state(self.state, {"vods": {}, "last_streamer": "rubius"})
+        streamers = [
+            {"name": n, "platform": "twitch", "language": "es",
+             "enabled": True, "estado": "concedido"}
+            for n in ("illojuan", "rubius", "auronplay")
+        ]
+        vod_ids = {"rubius": "111", "illojuan": "222",
+                   "auronplay": "333"}
+        enqueued_streamers = []
+
+        def _recent(entry, youtube_enabled=False):
+            vid = vod_ids[entry["name"]]
+            return [{"vod_id": vid,
+                     "url": f"https://www.twitch.tv/videos/{vid}",
+                     "title": "GTA 6",
+                     "category": "Grand Theft Auto VI",
+                     "live": False}]
+
+        def _auto(url, out_dir, top_n=2, lang="es"):
+            vid = url.rsplit("/", 1)[-1]
+            name = [k for k, v in vod_ids.items() if v == vid][0]
+            clips = []
+            for i in range(2):
+                clips.append(_clip(
+                    start=3200 + i * 600, peak=3220.0 + i * 600,
+                    viral={"best_title":
+                           f"GTA 6: {name} momento distinto {i}",
+                           "game": "GTA VI",
+                           "description": f"{name} {i}.",
+                           "tags": ["#GTA6"]}))
+            return {"vod_id": vid, "clips": clips}
+
+        def _enqueue(bridge, streamer, vod_id, out_dir, clip,
+                     lang="es"):
+            enqueued_streamers.append(streamer)
+            return 100 + len(enqueued_streamers), ""
+
+        with mock.patch("clipagent.streamers.load_streamers",
+                        return_value=streamers):
+            n, _ = run(
+                max_vods=2, max_clips=4, top_n=2,
+                state_path=self.state, out_root=self.out,
+                bridge=FakeBridge(),
+                scan_fn=self._scan([]),
+                recent_vods_fn=_recent,
+                auto_clips_fn=_auto,
+                enqueue_fn=_enqueue)
+        self.assertEqual(n, 2)
+        self.assertEqual(enqueued_streamers, ["illojuan", "auronplay"])
+        self.assertEqual(load_state(self.state).get("last_streamer"),
+                         "auronplay")
 
     def test_defaults_3_vods_4_clips_1_vivo(self):
         # 2026-11-30: los topes suben de 2/2 a 3 VODs y 4 clips

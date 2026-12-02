@@ -1256,30 +1256,26 @@ describe("Piso 3/día: pase del piso en autoEnqueueTopClips (§2)", () => {
     expect(scheduledJobs(db, "tiktok")).toHaveLength(1);
   });
 
-  test("respeta los topes MAX_*_PER_CYCLE: con el presupuesto gastado el pase no corre ni escribe evento", async () => {
+  test("clips EN sin cuentas EN no gastan presupuesto: el ciclo llega a los ES y encola", async () => {
     const db = new FakeD1();
     await seedAllAccounts(db);
     seedRunning(db);
     seedSettings(db, { auto_publish_top: true });
-    // 5 clips EN sin cuentas EN: el bucle principal gasta los 5
-    // `considered` en ellos (0 jobs) y nunca llega a los ES.
+    // 5 clips EN sin cuentas EN: need vacío (sin cuenta lista en
+    // su idioma), no consumen `considered` (2026-12-02: antes
+    // gastaban los 5 y el ciclo nunca llegaba a los ES viables).
     for (let i = 1; i <= 5; i++) {
       db.seed("clips", clipRow({ id: i, score: 100 - i, language: "en" }));
     }
-    // 3 clips ES con stock: el pase no los toca (sin presupuesto).
     for (let i = 6; i <= 8; i++) {
       db.seed("clips", clipRow({ id: i, score: 60 - (i - 6), language: "es" }));
     }
     const env = makeEnv(db, new FakeR2());
     const r = await withFrozenDate(FROZEN_ISO, () => autoEnqueueTopClips(env, "sebastian"));
     expect(r.enabled).toBe(true);
-    expect(r.considered).toBe(5);
-    expect(r.enqueued).toBe(0);
-    expect(scheduledJobs(db)).toHaveLength(0);
-    // Sin presupuesto no corre el pase: ni jobs ni evento de
-    // déficit, aunque los canales ES estén en 0 (limitación
-    // conocida del diseño: comparte presupuesto, no lo amplía).
-    expect(floorEvents(db)).toHaveLength(0);
+    expect(r.considered).toBe(3);
+    expect(r.enqueued).toBeGreaterThan(0);
+    expect(scheduledJobs(db).length).toBeGreaterThan(0);
   });
 
   test("salta el canal en pausa: sin jobs y sin evento de piso para él (los demás sí avisan)", async () => {
@@ -1649,3 +1645,124 @@ describe("D2: el primer job del día se ancla a ~00:00", () => {
   });
 });
 
+
+// ---------------------------------------------------------------------------
+// REGLA 2026-12-01 (mismo video en todas las redes, orden del
+// usuario 1-dic): un momento sale UNA vez y ese MISMO vídeo se
+// sube a TikTok, YouTube, Instagram y Facebook del tenant (sin
+// compartir entre seba y kaez). No es un vídeo distinto por red,
+// ni un sorteo por red.
+// ---------------------------------------------------------------------------
+describe("REGLA 2026-12-01: mismo video en todas las redes", () => {
+  test("stock 2 clips ES: cada plataforma encola LOS MISMOS 2 momentos (no 2 distintos por red)", async () => {
+    const db = new FakeD1();
+    await seedAllAccounts(db);
+    seedRunning(db);
+    seedSettings(db, { auto_publish_top: true });
+    db.seed("clips", clipRow({ id: 1, score: 90 }));
+    db.seed("clips", clipRow({ id: 2, score: 80 }));
+    const env = makeEnv(db, new FakeR2());
+    const r = await withFrozenDate(FROZEN_ISO, () => autoEnqueueTopClips(env, "sebastian"));
+    expect(r.enabled).toBe(true);
+    expect(r.enqueued).toBe(8);
+    for (const p of ALL_PLATFORMS) {
+      expect(scheduledJobs(db, p).map((j) => j.clip_id).sort()).toEqual([1, 2]);
+    }
+  });
+
+  test("el canal que frena el clip top solo por minutos (cross15) NO toma otro clip en ese ciclo: espera a ese clip", async () => {
+    const db = new FakeD1();
+    await seedAllAccounts(db);
+    seedRunning(db);
+    seedSettings(db, { auto_publish_top: true });
+    db.seed("clips", clipRow({ id: 1, score: 90 }));
+    db.seed("clips", clipRow({ id: 2, score: 80 }));
+    // Hermano del clip 1 en YouTube en `processing` AHORA: el
+    // intento de TikTok, IG y FB para el clip 1 frena por cross15
+    // (0 min < 15 min), y los tres canales deben esperar al clip
+    // 1 en este ciclo en vez de tomar el clip 2 (la espera es por
+    // plataforma: el freno es el mismo hermano en processing).
+    db.seed("jobs", {
+      id: 900, tenant_id: "sebastian", kind: "publish", clip_id: 1,
+      platform: "youtube_shorts", api_account_id: 11, state: "processing",
+      platform_id: null, evidence_url: null, language: "es", posted_day: null,
+      attempts: 0, last_error: null, retryable: 1, next_run_at: null,
+      created_at: FROZEN_MS, updated_at: FROZEN_MS,
+    });
+    const env = makeEnv(db, new FakeR2());
+    const r = await withFrozenDate(FROZEN_ISO, () => autoEnqueueTopClips(env, "sebastian"));
+    expect(r.enabled).toBe(true);
+    expect(r.enqueued).toBe(1);
+    // TikTok, IG y FB: nada en este ciclo (esperan al clip 1, no
+    // toman el 2). En el ciclo siguiente, pasados los 15 min, el
+    // clip 1 sale ahí.
+    expect(scheduledJobs(db, "tiktok")).toHaveLength(0);
+    expect(scheduledJobs(db, "instagram_reels")).toHaveLength(0);
+    expect(scheduledJobs(db, "facebook_reels")).toHaveLength(0);
+    // YouTube: solo el clip 2 (el 1 ya está en processing).
+    expect(scheduledJobs(db, "youtube_shorts").map((j) => j.clip_id)).toEqual([2]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Cupo de diversidad (2026-12-02): máx. 2 momentos por influencer/día/idioma
+// ---------------------------------------------------------------------------
+describe("Cupo de diversidad por influencer (2026-12-02)", () => {
+  function seedTwoPostedToday(db: FakeD1, influencerId: number): void {
+    for (const clipId of [90, 91]) {
+      db.seed("clips", clipRow({ id: clipId, influencer_id: influencerId, archived: 1 }));
+      seedPostedJob(db, { id: 900 + clipId, clip_id: clipId });
+    }
+  }
+
+  test("con 2 momentos hoy, el tercero del mismo influencer se salta y entra la alternativa (y el sin influencer)", async () => {
+    const db = new FakeD1();
+    await seedAllAccounts(db);
+    seedRunning(db);
+    seedSettings(db, { auto_publish_top: true });
+    seedTwoPostedToday(db, 7);
+    db.seed("clips", clipRow({ id: 1, influencer_id: 7, score: 90 }));
+    db.seed("clips", clipRow({ id: 2, influencer_id: 8, score: 80 }));
+    db.seed("clips", clipRow({ id: 3, influencer_id: null, score: 70 }));
+    const env = makeEnv(db, new FakeR2());
+    const r = await withFrozenDate(FROZEN_ISO, () => autoEnqueueTopClips(env, "sebastian"));
+    expect(r.enqueued).toBeGreaterThan(0);
+    expect(jobsForClip(db, 1).filter((j) => j.state === "scheduled")).toHaveLength(0);
+    expect(jobsForClip(db, 2).filter((j) => j.state === "scheduled").length).toBeGreaterThan(0);
+    expect(jobsForClip(db, 3).filter((j) => j.state === "scheduled").length).toBeGreaterThan(0);
+  });
+
+  test("fail-open: sin alternativa, el mejor sobre el cupo pasa y queda registrado", async () => {
+    const db = new FakeD1();
+    await seedAllAccounts(db);
+    seedRunning(db);
+    seedSettings(db, { auto_publish_top: true });
+    seedTwoPostedToday(db, 7);
+    db.seed("clips", clipRow({ id: 1, influencer_id: 7, score: 90 }));
+    const env = makeEnv(db, new FakeR2());
+    const r = await withFrozenDate(FROZEN_ISO, () => autoEnqueueTopClips(env, "sebastian"));
+    expect(r.enqueued).toBeGreaterThan(0);
+    expect(jobsForClip(db, 1).filter((j) => j.state === "scheduled").length).toBeGreaterThan(0);
+    const events = (db.tables["worker_events"] ?? []).filter(
+      (e) => typeof e.message === "string" && (e.message as string).includes("fail-open"),
+    );
+    expect(events.length).toBeGreaterThan(0);
+  });
+
+  test("dentro del ciclo: el tercer momento del mismo influencer se salta", async () => {
+    const db = new FakeD1();
+    await seedAllAccounts(db);
+    seedRunning(db);
+    seedSettings(db, { auto_publish_top: true });
+    db.seed("clips", clipRow({ id: 1, influencer_id: 7, score: 90 }));
+    db.seed("clips", clipRow({ id: 2, influencer_id: 7, score: 85 }));
+    db.seed("clips", clipRow({ id: 3, influencer_id: 7, score: 80 }));
+    db.seed("clips", clipRow({ id: 4, influencer_id: 8, score: 70 }));
+    const env = makeEnv(db, new FakeR2());
+    await withFrozenDate(FROZEN_ISO, () => autoEnqueueTopClips(env, "sebastian"));
+    expect(jobsForClip(db, 1).filter((j) => j.state === "scheduled").length).toBeGreaterThan(0);
+    expect(jobsForClip(db, 2).filter((j) => j.state === "scheduled").length).toBeGreaterThan(0);
+    expect(jobsForClip(db, 3).filter((j) => j.state === "scheduled")).toHaveLength(0);
+    expect(jobsForClip(db, 4).filter((j) => j.state === "scheduled").length).toBeGreaterThan(0);
+  });
+});
