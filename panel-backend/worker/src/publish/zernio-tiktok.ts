@@ -27,6 +27,7 @@
 
 import type { Env } from "../cloudflare";
 import { effectiveSettings, getSettings } from "../db";
+import { signVideoUrl } from "../r2";
 import { errorMessage, httpJson, isRetryableStatus } from "./http";
 import { captionMarkerReason, hasOwnClipMarker } from "./idempotency";
 import type { PublishContext, PublishResult, ResumeData } from "./index";
@@ -115,7 +116,18 @@ function findPlatformError(payload: Record<string, unknown>): string | undefined
   return undefined;
 }
 
-function postBody(ctx: PublishContext, accountId: string, publicUrl: string, extra: Record<string, unknown>): Record<string, unknown> {
+/** Cuerpo del post Zernio (puro, testeable). Portada
+ *  (2026-12-03, docs.zernio.com/platforms/tiktok/posts y
+ *  /fields): tiktokSettings.video_cover_image_url acepta una
+ *  imagen custom descargable (JPG/PNG/WebP ≤20 MB; Zernio la
+ *  rehostea y la cose como primer frame, o la entrega a TikTok
+ *  en cuentas Business) y video_cover_timestamp_ms elige el
+ *  frame del payoff como respaldo si la imagen se salta. Sin
+ *  portada firmada va solo el timestamp (payoff o 1000 ms). */
+export function zernioPostBody(ctx: PublishContext, accountId: string, publicUrl: string, extra: Record<string, unknown>, coverUrl?: string | null): Record<string, unknown> {
+  const payoffMs = typeof ctx.payoffMs === "number" && Number.isFinite(ctx.payoffMs) && ctx.payoffMs >= 0
+    ? Math.round(ctx.payoffMs)
+    : 1000;
   return {
     // Sin marca [clip:<id>] en el caption (2026-11-23): era visible
     // en público. Solo se garantiza el límite de 2200 caracteres.
@@ -129,6 +141,8 @@ function postBody(ctx: PublishContext, accountId: string, publicUrl: string, ext
       privacy_level: "PUBLIC_TO_EVERYONE",
       content_preview_confirmed: true,
       express_consent_given: true,
+      video_cover_timestamp_ms: payoffMs,
+      ...(coverUrl ? { video_cover_image_url: coverUrl } : {}),
     },
     ...extra,
   };
@@ -180,7 +194,8 @@ export async function zernioTiktokStep(ctx: PublishContext, env: Env): Promise<P
     if (hasOwnClipMarker(ctx.job.caption, ctx.job.clip_id)) {
       return { mode: "error", reason: captionMarkerReason(ctx.job.clip_id as number), retryable: false };
     }
-    const r = await httpJson("POST", `${API}/posts`, auth, postBody(ctx, accountId, publicUrl, { dryRun: true }));
+    const coverUrl = ctx.coverR2Key ? await signVideoUrl(env, ctx.coverR2Key) : null;
+    const r = await httpJson("POST", `${API}/posts`, auth, zernioPostBody(ctx, accountId, publicUrl, { dryRun: true }, coverUrl));
     if (r.status === 401 || r.status === 403) {
       return { mode: "draft", reason: `Zernio rechazó la clave (${r.status}): pégala de nuevo en Cuentas.` };
     }
@@ -236,11 +251,14 @@ export async function zernioTiktokStep(ctx: PublishContext, env: Env): Promise<P
       // Sin topes verificables se sigue: el dryRun ya frena si
       // Zernio no puede publicar.
     }
+    // Portada firmada (15 min, igual que Instagram): Zernio la
+    // descarga al crear el post. Sin firma, solo timestamp.
+    const coverUrl = ctx.coverR2Key ? await signVideoUrl(env, ctx.coverR2Key) : null;
     const r = await httpJson(
       "POST",
       `${API}/posts`,
       { ...auth, "Idempotency-Key": idempotencyKey },
-      postBody(ctx, accountId, publicUrl, { publishNow: true, isDraft: false }),
+      zernioPostBody(ctx, accountId, publicUrl, { publishNow: true, isDraft: false }, coverUrl),
     );
     if (r.status === 401 || r.status === 403) {
       return { mode: "draft", reason: `Zernio rechazó la clave (${r.status}): pégala de nuevo en Cuentas.` };
