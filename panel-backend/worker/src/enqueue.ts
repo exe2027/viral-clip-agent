@@ -22,9 +22,12 @@ import {
   maturityOut,
   MOMENT_TOLERANCE_S,
   parsePlatforms,
+  parseViralJson,
   platformMax,
   randomPublishDelayMs,
+  resolvePlatformCaption,
   refreshAccountMaturity,
+  sabiasQuePlatformPackages,
   sabiasQuePlatformsForLanguage,
   sabiasQueToClipRow,
   santiagoDayKeyMs,
@@ -140,6 +143,18 @@ export async function enqueuePublishJobs(
   }> = [];
   try {
   for (const platform of platforms ?? parsePlatforms(clip.platforms)) {
+    // Caption por plataforma (2026-12-03): el job de cada red lleva
+    // el title/caption de viral.platform_packages[platform] si el
+    // cerebro lo mandó; si no, el fallback del llamador
+    // (seo_title/seo_description) + hasta 5 hashtags de seo_tags
+    // cuando el caption no trae hashtags (resolvePlatformCaption).
+    const resolved = resolvePlatformCaption({
+      platform,
+      platformPackages: parseViralJson(clip.viral).platform_packages,
+      fallbackTitle: title,
+      fallbackCaption: caption,
+      seoTags: clip.seo_tags,
+    });
     const accountId = accountIdByPlatform[platform] ?? 0;
     let key = await idempotencyKey(clip.id, platform, accountId, day);
     let existing = await db
@@ -184,7 +199,7 @@ export async function enqueuePublishJobs(
           .prepare(
             "UPDATE jobs SET state = 'scheduled', api_account_id = ?, title = ?, caption = ?, r2_key = ?, retryable = 1, last_error = NULL, next_run_at = ?, updated_at = ?, run_token = ?, slot_day = ?, manual = ? WHERE id = ? AND tenant_id = ?",
           )
-          .bind(accountId || null, title, caption, r2Key, nowMs(), nowMs(), null, null, manual ? 1 : 0, existing.id, clip.tenant_id)
+          .bind(accountId || null, resolved.title, resolved.caption, r2Key, nowMs(), nowMs(), null, null, manual ? 1 : 0, existing.id, clip.tenant_id)
           .run();
         const row = await db.prepare("SELECT * FROM jobs WHERE id = ? AND tenant_id = ?").bind(existing.id, clip.tenant_id).first<JobRow>();
         if (row) created.push(row);
@@ -206,7 +221,7 @@ export async function enqueuePublishJobs(
         "INSERT INTO jobs (tenant_id, kind, clip_id, platform, api_account_id, state, idempotency_key, title, caption, r2_key, language, attempts, retryable, next_run_at, created_at, updated_at, manual) " +
           "VALUES (?, 'publish', ?, ?, ?, 'scheduled', ?, ?, ?, ?, ?, 0, 1, ?, ?, ?, ?)",
       )
-      .bind(clip.tenant_id, clip.id, platform, accountId || null, key, title, caption, r2Key, language, nextRunAtMs, nowMs(), nowMs(), manual ? 1 : 0)
+      .bind(clip.tenant_id, clip.id, platform, accountId || null, key, resolved.title, resolved.caption, r2Key, language, nextRunAtMs, nowMs(), nowMs(), manual ? 1 : 0)
       .run();
     const row = await db.prepare("SELECT * FROM jobs WHERE id = ? AND tenant_id = ?").bind(res.meta.last_row_id, clip.tenant_id).first<JobRow>();
     if (row) created.push(row);
@@ -766,6 +781,16 @@ export async function enqueueSabiasQueJobs(
   const day = dayKey ?? santiagoDayKey();
   const language = sq.idioma === "en" ? "en" : "es";
   for (const platform of platforms) {
+    // Caption por plataforma, igual que en clips (2026-12-03): si
+    // el sabías que trae platform_packages manda el paquete de la
+    // red; si no, fallback seo_* + hashtags de seo_tags.
+    const resolved = resolvePlatformCaption({
+      platform,
+      platformPackages: sabiasQuePlatformPackages(sq),
+      fallbackTitle: title,
+      fallbackCaption: caption,
+      seoTags: sq.seo_tags,
+    });
     const accountId = accountIdByPlatform[platform] ?? 0;
     let key = await sabiasQueIdempotencyKey(sq.id, platform, accountId, day);
     let existing = await db
@@ -785,7 +810,7 @@ export async function enqueueSabiasQueJobs(
           .prepare(
             "UPDATE jobs SET state = 'scheduled', api_account_id = ?, title = ?, caption = ?, r2_key = ?, retryable = 1, last_error = NULL, next_run_at = ?, updated_at = ?, run_token = ?, slot_day = ?, manual = ? WHERE id = ? AND tenant_id = ?",
           )
-          .bind(accountId || null, title, caption, r2Key, null, nowMs(), null, null, 1, existing.id, sq.tenant_id)
+          .bind(accountId || null, resolved.title, resolved.caption, r2Key, null, nowMs(), null, null, 1, existing.id, sq.tenant_id)
           .run();
         const row = await db.prepare("SELECT * FROM jobs WHERE id = ? AND tenant_id = ?").bind(existing.id, sq.tenant_id).first<JobRow>();
         if (row) created.push(row);
@@ -799,7 +824,7 @@ export async function enqueueSabiasQueJobs(
         "INSERT INTO jobs (tenant_id, kind, clip_id, sabias_que_id, platform, api_account_id, state, idempotency_key, title, caption, r2_key, language, attempts, retryable, next_run_at, created_at, updated_at, manual) " +
           "VALUES (?, 'publish_sabias_que', NULL, ?, ?, ?, 'scheduled', ?, ?, ?, ?, ?, 0, 1, NULL, ?, ?, 1)",
       )
-      .bind(sq.tenant_id, sq.id, platform, accountId || null, key, title, caption, r2Key, language, nowMs(), nowMs())
+      .bind(sq.tenant_id, sq.id, platform, accountId || null, key, resolved.title, resolved.caption, r2Key, language, nowMs(), nowMs())
       .run();
     const row = await db.prepare("SELECT * FROM jobs WHERE id = ? AND tenant_id = ?").bind(res.meta.last_row_id, sq.tenant_id).first<JobRow>();
     if (row) created.push(row);

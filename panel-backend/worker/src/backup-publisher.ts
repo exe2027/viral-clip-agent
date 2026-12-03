@@ -73,7 +73,7 @@
 
 import type { D1Database, Env, ExecutionContext, R2Bucket, ScheduledEvent } from "./cloudflare";
 import { requireTenant, type Tenant } from "./auth";
-import { clipLanguage, getClip, listSocialAccounts, type PanelPlatform } from "./db";
+import { clipLanguage, getClip, listSocialAccounts, parseViralJson, resolvePublishExtras, type PanelPlatform } from "./db";
 import { santiagoDayKey } from "./gate";
 import type { JobRow } from "./jobs";
 import { appendWalEntry, readWalEntries, type WalEntry } from "./wal";
@@ -504,6 +504,15 @@ export async function runBackupCycle(env: Env, opts: RunBackupOptions = {}): Pro
       creds,
       r2Size: head?.size ?? null,
       tiktokHandle,
+      // Mismos extras que el dispatch principal (2026-12-03):
+      // tags/portada/payoff desde el clip, sin escribir en D1.
+      ...resolvePublishExtras({
+        platform: job.platform,
+        viral: parseViralJson(clip.viral),
+        seoTags: clip.seo_tags,
+        tenant,
+        clipId: clip.id,
+      }),
     };
     // V4 — VALIDADOR DE CAPTION (SPEC validators, Goldfish 8):
     // el caption con la marca propia se rechaza ANTES de llamar

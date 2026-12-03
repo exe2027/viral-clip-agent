@@ -256,10 +256,40 @@ export interface QualityGateVerdict {
    *  "juez no disponible" (pendiente_revision con hard_pasa true:
    *  sin defectos duros medidos) de un clip sin validar. */
   hard_pasa?: boolean | null;
+  // Gate v2 (2026-12-03): verificación visual de contenido y
+  // caption. publishGate la exige para clips normales.
+  gate_version?: number;
+  contenido_principal?: string | null;
+  influencer_visible?: boolean | null;
+  gameplay_verificado?: boolean | null;
+  caption_verificado?: boolean | null;
 }
+
+/** Paquete de publicación por plataforma (mejoras 2026-12-03):
+ *  el cerebro manda viral.platform_packages con el título/caption
+ *  propios de cada red. caption siempre presente tras validar
+ *  ("" = usar el fallback seo_* al encolar); hashtags máx 5 sin
+ *  duplicados (sin "#"); tags máx 15 (YouTube snippet.tags). */
+export interface PlatformPackage {
+  title?: string;
+  caption: string;
+  hashtags: string[];
+  tags: string[];
+  thumbnail_text?: string;
+}
+export type PlatformPackages = Partial<Record<SeoPlatform, PlatformPackage>>;
 
 export interface ViralData {
   score_kind?: "ia" | "manual";
+  // Caption por plataforma + portada (2026-12-03): platform_packages
+  // lo consume enqueue.ts al crear el job de cada plataforma;
+  // cover_r2_key (clips/<tenant>/<id>/cover.jpg, PUT
+  // /api/clips/:id/cover) y payoff_ms (instante del payoff para
+  // TikTok video_cover_timestamp_ms) los resuelve el dispatch a
+  // PublishContext. `null` en un patch los BORRA (mergeViralJson).
+  platform_packages?: PlatformPackages;
+  cover_r2_key?: string | null;
+  payoff_ms?: number | null;
   // Plantilla del render (spec rubius sin webcam, 2026-11-26):
   // la decide el cerebro por detección en la fuente y viaja en
   // el JSON viral del POST /api/clips; el Worker solo valida la
@@ -335,6 +365,255 @@ export function parseViralJson(raw: string | null | undefined): ViralData {
   }
 }
 
+// ---------------------------------------------------------------------------
+// PLATFORM_PACKAGES + PORTADA (2026-12-03): validación y resolución
+// puras, compartidas por parseViralInput (guardar), enqueue.ts
+// (caption del job por plataforma) y el dispatch (tags/portada a
+// PublishContext). Los topes RECORTAN (caps), no rechazan: un
+// paquete con 7 hashtags no debe tumbar la creación del clip; los
+// tipos inválidos sí son 400, como el resto de parseViralInput.
+// ---------------------------------------------------------------------------
+export const PLATFORM_PACKAGE_TITLE_MAX = 200;
+export const PLATFORM_PACKAGE_CAPTION_MAX = 5000;
+export const PLATFORM_PACKAGE_THUMBNAIL_TEXT_MAX = 200;
+export const PLATFORM_PACKAGE_HASHTAGS_MAX = 5;
+export const PLATFORM_PACKAGE_TAGS_MAX = 15;
+export const COVER_R2_KEY_MAX = 500;
+export const PAYOFF_MS_MAX = 3_600_000;
+
+/** Hashtag limpio: sin "#", sin espacios (un hashtag no los lleva:
+ *  "GTA 6" -> "GTA6"), recortado. "" si no queda nada. */
+function cleanHashtag(raw: string): string {
+  return raw.trim().replace(/^#+/, "").replace(/\s+/g, "").slice(0, 50);
+}
+
+/** Normaliza hashtags: limpia, dedup sin distinguir mayúsculas
+ *  (gana la primera forma) y recorta al tope. */
+export function normalizeHashtags(list: readonly string[], max = PLATFORM_PACKAGE_HASHTAGS_MAX): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of list) {
+    const h = cleanHashtag(raw);
+    if (!h) continue;
+    const k = h.toLowerCase();
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(h);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+/** Normaliza tags (YouTube): con espacios si los traen ("GTA 6"),
+ *  sin "#" inicial, dedup sin mayúsculas, tope 15. */
+export function normalizeTags(list: readonly string[], max = PLATFORM_PACKAGE_TAGS_MAX): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of list) {
+    const t = raw.trim().replace(/^#+/, "").trim().slice(0, 100);
+    if (!t) continue;
+    const k = t.toLowerCase();
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(t);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+/** Parte seo_tags en piezas: JSON array si lo es; si trae comas,
+ *  por comas (cada pieza puede llevar espacios: "GTA 6, glitch");
+ *  si no, por espacios/"#" ("#GTA6 #GTA6Clips"). */
+function splitSeoTags(seoTags: string | readonly string[] | null | undefined): string[] {
+  if (!seoTags) return [];
+  if (Array.isArray(seoTags)) return seoTags.filter((t): t is string => typeof t === "string");
+  const raw = seoTags.trim();
+  if (!raw) return [];
+  if (raw.startsWith("[")) {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed.filter((t): t is string => typeof t === "string");
+    } catch {
+      // no era JSON: se parte como texto normal
+    }
+  }
+  if (raw.includes(",")) return raw.split(",").map((t) => t.trim()).filter(Boolean);
+  return raw.split(/[\s#]+/).map((t) => t.trim()).filter(Boolean);
+}
+
+/** Hasta 5 hashtags derivados de seo_tags (fallback de caption). */
+export function hashtagsFromSeoTags(
+  seoTags: string | readonly string[] | null | undefined,
+  max = PLATFORM_PACKAGE_HASHTAGS_MAX,
+): string[] {
+  return normalizeHashtags(splitSeoTags(seoTags), max);
+}
+
+/** Hasta 15 tags derivados de seo_tags (fallback YouTube). */
+export function tagsFromSeoTags(
+  seoTags: string | readonly string[] | null | undefined,
+  max = PLATFORM_PACKAGE_TAGS_MAX,
+): string[] {
+  return normalizeTags(splitSeoTags(seoTags), max);
+}
+
+/** Valida viral.platform_packages: objeto por plataforma del panel
+ *  con {title?, caption, hashtags[<=5], tags[<=15],
+ *  thumbnail_text?}. Devuelve el objeto limpio o el error. Las
+ *  claves desconocidas dentro de un paquete se ignoran (no se
+ *  guardan); una plataforma desconocida es 400. */
+export function parsePlatformPackagesInput(v: unknown): PlatformPackages | string {
+  if (typeof v !== "object" || v === null || Array.isArray(v)) {
+    return "viral.platform_packages debe ser un objeto {plataforma: {caption, hashtags, tags}}.";
+  }
+  const out: PlatformPackages = {};
+  for (const [key, val] of Object.entries(v as Record<string, unknown>)) {
+    const k = key.trim().toLowerCase();
+    if (!(SEO_PLATFORMS as readonly string[]).includes(k)) {
+      return `Plataforma inválida en viral.platform_packages: usa youtube_shorts, tiktok, instagram_reels o facebook_reels. Recibido: "${key}".`;
+    }
+    if (typeof val !== "object" || val === null || Array.isArray(val)) {
+      return `viral.platform_packages.${k} debe ser un objeto {title?, caption, hashtags, tags, thumbnail_text?}.`;
+    }
+    const p = val as Record<string, unknown>;
+    const pkg: PlatformPackage = { caption: "", hashtags: [], tags: [] };
+    if (p.title !== undefined) {
+      if (typeof p.title !== "string") return `viral.platform_packages.${k}.title debe ser texto.`;
+      const title = p.title.trim().slice(0, PLATFORM_PACKAGE_TITLE_MAX);
+      if (title) pkg.title = title;
+    }
+    if (p.caption !== undefined) {
+      if (typeof p.caption !== "string") return `viral.platform_packages.${k}.caption debe ser texto.`;
+      pkg.caption = p.caption.trim().slice(0, PLATFORM_PACKAGE_CAPTION_MAX);
+    }
+    if (p.hashtags !== undefined) {
+      if (!Array.isArray(p.hashtags) || p.hashtags.some((h) => typeof h !== "string")) {
+        return `viral.platform_packages.${k}.hashtags debe ser una lista de textos.`;
+      }
+      pkg.hashtags = normalizeHashtags(p.hashtags as string[]);
+    }
+    if (p.tags !== undefined) {
+      if (!Array.isArray(p.tags) || p.tags.some((t) => typeof t !== "string")) {
+        return `viral.platform_packages.${k}.tags debe ser una lista de textos.`;
+      }
+      pkg.tags = normalizeTags(p.tags as string[]);
+    }
+    if (p.thumbnail_text !== undefined) {
+      if (typeof p.thumbnail_text !== "string") return `viral.platform_packages.${k}.thumbnail_text debe ser texto.`;
+      const thumb = p.thumbnail_text.trim().slice(0, PLATFORM_PACKAGE_THUMBNAIL_TEXT_MAX);
+      if (thumb) pkg.thumbnail_text = thumb;
+    }
+    out[k as SeoPlatform] = pkg;
+  }
+  return out;
+}
+
+/** Valida viral.cover_r2_key: key de portada del propio clip
+ *  (clips/<tenant>/<id>/..., la que escribe PUT /cover). `null`
+ *  la borra. Otra forma es 400: nunca se guarda una key arbitraria
+ *  que luego el dispatch firmaría o leería de R2. */
+export function parseCoverR2KeyInput(v: unknown): { coverR2Key: string | null } | string {
+  if (v === null) return { coverR2Key: null };
+  if (typeof v !== "string") return "viral.cover_r2_key debe ser texto (o null para quitarla).";
+  const key = v.trim();
+  if (!key) return "viral.cover_r2_key no puede estar vacía (usa null para quitarla).";
+  if (key.length > COVER_R2_KEY_MAX) return `viral.cover_r2_key no puede superar ${COVER_R2_KEY_MAX} caracteres.`;
+  if (!/^clips\/[a-z]+\/\d+\/[A-Za-z0-9._-]+$/.test(key)) {
+    return "viral.cover_r2_key debe ser clips/<tenant>/<id>/cover.jpg.";
+  }
+  return { coverR2Key: key };
+}
+
+/** Valida viral.payoff_ms: ms del payoff dentro del vídeo
+ *  (0..PAYOFF_MS_MAX, se redondea). `null` lo borra. */
+export function parsePayoffMsInput(v: unknown): { payoffMs: number | null } | string {
+  if (v === null) return { payoffMs: null };
+  if (typeof v !== "number" || !Number.isFinite(v) || v < 0 || v > PAYOFF_MS_MAX) {
+    return `viral.payoff_ms debe ser un número entre 0 y ${PAYOFF_MS_MAX} (o null para quitarlo).`;
+  }
+  return { payoffMs: Math.round(v) };
+}
+
+/** Hashtags ya presentes en un caption ("#gta6"), sin "#". */
+function hashtagsInCaption(caption: string): string[] {
+  return normalizeHashtags([...caption.matchAll(/#([^\s#]+)/g)].map((m) => m[1] ?? ""), 100);
+}
+
+export interface ResolvedPlatformCaption {
+  title: string;
+  caption: string;
+  hashtags: string[];
+  tags: string[];
+}
+
+/** Título/caption/tags del job de UNA plataforma: manda el paquete
+ *  de esa plataforma si lo hay; si no, el fallback (seo_title /
+ *  seo_description del llamador). Los hashtags del paquete se
+ *  añaden al caption si aún no están (total máx 5 en el caption);
+ *  sin hashtags de paquete y con un caption sin hashtags, se
+ *  derivan hasta 5 de seo_tags (la auditoría 2026-12-03: los
+ *  hashtags generados no llegaban al caption publicado). */
+export function resolvePlatformCaption(input: {
+  platform: PanelPlatform;
+  platformPackages?: PlatformPackages | null;
+  fallbackTitle: string;
+  fallbackCaption: string;
+  seoTags?: string | readonly string[] | null;
+}): ResolvedPlatformCaption {
+  const pkg = input.platformPackages?.[input.platform];
+  const title = pkg?.title?.trim() ? pkg.title : input.fallbackTitle;
+  const baseCaption = pkg?.caption?.trim() ? pkg.caption : input.fallbackCaption;
+  const present = hashtagsInCaption(baseCaption);
+  const presentKeys = new Set(present.map((h) => h.toLowerCase()));
+  const wanted = pkg && pkg.hashtags.length > 0
+    ? pkg.hashtags
+    : present.length === 0
+      ? hashtagsFromSeoTags(input.seoTags)
+      : [];
+  const toAppend = wanted
+    .filter((h) => !presentKeys.has(h.toLowerCase()))
+    .slice(0, Math.max(0, PLATFORM_PACKAGE_HASHTAGS_MAX - present.length));
+  const caption = toAppend.length === 0
+    ? baseCaption
+    : baseCaption.trim()
+      ? `${baseCaption.trim()}\n${toAppend.map((h) => `#${h}`).join(" ")}`
+      : toAppend.map((h) => `#${h}`).join(" ");
+  const tags = pkg && pkg.tags.length > 0 ? normalizeTags(pkg.tags) : tagsFromSeoTags(input.seoTags);
+  return { title, caption, hashtags: [...present, ...toAppend].slice(0, PLATFORM_PACKAGE_HASHTAGS_MAX), tags };
+}
+
+export interface PublishExtras {
+  tags: string[];
+  coverR2Key: string | null;
+  payoffMs: number | null;
+}
+
+/** Extras de publicación que el dispatch resuelve desde el clip:
+ *  tags del paquete de la plataforma (o de seo_tags), portada y
+ *  payoff del viral. La portada solo vale si es del PROPIO clip
+ *  (clips/<tenant>/<clipId>/...): una key de otro clip/tenant
+ *  guardada a mano nunca se firma ni se lee. */
+export function resolvePublishExtras(input: {
+  platform: PanelPlatform;
+  viral?: ViralData | null;
+  seoTags?: string | readonly string[] | null;
+  tenant?: string | null;
+  clipId?: number | null;
+}): PublishExtras {
+  const viral = input.viral ?? {};
+  const pkg = viral.platform_packages?.[input.platform];
+  const tags = pkg && pkg.tags.length > 0 ? normalizeTags(pkg.tags) : tagsFromSeoTags(input.seoTags);
+  let coverR2Key: string | null = null;
+  const rawCover = typeof viral.cover_r2_key === "string" ? viral.cover_r2_key.trim() : "";
+  if (rawCover && input.tenant && input.clipId !== null && input.clipId !== undefined) {
+    if (rawCover.startsWith(`clips/${input.tenant}/${input.clipId}/`)) coverR2Key = rawCover;
+  }
+  const payoffMs = typeof viral.payoff_ms === "number" && Number.isFinite(viral.payoff_ms) && viral.payoff_ms >= 0
+    ? Math.round(viral.payoff_ms)
+    : null;
+  return { tags, coverR2Key, payoffMs };
+}
+
 function isScoreNumber(v: unknown): v is number {
   return typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 100;
 }
@@ -399,6 +678,27 @@ export function parseQualityGateInput(v: unknown): QualityGateVerdict | string {
       return "quality_gate.hard_pasa debe ser true, false o null.";
     }
     out.hard_pasa = q.hard_pasa;
+  }
+  // Gate v2 (2026-12-03): forma de la clasificación visual.
+  if (q.gate_version !== undefined) {
+    if (typeof q.gate_version !== "number" || !Number.isFinite(q.gate_version)) {
+      return "quality_gate.gate_version debe ser un número.";
+    }
+    out.gate_version = q.gate_version;
+  }
+  if (q.contenido_principal !== undefined) {
+    if (q.contenido_principal !== null && typeof q.contenido_principal !== "string") {
+      return "quality_gate.contenido_principal debe ser una cadena o null.";
+    }
+    out.contenido_principal = q.contenido_principal as string | null;
+  }
+  for (const key of ["influencer_visible", "gameplay_verificado", "caption_verificado"] as const) {
+    if (q[key] !== undefined) {
+      if (q[key] !== true && q[key] !== false && q[key] !== null) {
+        return `quality_gate.${key} debe ser true, false o null.`;
+      }
+      out[key] = q[key] as boolean | null;
+    }
   }
   if (q.criterios !== undefined) {
     if (typeof q.criterios !== "object" || q.criterios === null || Array.isArray(q.criterios)) {
@@ -579,6 +879,23 @@ export function parseViralInput(body: Record<string, unknown>): Partial<ViralDat
         out.retention_reason = v.retention_reason.trim();
       }
     }
+    // Caption por plataforma + portada (2026-12-03): se preservan
+    // validados (caps/dedup en parsePlatformPackagesInput).
+    if (v.platform_packages !== undefined) {
+      const parsed = parsePlatformPackagesInput(v.platform_packages);
+      if (typeof parsed === "string") return parsed;
+      out.platform_packages = parsed;
+    }
+    if (v.cover_r2_key !== undefined) {
+      const parsed = parseCoverR2KeyInput(v.cover_r2_key);
+      if (typeof parsed === "string") return parsed;
+      out.cover_r2_key = parsed.coverR2Key;
+    }
+    if (v.payoff_ms !== undefined) {
+      const parsed = parsePayoffMsInput(v.payoff_ms);
+      if (typeof parsed === "string") return parsed;
+      out.payoff_ms = parsed.payoffMs;
+    }
   }
   // Campos sueltos (mandan sobre `viral`).
   if (body.seo_scores !== undefined) {
@@ -613,6 +930,23 @@ export function parseViralInput(body: Record<string, unknown>): Partial<ViralDat
     const parsed = parseQualityGateInput(body.quality_gate);
     if (typeof parsed === "string") return parsed;
     out.quality_gate = parsed;
+  }
+  // Caption por plataforma + portada, sueltos (mandan sobre
+  // `viral`, mismo patrón que quality_gate).
+  if (body.platform_packages !== undefined) {
+    const parsed = parsePlatformPackagesInput(body.platform_packages);
+    if (typeof parsed === "string") return parsed;
+    out.platform_packages = parsed;
+  }
+  if (body.cover_r2_key !== undefined) {
+    const parsed = parseCoverR2KeyInput(body.cover_r2_key);
+    if (typeof parsed === "string") return parsed;
+    out.cover_r2_key = parsed.coverR2Key;
+  }
+  if (body.payoff_ms !== undefined) {
+    const parsed = parsePayoffMsInput(body.payoff_ms);
+    if (typeof parsed === "string") return parsed;
+    out.payoff_ms = parsed.payoffMs;
   }
   return out;
 }
@@ -682,6 +1016,22 @@ export function mergeViralJson(existing: string | null | undefined, patch: Parti
   if (patch.retention_reason !== undefined) {
     if (patch.retention_reason === null) delete next.retention_reason;
     else next.retention_reason = patch.retention_reason;
+  }
+  // Caption por plataforma (2026-12-03): se fusiona POR plataforma
+  // (como seo_scores): un PATCH con solo el paquete de TikTok no
+  // borra los de las demás redes. Portada/payoff: valor los fija,
+  // `null` los borra, sin mención sobreviven (spread inicial) —
+  // así PUT /cover actualiza la portada sin pisar el resto.
+  if (patch.platform_packages !== undefined) {
+    next.platform_packages = { ...(base.platform_packages ?? {}), ...patch.platform_packages };
+  }
+  if (patch.cover_r2_key !== undefined) {
+    if (patch.cover_r2_key === null) delete next.cover_r2_key;
+    else next.cover_r2_key = patch.cover_r2_key;
+  }
+  if (patch.payoff_ms !== undefined) {
+    if (patch.payoff_ms === null) delete next.payoff_ms;
+    else next.payoff_ms = patch.payoff_ms;
   }
   return JSON.stringify(next);
 }
@@ -1738,6 +2088,12 @@ export interface SabiasQueRow {
   platforms: string; // JSON array de PanelPlatform
   created_at: number;
   updated_at: number;
+  // Caption por plataforma (2026-12-03): NO es columna de
+  // sabias_que (sin migración); si la fila lo trae en memoria
+  // (cerebro/tests), enqueue/dispatch lo honran igual que en
+  // clips. seo_tags sí es columna y alimenta el fallback.
+  platform_packages?: PlatformPackages;
+  viral?: string | ViralData;
 }
 
 export interface NewSabiasQue {
@@ -1993,11 +2349,28 @@ export async function listSabiasQueJobs(
  *  regla del formato (sin duración guardada, se usa el tope).
  *  El SEO es el seo_score medido, si lo hay (null = sin medir:
  *  el gate no frena por SEO sin medir, igual que en clips). */
+/** Paquetes por plataforma de un "sabías que", si la fila los trae
+ *  (campo en memoria o viral.platform_packages): misma forma que
+ *  en clips. Sin paquetes, undefined y manda el fallback seo_*. */
+export function sabiasQuePlatformPackages(sq: SabiasQueRow): PlatformPackages | undefined {
+  if (sq.platform_packages) return sq.platform_packages;
+  if (typeof sq.viral === "string") return parseViralJson(sq.viral).platform_packages;
+  return sq.viral?.platform_packages;
+}
+
+/** Viral de un "sabías que" si lo trae (para payoff_ms en el
+ *  dispatch); la portada de clips no aplica a esta cola. */
+export function sabiasQueViral(sq: SabiasQueRow): ViralData {
+  if (typeof sq.viral === "string") return parseViralJson(sq.viral);
+  return sq.viral ?? {};
+}
+
 export function sabiasQueToClipRow(sq: SabiasQueRow): ClipRow {
   const seoScores: Record<string, number> = {};
   if (sq.seo_score !== null && sq.seo_score !== undefined) {
     for (const p of parsePlatforms(sq.platforms)) seoScores[p] = sq.seo_score;
   }
+  const platformPackages = sabiasQuePlatformPackages(sq);
   const viral = JSON.stringify({
     quality_gate: {
       decision: "aprobado",
@@ -2005,6 +2378,7 @@ export function sabiasQueToClipRow(sq: SabiasQueRow): ClipRow {
       motivo: "verificación plano por plano aprobada por el usuario (estado listo)",
     },
     seo_scores: seoScores,
+    ...(platformPackages ? { platform_packages: platformPackages } : {}),
   });
   return {
     id: sq.id,

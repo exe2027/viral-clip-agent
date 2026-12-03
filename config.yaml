@@ -120,6 +120,31 @@ titles:
     play: ["play", "jugada", "clutch"]
     shot: ["shot", "tiro", "dispar"]
     goal: ["gol", "goal"]
+    robar: ["roba", "robo", "atraca", "asalta"]
+    chocar: ["choca", "choque", "estrella", "impacta"]
+    choque: ["choca", "choque", "estrella", "impacta"]
+    tienda: ["tienda", "tiendita", "negocio", "local"]
+    cámara: ["camara", "camaras"]
+    cámaras: ["camara", "camaras"]
+    camara: ["camara", "camaras"]
+    linterna: ["linterna", "antorcha"]
+    anime: ["anime", "manga", "otaku"]
+    selección: ["seleccion", "convocatoria", "equipo"]
+    fichos: ["ficho", "fichos", "fichaje"]
+    skip: ["skip", "salta", "saltar"]
+    deportivo: ["deportivo", "deportivos", "supercoche"]
+    atropellar: ["atropella", "arrolla"]
+    disparar: ["dispara", "disparo", "tiroteo"]
+    matar: ["mata", "mato", "asesina"]
+    morir: ["muere", "murio", "muerte"]
+    escapar: ["escapa", "huye", "huida", "fuga"]
+    perseguir: ["persigue", "persecucion", "caza"]
+    explotar: ["explota", "explosion", "estalla"]
+    arrestar: ["arresta", "detiene", "policia"]
+    comprar: ["compra", "comprar"]
+    vender: ["vende", "vender"]
+    construir: ["construye", "construccion"]
+    destruir: ["destruye", "destruccion", "rompe"]
   laughter_tokens: ["jaja", "jeje", "jajaja", "jejeje", "lol", "kekw", "lmao"]
   dedupe_days: 30
   pattern_window: 10
@@ -135,12 +160,12 @@ clips:
   # siempre, en todo el canal"). Ya NO hay mínimo de duración ni rango
   # prohibido: un clip de 25 s (o menos) es válido. REGLA 2026-11-30:
   # duración VARIABLE — inicio fijo pico-20 s, fin cuando se acaba el
-  # hype, tope pico+40 s (60 s totales); target 40 s es solo el fallback
-  # cuando no se conoce el fin del hype. El payoff sigue a 20 s dentro
+  # hype, tope pico+40 s (60 s totales); sin señal de hype se usa frase/silencio
+  # o el tope pico+40 s, nunca 40 s fijos por defecto. El payoff sigue a 20 s dentro
   # del clip; tope duro 60 s = máximo de un Short de YouTube y tope del
   # proyecto, nunca el default. refine_cut ya no alarga cortes cortos.
   duration: 40            # duración del clip en segundos (legado, = target)
-  target_duration_s: 40   # fallback cuando no se conoce el fin del hype
+  target_duration_s: 40   # legado: NO es fallback publicable (gate 2026-12-03)
   post_max_s: 40          # tope tras el pico (regla 2026-11-30)
   min_duration_s: 1       # sin mínimo (regla 40-60 eliminada 2026-11-21)
   max_duration_s: 60      # máximo del corte variable = tope duro 60 s
@@ -896,22 +921,3 @@ viral_source:
   cooldown_days: 7       # no reprocesar el mismo vídeo antes de 7 días
   youtube_channels: []   # vacío = canales de YouTube de streamers.yaml; si se llena, solo estos
   state_file: viral-source-claims.json  # claims vídeo -> tenant (un vídeo, UNA sola cuenta)
-
-# Formato ¿Sabías que...? (SPEC-sabias-que-v2-2026-12-01): corto
-# vertical 30-45 s, español (v1), UN dato verificable de GTA,
-# B-roll SOLO de YouTube, guion aportado por el usuario en el
-# panel. NUNCA se auto-publica (require_human_approval siempre
-# true) y NUNCA se descarga Instagram (allow_instagram_download
-# siempre false). Un dato va a UN solo tenant (cooldown 7 días).
-sabias_que:
-  enabled: true
-  min_duration_s: 30     # salida mínima del corto
-  max_duration_s: 45     # tope duro del formato (nunca más de 45 s)
-  languages: [es]        # v1 solo español
-  require_human_approval: true  # siempre true en v1: queda en la Cola
-  disputed_phrases: ["13 años", "13 years", "tardó 13 años", "13 años en desarrollarse"]
-  script_link_words: [es, en, la, el, los, las, un, una, y, o, pero, como, que, de, con, por, su, se, lo, al, del, a]
-  allow_instagram_download: false  # siempre false: Instagram es solo inspiración, nunca se descarga
-  state_file: sabias-claims.json  # claims dato -> tenant (un dato, UNA sola cuenta)
-  cooldown_days: 7       # no reprocesar el mismo dato antes de 7 días
-  primary_source_channels: [rockstargames]  # fuente primaria: canal oficial de Rockstar
