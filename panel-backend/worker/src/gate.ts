@@ -240,7 +240,7 @@ export function publishGate(platform: PanelPlatform, g: GateContext): string | n
   // el mismo punto para el enqueue y para el re-chequeo en
   // ejecución (recheckPublishGate llama aquí): la puerta nunca
   // se decide solo al encolar.
-  const quality = qualityGateForClip(clip);
+  const quality = qualityGateForClip(clip, { exemptHardGate: g.queue === "sabias_que" });
   if (quality.reason) return quality.reason;
   // (La definición de `s` está arriba, antes de la puerta de
   // idioma: la usa también el mensaje del rescate.)

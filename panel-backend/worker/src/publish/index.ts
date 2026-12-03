@@ -22,7 +22,7 @@
 import type { Env } from "../cloudflare";
 import type { Tenant } from "../auth";
 import { decryptCredential } from "../crypto";
-import { clipLanguage, evidenceUrl, getApiAccount, getClip, getSabiasQue, languageName, listApiAccounts, listSocialAccounts, panelPlatformLabel, type ClipLanguage, type PanelPlatform } from "../db";
+import { clipLanguage, evidenceUrl, getApiAccount, getClip, getSabiasQue, languageName, listApiAccounts, listSocialAccounts, panelPlatformLabel, parseViralJson, resolvePublishExtras, sabiasQuePlatformPackages, sabiasQueViral, type ClipLanguage, type PanelPlatform } from "../db";
 import { classifyGateBlock, recheckPublishGate, reservePublishSlot, retryAtForGateBlock } from "../gate";
 import type { JobRow } from "../jobs";
 import { facebookStep } from "./facebook";
@@ -60,6 +60,17 @@ export interface PublishContext {
    *  evidence_url. Sin handle, la URL va sin @usuario. Antes se
    *  hardcodeaba @elclipdegta6 también para los clips EN. */
   tiktokHandle?: string | null;
+  /** Tags reales de la plataforma (2026-12-03): del paquete
+   *  viral.platform_packages[platform].tags o, si no hay, de
+   *  seo_tags (máx 15). YouTube los manda en snippet.tags. */
+  tags?: string[];
+  /** Key R2 de la portada del clip (viral.cover_r2_key, solo si
+   *  es del propio clip) o null. YouTube thumbnails.set e
+   *  Instagram cover_url la usan; sin portada, null. */
+  coverR2Key?: string | null;
+  /** Ms del payoff (viral.payoff_ms) o null: TikTok Direct lo usa
+   *  como video_cover_timestamp_ms. */
+  payoffMs?: number | null;
 }
 
 export type PublishResult =
@@ -192,13 +203,38 @@ export async function dispatchPublishStep(env: Env, job: JobRow): Promise<Publis
   // 0046: en un job "sabías que" el idioma es el de la fila
   // sabias_que (fresco, no el guardado en el job).
   let lang: ClipLanguage;
+  // Extras de publicación (2026-12-03): tags/portada/payoff se
+  // resuelven desde el clip (platform_packages + seo_tags + viral
+  // cover) y viajan en el PublishContext a cada adaptador.
+  let publishExtras: { tags: string[]; coverR2Key: string | null; payoffMs: number | null } = {
+    tags: [],
+    coverR2Key: null,
+    payoffMs: null,
+  };
   if (job.sabias_que_id) {
     const sq = await getSabiasQue(env.DB, job.sabias_que_id, job.tenant_id).catch(() => null);
     if (!sq) return { mode: "draft", reason: "sabías que no encontrado: vuelve a encolarlo desde Sabías que." };
     lang = sq.idioma === "en" ? "en" : "es";
+    const sqViral = sabiasQueViral(sq);
+    publishExtras = resolvePublishExtras({
+      platform: job.platform,
+      viral: { ...sqViral, platform_packages: sabiasQuePlatformPackages(sq) },
+      seoTags: sq.seo_tags,
+      tenant: job.tenant_id,
+      clipId: null,
+    });
   } else {
     const clip = job.clip_id ? await getClip(env.DB, job.clip_id, job.tenant_id) : null;
     lang = clipLanguage(clip ?? {});
+    if (clip) {
+      publishExtras = resolvePublishExtras({
+        platform: job.platform,
+        viral: parseViralJson(clip.viral),
+        seoTags: clip.seo_tags,
+        tenant: job.tenant_id,
+        clipId: clip.id,
+      });
+    }
   }
   if (job.api_account_id) {
     const acc = await getApiAccount(env.DB, job.api_account_id, job.tenant_id);
@@ -300,6 +336,9 @@ export async function dispatchPublishStep(env: Env, job: JobRow): Promise<Publis
     creds,
     r2Size: head?.size ?? null,
     tiktokHandle,
+    tags: publishExtras.tags,
+    coverR2Key: publishExtras.coverR2Key,
+    payoffMs: publishExtras.payoffMs,
   };
   // V4 — VALIDADOR DE CAPTION (SPEC validators, Goldfish 8):
   // el caption con la marca PROPIA ([clip:<id-del-clip>]) se

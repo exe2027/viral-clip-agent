@@ -1329,7 +1329,7 @@ function parseClipPatch(body: Record<string, unknown>, clip?: ClipRow, rawSettin
   // (seo_scores, viral_score, viral_breakdown, hype_score, priority,
   // score_kind) se fusionan con el JSON guardado, no lo reemplazan
   // entero: afinar el SEO no borra el hype ni la prioridad.
-  if (body.viral !== undefined || body.seo_scores !== undefined || body.viral_score !== undefined || body.viral_breakdown !== undefined || body.hype_score !== undefined || body.priority !== undefined || body.score_kind !== undefined) {
+  if (body.viral !== undefined || body.seo_scores !== undefined || body.viral_score !== undefined || body.viral_breakdown !== undefined || body.hype_score !== undefined || body.priority !== undefined || body.score_kind !== undefined || body.platform_packages !== undefined || body.cover_r2_key !== undefined || body.payoff_ms !== undefined) {
     const parsed = parseViralInput(body);
     if (typeof parsed === "string") return parsed;
     columns.viral = mergeViralJson(clip ? clip.viral : "{}", parsed);
@@ -3588,6 +3588,65 @@ async function handleFetch(req: Request, env: Env, _ctx: ExecutionContext): Prom
       const obj = await env.CLIPS_BUCKET.get(row.r2_key);
       if (!obj) return err("El MP4 ya no está en R2.", 404);
       return new Response(obj.body, { headers: { "Content-Type": obj.httpMetadata?.contentType ?? "video/mp4" } });
+    }
+
+    // --- Portada del clip (2026-12-03) ---
+    // PUT /api/clips/:id/cover?payoff_ms=<ms>: misma auth de sesión
+    // que PUT /video (tenant de la sesión, nunca del cuerpo). Body
+    // JPEG/PNG máx 5 MB; se guarda en clips/<tenant>/<id>/cover.jpg
+    // (el Content-Type real va en la metadata R2) y se actualiza
+    // viral.cover_r2_key (+ viral.payoff_ms si viene) sin pisar el
+    // resto del viral (mergeViralJson). La usan YouTube
+    // thumbnails.set e Instagram cover_url vía dispatch.
+    const coverMatch = /^\/api\/clips\/(\d+)\/cover$/.exec(path);
+    if (coverMatch && method === "PUT") {
+      const clipId = Number(coverMatch[1]);
+      const clip = await getClip(env.DB, clipId, tenant);
+      if (!clip) return err("Clip no encontrado.", 404);
+      const contentType = ((req.headers.get("Content-Type") ?? "").split(";")[0] ?? "").trim().toLowerCase();
+      if (contentType !== "image/jpeg" && contentType !== "image/jpg" && contentType !== "image/png") {
+        return err("La portada debe ser JPEG o PNG.", 400);
+      }
+      let payoffMs: number | undefined;
+      const payoffRaw = url.searchParams.get("payoff_ms");
+      if (payoffRaw !== null && payoffRaw !== "") {
+        const n = Number(payoffRaw);
+        if (!Number.isFinite(n) || n < 0 || n > 3_600_000) {
+          return err("payoff_ms debe ser un número entre 0 y 3600000.", 400);
+        }
+        payoffMs = Math.round(n);
+      }
+      const COVER_MAX_BYTES = 5 * 1024 * 1024;
+      const declared = Number(req.headers.get("Content-Length") ?? "");
+      if (Number.isFinite(declared) && declared > COVER_MAX_BYTES) {
+        return err("La portada supera 5 MB.", 400);
+      }
+      const buf = await req.arrayBuffer();
+      if (buf.byteLength === 0) return err("La portada está vacía.", 400);
+      if (buf.byteLength > COVER_MAX_BYTES) return err("La portada supera 5 MB.", 400);
+      // Magic bytes: el Content-Type declarado no basta.
+      const head = new Uint8Array(buf.slice(0, 8));
+      const isJpeg = head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff;
+      const isPng = head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4e && head[3] === 0x47;
+      if ((contentType === "image/png" && !isPng) || (contentType !== "image/png" && !isJpeg)) {
+        return err("La portada no es un JPEG/PNG válido.", 400);
+      }
+      const storedType = isPng ? "image/png" : "image/jpeg";
+      const key = `clips/${tenant}/${clipId}/cover.jpg`;
+      await env.CLIPS_BUCKET.put(key, buf, { httpMetadata: { contentType: storedType } });
+      const viral = mergeViralJson(clip.viral, {
+        cover_r2_key: key,
+        ...(payoffMs !== undefined ? { payoff_ms: payoffMs } : {}),
+      });
+      await env.DB.prepare("UPDATE clips SET viral = ?, updated_at = ? WHERE id = ? AND tenant_id = ?")
+        .bind(viral, Date.now(), clipId, tenant)
+        .run();
+      return json({
+        ok: true,
+        cover_r2_key: key,
+        payoff_ms: payoffMs ?? parseViralJson(clip.viral).payoff_ms ?? null,
+        size: buf.byteLength,
+      });
     }
 
     // --- "SABÍAS QUE" (0046, 2026-11-30) --------------------------------
