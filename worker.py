@@ -222,13 +222,18 @@ def _panel_score(viral_total, seo_scores, chat_multiple):
     return int(round(p["priority"]))
 
 
-def _panel_payload(job: dict, manifest: dict, clip: dict):
+def _panel_payload(job: dict, manifest: dict, clip: dict,
+                   quality_gate=None, subtitles_complete=1):
     """Payload POST /api/clips para un clip del manifiesto.
 
     Mismo patrón que vod_fallback.py (origin='vod'): el clip va a
-    la Cola del panel para aprobación, SIN publicar. auto_clips ya
-    quemó los subtítulos en el MP4 final, igual que subtitle_clip
-    en vod_fallback (por eso subtitles_complete=1).
+    la Cola del panel para aprobación, SIN publicar. El quemado
+    (subtitle_clip con título + SFX) lo hace el worker antes del
+    gate, igual que vod_fallback; ``subtitles_complete`` refleja
+    ese quemado (0 si falló o no hubo voz, honesto). Viajan
+    thumbnail_text y viral.platform_packages (normalizado desde
+    viral.platforms) para que caption/hashtags/tags/portada por
+    plataforma no se pierdan antes de publicar.
     """
     viral = clip.get("viral") or {}
     viral_score = clip.get("viral_score") or {}
@@ -243,16 +248,34 @@ def _panel_payload(job: dict, manifest: dict, clip: dict):
         vod_id_int = int(manifest.get("vod_id") or job.get("vod_id") or 0)
     except (TypeError, ValueError):
         vod_id_int = 0
-    # El watcher solo encola VODs GTA VI y el panel solo acepta esa
-    # categoría: el juego del manifiesto no se propaga. auto_clips
-    # pone a veces "Unknown" y el panel lo rechaza con HTTP 400
-    # ("Categoría no permitida: solo GTA VI. Recibido: Unknown",
-    # run 44474668621), así que el juego es siempre "GTA VI".
-    game = "GTA VI"
+    # Categoría visual (gate 2026-12-03): el capítulo GTA VI del
+    # VOD no basta. Solo se etiqueta "GTA VI" si el gate visual
+    # verificó gameplay; navegador/tráiler no se disfraza de
+    # gameplay (esos clips quedan retenidos antes de subir).
+    if (quality_gate or {}).get("contenido_principal") == "gameplay" \
+            and (quality_gate or {}).get("gameplay_verificado"):
+        game = "GTA VI"
+    else:
+        game = clip.get("game") or "Unknown"
     seo_txt = ", ".join(
         f"{p} {(seo.get(p) or {}).get('score')}" for p in
         ("youtube_shorts", "tiktok", "instagram_reels", "facebook_reels"))
-    return {
+    thumbnail_text = viral.get("thumbnail_text")
+    thumbnail_text = (thumbnail_text.strip()
+                      if isinstance(thumbnail_text, str) else "")
+    # platform_packages desde viral.platforms, normalizado por el
+    # contrato de panel_bridge (solo caption/hashtags/tags/title/
+    # thumbnail_text por plataforma). Import defensivo: sin el
+    # normalizador viaja el dict tal cual, nunca se pierde.
+    platform_packages = {}
+    try:
+        from clipagent.panel_bridge import normalize_platform_packages
+        platform_packages = normalize_platform_packages(
+            viral.get("platforms") or viral.get("platform_packages"))
+    except Exception:  # noqa: BLE001 - payload sin normalizar
+        raw = viral.get("platforms") or viral.get("platform_packages")
+        platform_packages = raw if isinstance(raw, dict) else {}
+    payload = {
         "title": title,
         "start_sec": start,
         "end_sec": end,
@@ -265,14 +288,177 @@ def _panel_payload(job: dict, manifest: dict, clip: dict):
         "seo_description": (viral.get("description_first_2_lines")
                             or clip.get("desc_es") or ""),
         "seo_tags": viral.get("tags") or [],
-        "subtitles_complete": 1,
+        "subtitles_complete": 1 if subtitles_complete else 0,
         "needs_human_transcription": 0,
         "origin": "vod",
         "game": game,
+        "viral": {**viral,
+                  "platform_packages": platform_packages,
+                  "quality_gate": quality_gate},
         "reason": (f"VOD GTA VI ({job.get('streamer')}, VOD "
                    f"{manifest.get('vod_id')}) — viralidad {total} — "
-                   f"SEO {seo_txt} — subtítulos completos (worker)"),
+                   f"SEO {seo_txt} — "
+                   + ("subtítulos completos (worker)"
+                      if subtitles_complete else
+                      "sin subtítulos quemados (worker)")),
     }
+    # Solo si hay texto: el panel rechaza thumbnail_text null.
+    if thumbnail_text:
+        payload["thumbnail_text"] = thumbnail_text
+    return payload
+
+
+def _clip_payoff_s(clip: dict):
+    """Payoff REAL dentro del clip, en segundos.
+
+    Orden: payoff_ts_clip explícito del manifiesto (auto_clips,
+    peak-start ya con el hook), peak-start del manifiesto,
+    precise_cut.payoff_offset_s, moment_card.payoff_ts_clip.
+    Solo vale dentro de la duración del clip; sin dato válido,
+    20.0 legado (mismo fallback que vod_fallback._clip_payoff_s).
+    """
+    try:
+        duration = float(clip.get("duration") or 0)
+    except (TypeError, ValueError):
+        duration = 0.0
+    candidates = [clip.get("payoff_ts_clip")]
+    try:
+        candidates.append(float(clip["peak"]) - float(clip["start"]))
+    except (KeyError, TypeError, ValueError):
+        pass
+    candidates.append((clip.get("precise_cut") or {}).get(
+        "payoff_offset_s"))
+    candidates.append((clip.get("moment_card") or {}).get(
+        "payoff_ts_clip"))
+    for cand in candidates:
+        try:
+            payoff = float(cand)
+        except (TypeError, ValueError):
+            continue
+        if payoff >= 0 and (not duration or payoff <= duration):
+            return payoff
+    return 20.0
+
+
+def _burn_clip_for_panel(q: Queue, job: dict, clip: dict,
+                         clip_path: str, title: str):
+    """Quemado previo al gate, mismo que vod_fallback: subtitle_clip
+    con título + apply_sfx con el payoff real del manifiesto.
+
+    Si subtitle/SFX fallan se registra en el log del job y se
+    sigue con el MP4 que haya: el gate duro decide si el clip se
+    retiene (fail-closed), el quemado no tumba la subida.
+    Devuelve (ruta_final, info) con subtitles_complete honesto.
+    """
+    payoff_s = _clip_payoff_s(clip)
+    info = {"payoff_s": payoff_s, "subtitles_complete": 0}
+    try:
+        from clipagent.config import load_config
+        cfg = load_config()
+    except Exception:  # noqa: BLE001 - subtitle_clip carga la suya
+        cfg = {}
+    final_path = clip_path
+    sub = {}
+    burned = os.path.splitext(clip_path)[0] + "_subs.mp4"
+    try:
+        from clipagent.workers import subtitle_clip
+        lang = job.get("lang") if job.get("lang") in ("es", "en") \
+            else None
+        sub = subtitle_clip(clip_path, burn=burned, cfg=cfg,
+                            lang=lang, title=title) or {}
+        if os.path.isfile(burned):
+            final_path = burned
+            info["subtitles_complete"] = (
+                0 if sub.get("no_speech") else 1)
+        else:
+            raise RuntimeError(
+                "subtitle_clip no dejó el MP4 quemado")
+    except Exception as e:  # noqa: BLE001 - el gate decide
+        _log(f"Job #{job['id']}: clip #{clip.get('n')} sin quemado "
+             f"de subtítulos ({e}); sigue al gate con el MP4 "
+             "original.")
+        q.log(job["id"], "panel_subtitle_failed",
+              f"clip #{clip.get('n')}: subtitle_clip falló ({e}); "
+              "se sigue al gate con el MP4 original")
+        info["subtitle_error"] = str(e)
+        sub = {}
+    try:
+        from clipagent.workers import apply_sfx
+        sfx_path, sfx_info = apply_sfx(
+            final_path, transcript_path=sub.get("transcript"),
+            srt_path=sub.get("srt"), payoff_s=payoff_s, cfg=cfg)
+        info["sfx"] = sfx_info
+        if sfx_path and os.path.isfile(sfx_path):
+            final_path = sfx_path
+        if (sfx_info or {}).get("error"):
+            raise RuntimeError(sfx_info["error"])
+    except Exception as e:  # noqa: BLE001 - el gate decide
+        _log(f"Job #{job['id']}: clip #{clip.get('n')} sin SFX "
+             f"({e}); sigue al gate.")
+        q.log(job["id"], "panel_sfx_failed",
+              f"clip #{clip.get('n')}: apply_sfx falló ({e}); "
+              "se sigue al gate sin SFX")
+        info["sfx_error"] = str(e)
+    return final_path, info
+
+
+def _upload_cover_best_effort(q: Queue, job: dict, clip: dict,
+                              bridge, panel_id, clip_path: str,
+                              thumbnail_text: str, payoff_s: float):
+    """Portada del payoff tras create/upload, best-effort.
+
+    Contrato del otro frente: thumbnails.generate_cover(clip_path,
+    thumbnail_text, payoff_s) + bridge.upload_cover(clip_id, path,
+    payoff_ms), envuelto en panel_bridge.upload_cover_best_effort
+    si existe. Sin contrato o con fallo se registra y se sigue:
+    el clip ya está en la Cola con su MP4.
+    """
+    try:
+        try:
+            from clipagent.panel_bridge import (
+                upload_cover_best_effort)
+        except Exception:  # noqa: BLE001 - contrato manual abajo
+            upload_cover_best_effort = None
+        if upload_cover_best_effort is not None:
+            ok = upload_cover_best_effort(
+                bridge, panel_id, clip_path, thumbnail_text,
+                payoff_s)
+        else:
+            from clipagent.thumbnails import generate_cover
+            upload = getattr(bridge, "upload_cover", None)
+            if not callable(upload):
+                ok = False
+            else:
+                cover = generate_cover(
+                    clip_path, thumbnail_text, payoff_s)
+                if not cover:
+                    ok = False
+                else:
+                    path = (cover.get("path")
+                            if isinstance(cover, dict) else cover)
+                    payoff_ms = (
+                        cover.get("payoff_ms")
+                        if isinstance(cover, dict) else None)
+                    if payoff_ms is None:
+                        payoff_ms = int(round(payoff_s * 1000))
+                    upload(panel_id, path, payoff_ms)
+                    ok = True
+    except Exception as e:  # noqa: BLE001 - portada best-effort
+        _log(f"Job #{job['id']}: portada del clip {panel_id} no "
+             f"subida ({e}); el clip sigue en la Cola.")
+        q.log(job["id"], "panel_cover_failed",
+              f"clip #{clip.get('n')} -> panel id {panel_id}: "
+              f"portada no subida ({e})")
+        return False
+    if ok:
+        q.log(job["id"], "panel_cover_uploaded",
+              f"clip #{clip.get('n')} -> panel id {panel_id}: "
+              f"portada del payoff {payoff_s:.1f}s subida")
+    else:
+        q.log(job["id"], "panel_cover_failed",
+              f"clip #{clip.get('n')} -> panel id {panel_id}: "
+              "sin portada generable/subible (best-effort)")
+    return bool(ok)
 
 
 def _resolve_panel_bridge():
@@ -291,8 +477,8 @@ def _transcript_text_for_clip(clip_path):
     """Texto de la transcripción hermana del MP4, o ''.
 
     Busca <stem>.transcript.json (o el .srt hermano) junto al
-    clip, con y sin el sufijo _subs del quemado. Sin ella el juez
-    valora solo imagen (final_review.py lo prevé).
+    clip, con y sin los sufijos _subs/_sfx del quemado. Sin ella
+    el juez valora solo imagen (final_review.py lo prevé).
     """
     try:
         from clipagent.final_review import transcript_text_for_srt
@@ -300,8 +486,10 @@ def _transcript_text_for_clip(clip_path):
         return ""
     base = os.path.splitext(clip_path)[0]
     stems = [base]
-    if base.endswith("_subs"):
-        stems.append(base[:-5])
+    stem = base
+    while stem.endswith(("_subs", "_sfx")):
+        stem = stem.rsplit("_", 1)[0]
+        stems.append(stem)
     for stem in stems:
         try:
             txt = transcript_text_for_srt(stem + ".srt")
@@ -312,22 +500,28 @@ def _transcript_text_for_clip(clip_path):
     return ""
 
 
-def _review_clip_for_panel(clip_path, title, cfg=None):
-    """Validación final del render (2026-11-19, final_review.py).
-
-    Devuelve el dict de la revisión; nunca lanza: sin veredicto
-    (sin Gemini, sin fotogramas, validación desactivada) devuelve
-    decision "pendiente_revision" y el clip se sube SIN marcar el
-    preview. Solo "aprobado" marca; "rechazado" no se sube.
-    """
+def _review_clip_for_panel(clip_path, title, description="",
+                           plantilla=None, cfg=None):
+    """Gate duro completo (2026-12-03): validate_final_clip con
+    clasificación visual de contenido y caption fiel. Devuelve la
+    revisión + quality_gate v2. Nunca lanza: sin veredicto el
+    clip queda retenido (fail-closed), no se sube."""
     try:
-        from clipagent.final_review import maybe_review_final_clip
-        return maybe_review_final_clip(
-            clip_path, title,
+        from clipagent.final_review import validate_final_clip
+        from clipagent.quality_gate import build_quality_gate
+        review = validate_final_clip(
+            clip_path, title, description=description,
+            plantilla=plantilla,
             transcript_text=_transcript_text_for_clip(clip_path),
             cfg=cfg or {})
-    except Exception:  # noqa: BLE001 - sin veredicto no se aprueba
-        return {"decision": "pendiente_revision"}
+        review = dict(review)
+        review["quality_gate"] = build_quality_gate(review, cfg or {})
+        return review
+    except Exception as e:  # noqa: BLE001 - sin veredicto no pasa
+        return {"decision": "pendiente_revision",
+                "motivo": f"gate visual no disponible: {e}",
+                "hard_gate_fallos": ["contenido_gameplay",
+                                      "caption_fiel"]}
 
 
 def _upload_clips_to_panel(q: Queue, job: dict, manifest: dict,
@@ -387,36 +581,67 @@ def _upload_clips_to_panel(q: Queue, job: dict, manifest: dict,
             failed += 1
             continue
         try:
-            payload = _panel_payload(job, manifest, clip)
-            # Validación final del render (2026-11-19): igual que
-            # en live/vod_fallback. Rechazado -> no se sube (el
-            # clip queda en local). Aprobado -> tras subir, el
-            # preview queda validado. Sin veredicto -> se sube
-            # sin marcar.
+            # Gate duro ANTES de subir (2026-12-03): solo pasa
+            # aprobado/observado con contenido gameplay y caption
+            # verificados. Pendiente/rechazado/desactivado queda
+            # retenido en local (fail-closed), nunca en la cola.
+            _viral = clip.get("viral") or {}
+            _title = (_viral.get("best_title")
+                      or clip.get("title_es") or "")
+            _desc = (_viral.get("description")
+                     or _viral.get("description_first_2_lines")
+                     or clip.get("desc_es") or "")
+            _plantilla = ((clip.get("template_decision") or {})
+                          .get("plantilla")
+                          or (clip.get("layout") or {}).get("plantilla")
+                          or clip.get("plantilla"))
+            # Quemado ANTES del gate, mismo que vod_fallback:
+            # subtitle_clip con título + SFX con payoff real. Si
+            # falla, queda registrado y el gate decide sobre el
+            # MP4 que haya (fail-closed).
+            final_path, burn_info = _burn_clip_for_panel(
+                q, job, clip, clip_path, _title)
             final_review = _review_clip_for_panel(
-                clip_path, payload.get("title") or "")
-            if final_review.get("decision") == "rechazado":
+                final_path, _title, description=_desc,
+                plantilla=_plantilla)
+            if (final_review.get("decision")
+                    not in ("aprobado", "observado")
+                    or final_review.get("hard_gate_fallos")):
                 _log(f"Job #{job_id}: clip #{clip.get('n')} "
-                     f"rechazado por la validación final "
-                     f"({final_review.get('motivo') or ''}); "
+                     f"retenido por el gate duro "
+                     f"({final_review.get('decision')}: "
+                     f"{final_review.get('motivo') or ''}); "
                      f"no se sube, queda en local.")
                 q.log(job_id, "panel_revision_rechazada",
-                      f"clip #{clip.get('n')}: validación final: "
+                      f"clip #{clip.get('n')}: gate duro "
+                      f"{final_review.get('decision')}: "
                       f"{final_review.get('motivo') or ''}; "
-                      f"no se sube, queda en local")
+                      f"retenido en local, no publicable")
                 failed += 1
                 continue
+            payload = _panel_payload(
+                job, manifest, clip,
+                quality_gate=final_review.get("quality_gate"),
+                subtitles_complete=burn_info.get(
+                    "subtitles_complete", 0))
             created = bridge.create_clip(payload)
             panel_id = created.get("id")
             if not panel_id:
                 raise ValueError(
                     f"POST /api/clips sin id: {str(created)[:200]}")
-            bridge.upload_video(panel_id, clip_path)
+            bridge.upload_video(panel_id, final_path)
             if final_review.get("decision") == "aprobado":
                 try:
                     bridge.preview_seen(panel_id)
                 except Exception:  # noqa: BLE001 - no tumba
                     pass
+            # Portada del payoff tras create/upload, best-effort:
+            # nunca tumba el encolado ya hecho.
+            _thumb = _viral.get("thumbnail_text")
+            _upload_cover_best_effort(
+                q, job, clip, bridge, panel_id, final_path,
+                _thumb.strip() if isinstance(_thumb, str) else "",
+                burn_info.get("payoff_s", _clip_payoff_s(clip)))
         except Exception as e:  # noqa: BLE001 - el panel no tumba
             # el job ni pierde el clip local (sigue en out_dir y
             # en el manifiesto).
