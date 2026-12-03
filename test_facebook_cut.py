@@ -569,7 +569,8 @@ class TestBuildFacebookPackage(unittest.TestCase):
     def test_verificado_game_solo_si_verificado(self):
         pkg = build_facebook_package(
             "#gta6 #noni #noniclips #clipsdenoni #gta",
-            "jaja qué jugada brutal increíble", "noni", "es",
+            "jaja qué jugada brutal increíble con el avión sin "
+            "combustible", "noni", "es",
             2, 3, 5.62, True, llm_client=FakeLLM(FB_PACKAGE))
         self.assertEqual(pkg["viral"]["game"], "GTA VI")
         self.assertEqual(pkg["moment_card"]["game"], "GTA VI")
@@ -1079,7 +1080,7 @@ class TestRunFacebookClips(unittest.TestCase):
                                      "motivo": "sin cara"})
         self.assertEqual(manifest["clips"], [])
         self.assertTrue(any(
-            "validación final" in (d.get("reason") or "")
+            "gate duro" in (d.get("reason") or "")
             for d in manifest["descartados"]))
 
     def test_url_no_facebook_devuelve_none(self):
