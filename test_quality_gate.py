@@ -33,6 +33,8 @@ ALL_SCORES = {
     "momento_comprensible": 8.0,
     "subtitulos_coherentes": 8.0,
     "plantilla": 8.0,
+    "contenido_gameplay": 8.0,
+    "caption_fiel": 8.0,
 }
 
 
@@ -54,6 +56,12 @@ def _review(**over):
                          "titulo_banner": {"pasa": True},
                      }},
         "gemini": {"decision": "aprobado"},
+        "gate_version": 2,
+        "clasificacion": {"contenido_principal": "gameplay",
+                          "influencer_visible": True,
+                          "gameplay_verificado": True,
+                          "caption_fiel": True,
+                          "afirmaciones_no_verificadas": []},
     }
     base.update(over)
     return base
@@ -155,16 +163,17 @@ class TestBuildQualityGate(unittest.TestCase):
     # MANTIENE como pendiente_revision (con pasa True): el clip
     # sigue contando como pendiente y sigue siendo revalidable.
     def test_pendiente_con_hard_pasa_abre(self):
+        # Gate 2026-12-03: pendiente sin clasificación visual NO
+        # abre (fail-closed), aunque la puerta dura de cara pase.
         review = _review(decision="pendiente_revision", pasa=False,
                          hard_pasa=True, scores={},
+                         clasificacion=None,
                          motivo="Gemini no responde: 503")
         qg = build_quality_gate(review, thumbnail_text="EL GOL")
         self.assertEqual(qg["decision"], "pendiente_revision")
-        self.assertTrue(qg["pasa"])
-        self.assertTrue(qg["hard_pasa"])
-        self.assertFalse(qg["juez_disponible"])
-        self.assertIn("juez no disponible", qg["motivo"])
-        self.assertIn("fallo abierto del juez", qg["motivo"])
+        self.assertFalse(qg["pasa"])
+        self.assertIn("contenido", qg["fallos"])
+        self.assertIn("caption", qg["fallos"])
 
     def test_pendiente_con_hard_pasa_pero_sin_miniatura_no_abre(self):
         review = _review(decision="pendiente_revision", pasa=False,
@@ -214,7 +223,13 @@ class TestBuildQualityGate(unittest.TestCase):
 class TestPublishMode(unittest.TestCase):
     def test_aprobado_y_auto_api(self):
         self.assertEqual(publish_mode_for_quality(
-            {"decision": "aprobado", "pasa": True}, True), "api")
+            {"decision": "aprobado", "pasa": True, "gate_version": 2,
+             "contenido_principal": "gameplay",
+             "gameplay_verificado": True,
+             "caption_verificado": True}, True), "api")
+        # Aprobado viejo sin gate v2: retenido en draft.
+        self.assertEqual(publish_mode_for_quality(
+            {"decision": "aprobado", "pasa": True}, True), "draft")
 
     def test_aprobado_sin_auto_draft(self):
         self.assertEqual(publish_mode_for_quality(
@@ -235,12 +250,17 @@ class TestPublishMode(unittest.TestCase):
         # manda); sin auto, sigue siendo draft.
         gate = {"decision": "pendiente_revision", "pasa": True,
                 "hard_pasa": True, "juez_disponible": False,
+                "gate_version": 2,
+                "contenido_principal": "gameplay",
+                "gameplay_verificado": True,
+                "caption_verificado": True,
                 "motivo": "juez no disponible: Gemini no responde"}
         self.assertEqual(publish_mode_for_quality(gate, True), "api")
         self.assertEqual(publish_mode_for_quality(gate, False), "draft")
 
     def test_sin_veredicto_no_cambia_lo_legacy(self):
-        self.assertEqual(publish_mode_for_quality(None, True), "api")
+        # Gate 2026-12-03: sin veredicto v2, draft (fail-closed).
+        self.assertEqual(publish_mode_for_quality(None, True), "draft")
         self.assertEqual(publish_mode_for_quality(None, False),
                          "draft")
 
@@ -437,7 +457,11 @@ class TestEnqueuePublishQualityGate(unittest.TestCase):
                                         bridge=bridge)
                 created = session._enqueue_publish(self._record(
                     {"decision": "aprobado", "pasa": True,
-                     "fallos": []}), panel_clip_id=123)
+                     "fallos": [], "gate_version": 2,
+                     "contenido_principal": "gameplay",
+                     "gameplay_verificado": True,
+                     "caption_verificado": True}),
+                    panel_clip_id=123)
                 self.assertEqual(bridge.published, [123])
                 self.assertEqual(created,
                                  [("youtube_shorts", 7, "api")])
@@ -457,7 +481,11 @@ class TestEnqueuePublishQualityGate(unittest.TestCase):
                 session = self._session(tmp, store, True)
                 created = session._enqueue_publish(self._record(
                     {"decision": "aprobado", "pasa": True,
-                     "fallos": []}), panel_clip_id=123)
+                     "fallos": [], "gate_version": 2,
+                     "contenido_principal": "gameplay",
+                     "gameplay_verificado": True,
+                     "caption_verificado": True}),
+                    panel_clip_id=123)
                 self.assertEqual(created, [])
                 self.assertEqual(store.counts().get("pending", 0), 0)
             finally:
