@@ -815,7 +815,7 @@ class TestRunYoutubeClips(unittest.TestCase):
                                      "motivo": "sin cara"})
         self.assertEqual(manifest["clips"], [])
         self.assertTrue(any(
-            "validación final" in (d.get("reason") or "")
+            "gate duro" in (d.get("reason") or "")
             for d in manifest["descartados"]))
 
 
