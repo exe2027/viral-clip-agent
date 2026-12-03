@@ -87,6 +87,7 @@ dev = [
 
 [project.scripts]
 clipagent = "clipagent.cli:main"
+avc = "clipagent.avc_cli:main"
 
 [tool.setuptools.packages.find]
 include = ["clipagent*"]

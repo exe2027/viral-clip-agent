@@ -1,4 +1,6 @@
-# tenants.yaml — lista blanca de tenants del panel (solo IDs, sin secretos).
+# tenants.yaml — lista blanca de tenants del panel (IDs y base_url
+# pública de su Worker; sin secretos). Mismo código para todas las
+# cuentas: una cuenta nueva se añade aquí como dato, sin tocar código.
 #
 # Regla 2026-11-18 (MEJORAS-PENDIENTES.md 2.1): el tenant NUNCA tiene
 # valor por defecto. Todo proceso que hable con el panel debe traer
@@ -18,5 +20,7 @@
 #   sebastian — usuario `seba` (dueño)
 #   kaez      — usuario `kaez` (usuario)
 tenants:
-  - sebastian
-  - kaez
+  - id: sebastian
+    base_url: "https://avc.vikingosfoodspa.workers.dev"
+  - id: kaez
+    base_url: "https://avc-kaez.vikingosfoodspa.workers.dev"

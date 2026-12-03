@@ -1491,6 +1491,21 @@ se sigue el protocolo de recuperación, no se insiste.
 
 REGLA 2026-11-16: estar en la lista blanca que sube el usuario = permiso ya dado; no hay ficha de permiso (PERMISOS.md eliminado).
 
+## CLI unificada `avc` (solo lectura, todas las cuentas)
+
+```bash
+pip install -e .
+avc health --tenant all --json
+avc counters --tenant all --json
+avc queue --tenant all --language es --limit 20 --json
+avc jobs --tenant all --state failed --json
+```
+
+Mismo código para todas las cuentas; solo difieren los datos por
+tenant (`tenants.yaml` + variables de entorno, nunca secretos en el
+repo ni en la salida). Detalle en `docs/CLI.md` y
+`skills/avc-cli/SKILL.md`.
+
 ## Probado
 
 Con `test_chat.json` (incluido, 43 mensajes de ejemplo en ES/EN) y un VOD de prueba de 100 s: detectó el pico de risas en español a los 30 s (32 pts, 16 risas, 1.88x la mediana) y el de hype a los 90 s (22 pts, 11 hype, 1.29x), cortó clips reales de 1080x1920 y generó el manifiesto viral con títulos, miniaturas y tags. Los falsos positivos (`extra`, `lollipop`) puntuaron 1, como mensaje normal.

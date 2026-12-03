@@ -27,8 +27,17 @@ class TenantError(ValueError):
     """Falta PANEL_TENANT o no está en la lista blanca."""
 
 
-def load_tenants(path=None):
-    """Lista blanca de tenants desde tenants.yaml."""
+def load_tenant_configs(path=None):
+    """Configuración por tenant desde tenants.yaml.
+
+    Formatos aceptados (mismo código para 2 o 100 cuentas; solo
+    cambian los datos):
+      tenants: [sebastian, kaez]
+      tenants:
+        - id: sebastian
+          base_url: https://avc.example.workers.dev
+    Devuelve [{"id": ..., "base_url": ...|None}, ...] sin secretos.
+    """
     path = Path(path or os.environ.get("PANEL_TENANTS_FILE")
                 or DEFAULT_TENANTS_FILE)
     if not path.exists():
@@ -38,17 +47,40 @@ def load_tenants(path=None):
     try:
         import yaml
         data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        tenants = data.get("tenants") or []
+        raw = data.get("tenants") or []
     except ImportError:
-        tenants = []
+        raw = []
+        current = None
         for line in path.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if line.startswith("- "):
-                tenants.append(line[2:].strip())
-    tenants = [str(t).strip() for t in tenants if str(t).strip()]
-    if not tenants:
+            stripped = line.strip()
+            if stripped.startswith("- id:"):
+                current = {"id": stripped.split(":", 1)[1].strip()}
+                raw.append(current)
+            elif stripped.startswith("- "):
+                current = stripped[2:].strip()
+                raw.append(current)
+            elif stripped.startswith("base_url:") and isinstance(
+                    current, dict):
+                current["base_url"] = stripped.split(":", 1)[1].strip()
+    configs = []
+    for entry in raw:
+        if isinstance(entry, dict):
+            tenant_id = str(entry.get("id") or entry.get("name")
+                            or "").strip()
+            base_url = str(entry.get("base_url") or "").strip() or None
+        else:
+            tenant_id = str(entry).strip()
+            base_url = None
+        if tenant_id:
+            configs.append({"id": tenant_id, "base_url": base_url})
+    if not configs:
         raise TenantError(f"Lista blanca vacía en {path}")
-    return tenants
+    return configs
+
+
+def load_tenants(path=None):
+    """Lista blanca de tenants desde tenants.yaml."""
+    return [c["id"] for c in load_tenant_configs(path)]
 
 
 def require_tenant(tenant=None, path=None):
