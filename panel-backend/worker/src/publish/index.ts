@@ -65,11 +65,12 @@ export interface PublishContext {
    *  seo_tags (máx 15). YouTube los manda en snippet.tags. */
   tags?: string[];
   /** Key R2 de la portada del clip (viral.cover_r2_key, solo si
-   *  es del propio clip) o null. YouTube thumbnails.set e
-   *  Instagram cover_url la usan; sin portada, null. */
+   *  es del propio clip) o null. La usan YouTube thumbnails.set,
+   *  Instagram cover_url, Facebook /{video-id}/thumbnails y
+   *  Zernio video_cover_image_url; sin portada, null. */
   coverR2Key?: string | null;
-  /** Ms del payoff (viral.payoff_ms) o null: TikTok Direct lo usa
-   *  como video_cover_timestamp_ms. */
+  /** Ms del payoff (viral.payoff_ms) o null: TikTok Direct y
+   *  Zernio lo usan como video_cover_timestamp_ms. */
   payoffMs?: number | null;
 }
 
