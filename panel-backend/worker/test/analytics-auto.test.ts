@@ -353,7 +353,7 @@ function clipRow(over: Row = {}): Row {
     created_at: 1000,
     updated_at: 1000,
     captions: "{}",
-    viral: '{"platforms":{"tiktok":{"score":95}}}',
+    viral: '{"platforms":{"tiktok":{"score":95}},"quality_gate":{"decision":"aprobado","pasa":true,"fallos":[],"motivo":"","gate_version":2,"contenido_principal":"gameplay","influencer_visible":true,"gameplay_verificado":true,"caption_verificado":true}}',
     seo_overrides: "[]",
     preview_seen: 1,
     archived: 0,
@@ -881,7 +881,7 @@ describe("auto-enqueue de tops (runWorkerCycle)", () => {
     seedAccount(db);
     seedRunning(db);
     seedSettings(db, { auto_publish_top: true });
-    db.seed("clips", clipRow({ id: 1, viral: '{"platforms":{"tiktok":{"score":79}}}' }));
+    db.seed("clips", clipRow({ id: 1, viral: '{"platforms":{"tiktok":{"score":79}},"quality_gate":{"decision":"aprobado","pasa":true,"fallos":[],"motivo":"","gate_version":2,"contenido_principal":"gameplay","influencer_visible":true,"gameplay_verificado":true,"caption_verificado":true}}' }));
     const env = makeEnv(db, new FakeR2());
     const r = await runWorkerCycle(env, "sebastian");
     expect(r.ran).toBe(true);
