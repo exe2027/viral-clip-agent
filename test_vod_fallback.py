@@ -363,7 +363,13 @@ class TestBurnAndEnqueue(unittest.TestCase):
                    "model": "", "transcript_words": 0,
                    "observe_only": True,
                    "face": {"pasa": True}, "template": {"pasa": True},
-                   "gemini": {"decision": "aprobado"}}
+                   "gemini": {"decision": "aprobado"},
+                   "gate_version": 2,
+                   "contenido_principal": "gameplay",
+                   "influencer_visible": True,
+                   "gameplay_verificado": True,
+                   "caption_verificado": True,
+                   "hard_gate_fallos": []}
         patcher = mock.patch(
             "clipagent.final_review.validate_final_clip",
             return_value=verdict)
@@ -528,14 +534,22 @@ class TestBurnAndEnqueueSeoPatch(unittest.TestCase):
                    "scores": {"momento_comprensible": 8,
                               "titulo_legible": 8,
                               "sin_barras_negras": 8,
-                              "webcam_visible": 8},
+                              "webcam_visible": 8,
+                              "contenido_gameplay": 8,
+                              "caption_fiel": 8},
                    "frames_n": 0, "model": "", "transcript_words": 50,
                    "observe_only": True,
                    "face": {"pasa": True},
                    "template": {"pasa": True, "checks": {
                        "dimensiones": {"pasa": True},
                        "titulo_banner": {"pasa": True}}},
-                   "gemini": {"decision": decision}}
+                   "gemini": {"decision": decision},
+                   "gate_version": 2,
+                   "contenido_principal": "gameplay",
+                   "influencer_visible": True,
+                   "gameplay_verificado": True,
+                   "caption_verificado": True,
+                   "hard_gate_fallos": []}
         patcher = mock.patch(
             "clipagent.final_review.validate_final_clip",
             return_value=verdict)
@@ -1311,7 +1325,13 @@ class TestYoutubePriorityThreshold(unittest.TestCase):
                    "model": "", "transcript_words": 0,
                    "observe_only": True,
                    "face": {"pasa": True}, "template": {"pasa": True},
-                   "gemini": {"decision": "aprobado"}}
+                   "gemini": {"decision": "aprobado"},
+                   "gate_version": 2,
+                   "contenido_principal": "gameplay",
+                   "influencer_visible": True,
+                   "gameplay_verificado": True,
+                   "caption_verificado": True,
+                   "hard_gate_fallos": []}
         patcher = mock.patch(
             "clipagent.final_review.validate_final_clip",
             return_value=verdict)
