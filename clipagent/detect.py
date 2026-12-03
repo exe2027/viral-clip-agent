@@ -435,7 +435,8 @@ def _human_value(human, name):
 
 
 def score_clip(detail, chat_multiple, rank=None, human=None, audio=None,
-               audio_weight=None, platform=None, score=None):
+               audio_weight=None, platform=None, score=None,
+               moment_signals=None):
     """Score de viralidad completo de un clip.
 
     detail: detail[ventana] de score_windows (o None si no hay chat).
@@ -450,6 +451,13 @@ def score_clip(detail, chat_multiple, rank=None, human=None, audio=None,
         defecto 1,0 (o el de audio_weight_for si se pasa platform).
         El total se renormaliza para seguir en 0-100: con los pesos
         por defecto el resultado es idéntico al de siempre.
+    moment_signals: dict de moment_signals.combine_moment_signals
+        (salto de volumen + voz 2-4 kHz + flujo óptico/cortes,
+        2026-12-02). Componente adicional acotado: se mezcla en el
+        componente audio (70% audio de siempre + 30% momento, con
+        subida máxima de +2) o lo sustituye si el audio no se midió.
+        No reemplaza el chat ni baja puertas; sin señal, el
+        resultado es idéntico al de siempre.
 
     Devuelve dict con total, components (los 7, cada uno con value,
     estimated y reason), band, beta (True si algún componente es
@@ -487,12 +495,40 @@ def score_clip(detail, chat_multiple, rank=None, human=None, audio=None,
         }
 
     audio_value, audio_reason = audio_component(audio)
-    if audio_value is None:
+    moment = moment_signals or {}
+    moment_score = moment.get("score") if moment.get("available") else None
+    if moment_score is not None:
+        try:
+            moment_score = max(0.0, min(10.0, float(moment_score)))
+        except (TypeError, ValueError):
+            moment_score = None
+    if audio_value is None and moment_score is not None:
+        components["audio"] = {
+            "value": round(moment_score, 2), "estimated": False,
+            "reason": (f"sin audio medido; señal de momento "
+                       f"{moment_score:.1f}/10 "
+                       f"({moment.get('reason', '')})"),
+        }
+    elif audio_value is None:
         components["audio"] = {
             "value": ESTIMATED_DEFAULT, "estimated": True,
             "reason": audio_reason + f"; estimación conservadora {ESTIMATED_DEFAULT}",
         }
         estimated_any = True
+    elif moment_score is not None:
+        blended = 0.7 * audio_value + 0.3 * moment_score
+        # Subida acotada: la señal de momento confirma, no rescata
+        # sola un audio plano/sin voz (los topes de audio mandan).
+        blended = min(blended, audio_value + 2.0, 10.0)
+        if (audio or {}).get("words") == 0:
+            blended = min(blended, AUDIO_NO_VOICE_CAP)
+        components["audio"] = {
+            "value": round(blended, 2), "estimated": False,
+            "reason": (audio_reason
+                       + f"; señal de momento {moment_score:.1f}/10 "
+                         f"({moment.get('reason', '')}) "
+                         f"-> audio {audio_value:.1f} a {blended:.1f}"),
+        }
     else:
         components["audio"] = {
             "value": audio_value, "estimated": False, "reason": audio_reason,
@@ -525,6 +561,7 @@ def score_clip(detail, chat_multiple, rank=None, human=None, audio=None,
         "filter_passed": pasa,
         "filter_reasons": motivos,
         "audio_weight": weights["audio"],
+        "moment_signals": moment_signals,
     }
 
 
@@ -549,7 +586,7 @@ def compute_signals(detail=None, chat_scores=None, audio_rms=None,
                     transcript=None, video_path=None, peak_ts=None,
                     clip_start=None, clip_duration=None, lang="es",
                     heatmap_peaks=None, motion=None, game_voice=None,
-                    virality_total=None):
+                    virality_total=None, moment_signals=None):
     """Señales MVP para un candidato, todo medido en local.
 
     detail: detail[ventana] del pico (users, msgs, risas, hype).
@@ -608,6 +645,9 @@ def compute_signals(detail=None, chat_scores=None, audio_rms=None,
         "motion_flag_reason": None,
         "game_voice": None,
         "game_voice_estimated": None,
+        # Señal de momento (2026-12-02): audio + movimiento.
+        "moment_score": None,
+        "moment_signals": None,
     }
     if detail:
         signals["unique_users_per_10s"] = detail.get("users")
@@ -748,6 +788,10 @@ def compute_signals(detail=None, chat_scores=None, audio_rms=None,
         signals["game_voice"] = spans
         signals["game_voice_estimated"] = any(
             s.get("estimated") for s in spans if isinstance(s, dict))
+    if moment_signals is not None:
+        signals["moment_signals"] = moment_signals
+        if moment_signals.get("available"):
+            signals["moment_score"] = moment_signals.get("score")
     return signals
 
 

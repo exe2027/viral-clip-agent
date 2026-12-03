@@ -1507,12 +1507,22 @@ class LiveCutterSession(LiveSession):
         # verificado y se ve.
         # Si hubo revisión, la viralidad post-corte usa sus valores
         # REALES (human Gemini + audio medido), no la estimación.
+        # Señal de momento (2026-12-02) sobre el clip ya cortado:
+        # audio + flujo óptico/cortes. Fail-open.
+        moment_signals_result = None
+        try:
+            from .moment_signals import analyze_clip_moment
+            moment_signals_result = analyze_clip_moment(final_clip)
+        except Exception:  # noqa: BLE001 - nunca tumba el corte
+            moment_signals_result = None
         if reviewed is not None:
             viral = _score_clip(detail, multiple,
                                 human=reviewed.get("human"),
-                                audio=reviewed.get("audio"))
+                                audio=reviewed.get("audio"),
+                                moment_signals=moment_signals_result)
         else:
-            viral = _score_clip(detail, multiple)
+            viral = _score_clip(detail, multiple,
+                                moment_signals=moment_signals_result)
         viral_total = viral.get("total")
         # pub_title es el título quemado en el paso 6 (el del
         # paquete verificado cuando existe, o HELD_TITLE retenido):
@@ -1546,6 +1556,7 @@ class LiveCutterSession(LiveSession):
         package["origin"] = "live"
         package["peak_ts"] = peak_ts
         package["viral_auto"] = viral_auto
+        package["moment_signals"] = moment_signals_result
         if reviewed is not None:
             package["review"] = {
                 "revision": reviewed.get("revision"),

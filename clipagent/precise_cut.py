@@ -157,6 +157,27 @@ def _phrase_end(words, anchor_idx):
     return words[i]["end"]
 
 
+def _snap_result(start, end, peak_rel, transcript, min_duration,
+                 max_duration, method, reason):
+    """Ajuste final a límite de frase (2026-12-02) dentro de la
+    ventana [pico-20, pico+40] y el tope de duración. Si no hay
+    límite cercano, el corte queda como estaba."""
+    try:
+        from .clip_window import snap_to_sentence_boundaries
+        snap = snap_to_sentence_boundaries(
+            start, end, peak_rel, transcript=transcript,
+            min_duration=min_duration, max_duration=max_duration)
+    except Exception:  # noqa: BLE001 - el ajuste nunca tumba el corte
+        snap = None
+    if snap is not None:
+        start, end = snap["start"], snap["end"]
+        if snap["snapped_start"] or snap["snapped_end"]:
+            reason = f"{reason}; {snap['reason']}"
+    return {"start": round(start, 2), "end": round(end, 2),
+            "duration": round(end - start, 2), "method": method,
+            "reason": reason, "sentence_snap": snap}
+
+
 def refine_cut(segment_duration, peak_rel, transcript=None, silences=None,
                pre_roll=DEFAULT_PRE_ROLL, post_roll=DEFAULT_POST_ROLL,
                max_duration=DEFAULT_MAX_DURATION,
@@ -178,12 +199,12 @@ def refine_cut(segment_duration, peak_rel, transcript=None, silences=None,
         end = min(segment_duration, start + fixed_dur)
         start, end, note = enforce_min_duration(
             start, end, segment_duration, min_duration, max_duration)
-        return {"start": round(start, 2), "end": round(end, 2),
-                "duration": round(end - start, 2), "method": "fixed",
-                "reason": (f"sin transcripción fiable "
-                           f"({len(words)} palabras): corte fijo "
-                           f"pico -{fixed_pre}s / +{fixed_dur}s"
-                           + (f" — {note}" if note else ""))}
+        return _snap_result(
+            start, end, peak_rel, transcript, min_duration,
+            max_duration, "fixed",
+            f"sin transcripción fiable ({len(words)} palabras): "
+            f"corte fijo pico -{fixed_pre}s / +{fixed_dur}s"
+            + (f" — {note}" if note else ""))
 
     # Disparador: primera palabra que empieza en/tras (pico - pre_roll);
     # si no hay, la última palabra antes del pico.
@@ -225,12 +246,13 @@ def refine_cut(segment_duration, peak_rel, transcript=None, silences=None,
     # si el segmento se acaba) hasta el mínimo.
     start, end, note = enforce_min_duration(
         start, end, segment_duration, min_duration, max_duration)
-    return {"start": round(start, 2), "end": round(end, 2),
-            "duration": round(end - start, 2), "method": "phrase",
-            "reason": (f"inicio en frase '{words[anchor_idx]['word']}' "
-                       f"({words[anchor_idx]['start']:.1f}s) -{pre_roll}s, "
-                       f"fin en fin de frase +{post_roll}s"
-                       + (f" — {note}" if note else ""))}
+    return _snap_result(
+        start, end, peak_rel, transcript, min_duration,
+        max_duration, "phrase",
+        f"inicio en frase '{words[anchor_idx]['word']}' "
+        f"({words[anchor_idx]['start']:.1f}s) -{pre_roll}s, "
+        f"fin en fin de frase +{post_roll}s"
+        + (f" — {note}" if note else ""))
 
 
 def get_duration(video_path):

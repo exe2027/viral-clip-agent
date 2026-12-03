@@ -309,6 +309,16 @@ def audio_verdict(video_path, chat_score=None, peak_rel=None,
     """
     rms = rms_per_second(video_path, start=start, end=end)
     stats = audio_stats(rms)
+    # Señal de momento (2026-12-02): salto de volumen + voz
+    # levantada 2-4 kHz sobre el segmento ya descargado.
+    # Fail-open: si no se puede medir, available False con motivo.
+    try:
+        from .moment_signals import analyze_audio_file
+        moment_audio = analyze_audio_file(
+            video_path, start=start, end=end)
+    except Exception as exc:  # noqa: BLE001 - nunca tumba el job
+        moment_audio = {"available": False, "score": None,
+                        "reason": f"señal de momento no medible: {exc}"}
     flat = is_flat(stats)
     shouts = shout_spikes(rms)
     streamer_shouts = streamer_shout_spikes(rms, transcript)
@@ -346,6 +356,7 @@ def audio_verdict(video_path, chat_score=None, peak_rel=None,
         "decision": decision,
         "reason": reason,
         "chat_score": chat_score,
+        "moment_audio": moment_audio,
     }
 
 

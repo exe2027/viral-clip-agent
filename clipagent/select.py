@@ -145,7 +145,8 @@ def select_moments(candidates, client):
 def apply_llm_selection(manifest, selections, score_inputs):
     """Aplica las selecciones al manifiesto (post-corte, 7.1).
 
-    `score_inputs`: {peak_ts: (detail, multiple, rank, human, audio)}
+    `score_inputs`: {peak_ts: (detail, multiple, rank, human, audio
+    [, moment_signals])}
     con los datos que usó score_clip. Para cada clip seleccionado:
     guarda clip["llm"] (score, hook, motivo, ventana) y recalcula
     su viral_score con hook = score LLM / 10 — SOLO si el hook era
@@ -171,7 +172,9 @@ def apply_llm_selection(manifest, selections, score_inputs):
         peak = clip.get("peak")
         if peak not in score_inputs:
             continue
-        detail, multiple, rank, human, audio = score_inputs[peak]
+        _inputs = score_inputs[peak]
+        detail, multiple, rank, human, audio = _inputs[:5]
+        moment_signals = _inputs[5] if len(_inputs) > 5 else None
         human = dict(human or {})
         hook_entry = human.get("hook")
         hook_is_estimated = hook_entry is None
@@ -179,7 +182,8 @@ def apply_llm_selection(manifest, selections, score_inputs):
             human["hook"] = {"value": round(sel["score"] / 10.0, 2),
                              "reason": "selección LLM (7.1)"}
             new_score = score_clip(detail, multiple, rank=rank,
-                                   human=human, audio=audio)
+                                   human=human, audio=audio,
+                                   moment_signals=moment_signals)
             clip["viral_score"] = new_score
             updated += 1
     return updated

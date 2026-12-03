@@ -1453,6 +1453,7 @@ def main() -> int:
                         "transcription_bonus": full["transcription_bonus"],
                         "transcription_bonus_reason":
                             full["transcription_bonus_reason"],
+                        "moment_audio": full.get("moment_audio"),
                     }
                     print(f"    Audio: {full['decision'].upper()} — {full['reason']}")
                     if full["decision"] == "sospechar":
@@ -1737,6 +1738,7 @@ def main() -> int:
         signals = None
         seo_scores = None
         motion_result = None
+        moment_signals_result = None
         if viral_score_mod:
             # `multiple` es el del filtro previo (mismo cálculo, con
             # suelo 1.0 en la mediana): no se recalcula aquí.
@@ -1747,6 +1749,32 @@ def main() -> int:
             if audio_info is not None:
                 audio_in = {"stats": audio_info.get("stats"),
                             "words": audio_info.get("words")}
+            # Señal de momento (2026-12-02): salto de volumen +
+            # voz 2-4 kHz + flujo óptico/cortes sobre el clip ya
+            # cortado. Fail-open: sin señal, el score es el de
+            # siempre. Ayuda donde el chat es débil (Kick/VOD).
+            try:
+                from clipagent.moment_signals import (
+                    analyze_clip_moment, analyze_video_motion,
+                    combine_moment_signals)
+                _moment_audio = (audio_info or {}).get("moment_audio")
+                if _moment_audio:
+                    moment_signals_result = combine_moment_signals(
+                        _moment_audio,
+                        analyze_video_motion(out_file,
+                                             duration=cut_dur))
+                elif os.path.isfile(out_file):
+                    moment_signals_result = analyze_clip_moment(
+                        out_file, duration=cut_dur)
+                if moment_signals_result and \
+                        moment_signals_result.get("available"):
+                    print(f"    Momento: "
+                          f"{moment_signals_result['score']}/10 "
+                          f"({moment_signals_result['reason']})")
+            except Exception as e:  # noqa: BLE001 - nunca tumba el job
+                print(f"    Momento: no se pudo medir ({e}); "
+                      "se sigue sin él.", file=sys.stderr)
+                moment_signals_result = None
             # 7.2: peso del audio configurable y mayor en Kick.
             _audio_w = (audio_weight_for(platform, cfg)
                         if audio_weight_for else None)
@@ -1754,7 +1782,8 @@ def main() -> int:
                                      rank=rank_map.get(peak_ts),
                                      human=human, audio=audio_in,
                                      audio_weight=_audio_w,
-                                     platform=platform, score=score)
+                                     platform=platform, score=score,
+                                     moment_signals=moment_signals_result)
             print(f"    Viralidad: {viral_score['total']}/100 "
                   f"({viral_score['band']})"
                   + (" [BETA: componentes estimados]" if viral_score["beta"] else "")
@@ -1811,7 +1840,8 @@ def main() -> int:
                     motion=motion_result,
                     game_voice=game_voice_clip,
                     virality_total=(viral_score["total"]
-                                    if viral_score else None))
+                                    if viral_score else None),
+                    moment_signals=moment_signals_result)
             except Exception as e:
                 print(f"    Señales MVP: falló ({e}); se sigue sin señales.",
                       file=sys.stderr)
@@ -1848,6 +1878,7 @@ def main() -> int:
             # ni filtros duros.
             "game_voice": game_voice_clip,
             "motion": motion_result,
+            "moment_signals": moment_signals_result,
             "moment_card": moment_card,
             "visible": visible,
             "visible_reason": visible_reason,
@@ -1890,7 +1921,8 @@ def main() -> int:
             "risas": d["risas"], "hype": d["hype"]})
         if viral_score is not None:
             llm_inputs[peak_ts] = (detail[peak_ts], multiple,
-                                   rank_map.get(peak_ts), human, audio_in)
+                                   rank_map.get(peak_ts), human, audio_in,
+                                   moment_signals_result)
         # Manifiesto tras CADA clip (atómico): si el job muere en el
         # clip 3 de 5, los clips 1-2 ya están guardados en disco.
         write_manifest_atomic(out_dir, manifest)

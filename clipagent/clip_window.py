@@ -28,6 +28,7 @@ lo usen igual el corte en vivo (live_cutter), el de VOD
 (workers.detect_peaks / advance_pipeline) y los tests.
 """
 
+import re
 import statistics
 
 CLIP_PRE_S = 20            # pre-roll fijo antes del pico
@@ -145,3 +146,125 @@ def hype_end_from_chat(scores, detail, peak_ts,
         if quiet_run >= max(1, int(quiet_windows)):
             return quiet_start
     return None
+
+
+# Tolerancia del ajuste a frase: solo se mueve un borde si hay un
+# límite de frase a <= 3 s; más lejos, el corte queda como estaba
+# (moverlo más cambiaría el momento, no solo el borde).
+SENTENCE_SNAP_TOLERANCE_S = 3.0
+SENTENCE_GAP_S = 0.5
+
+
+def sentence_boundaries(transcript):
+    """Límites de frase de una transcripción, en segundos.
+
+    Fuentes (sin inventar texto): inicios/fines de segmento,
+    huecos entre palabras >= 0,5 s y palabras que terminan en
+    puntuación de frase (. ! ? …). Devuelve lista ordenada.
+    """
+    starts, ends = _sentence_start_end(transcript)
+    return sorted(starts | ends)
+
+
+def _sentence_start_end(transcript):
+    """(inicios, fines) de frase por separado: el inicio del
+    clip se ajusta a inicios y el fin a fines."""
+    starts, ends = set(), set()
+    words = []
+    for seg in (transcript or {}).get("segments", []) or []:
+        try:
+            s0, s1 = float(seg["start"]), float(seg["end"])
+        except (KeyError, TypeError, ValueError):
+            s0 = s1 = None
+        if s0 is not None and s1 is not None and s1 > s0:
+            starts.add(round(s0, 3))
+            ends.add(round(s1, 3))
+        for w in seg.get("words", []) or []:
+            try:
+                words.append({
+                    "word": str(w.get("word") or ""),
+                    "start": float(w["start"]),
+                    "end": float(w["end"]),
+                })
+            except (KeyError, TypeError, ValueError):
+                continue
+    words.sort(key=lambda w: w["start"])
+    for i, w in enumerate(words):
+        if re.search(r"[.!?…][\"'»)]*$", w["word"].strip()):
+            ends.add(round(w["end"], 3))
+            if i + 1 < len(words):
+                starts.add(round(words[i + 1]["start"], 3))
+        if i + 1 < len(words) and \
+                words[i + 1]["start"] - w["end"] >= SENTENCE_GAP_S:
+            ends.add(round(w["end"], 3))
+            starts.add(round(words[i + 1]["start"], 3))
+    return starts, ends
+
+
+def snap_to_sentence_boundaries(start, end, peak_ts, transcript=None,
+                                tolerance_s=SENTENCE_SNAP_TOLERANCE_S,
+                                min_duration=1.0,
+                                max_duration=CLIP_MAX_DURATION_S,
+                                pre_s=CLIP_PRE_S,
+                                post_max_s=CLIP_POST_MAX_S):
+    """Ajusta inicio/fin al límite de frase cercano, si lo hay.
+
+    Reglas duras (usuario): el clip queda dentro de
+    [pico-pre_s, pico+post_max_s], duración <= max_duration (60 s)
+    y >= min_duration. Un borde solo se mueve si hay un límite de
+    frase dentro de ``tolerance_s`` y el movimiento no saca el
+    pico del clip; si no, queda como estaba. Sin transcripción no
+    se inventa nada: devuelve el corte intacto.
+
+    Todas las coordenadas (start/end/peak/transcript) en el mismo
+    reloj. Devuelve dict con start/end/duration y qué se ajustó.
+    """
+    start = float(start)
+    end = float(end)
+    peak = float(peak_ts)
+    lo = max(0.0, peak - float(pre_s))
+    hi = peak + float(post_max_s)
+    start_bounds, end_bounds = _sentence_start_end(transcript)
+    bounds = start_bounds | end_bounds
+    snapped_start = False
+    snapped_end = False
+    if bounds and tolerance_s and tolerance_s > 0:
+        cands = [b for b in start_bounds
+                 if abs(b - start) <= tolerance_s and lo <= b < peak]
+        if cands:
+            new_start = min(cands, key=lambda b: abs(b - start))
+            if new_start != start:
+                start = new_start
+                snapped_start = True
+        cands = [b for b in end_bounds
+                 if abs(b - end) <= tolerance_s and peak < b <= hi]
+        if cands:
+            new_end = min(cands, key=lambda b: abs(b - end))
+            if new_end != end:
+                end = new_end
+                snapped_end = True
+    # Ventana y topes mandan sobre el ajuste a frase.
+    start = min(max(start, lo), peak)
+    end = max(min(end, hi), peak)
+    if end - start > max_duration:
+        end = start + float(max_duration)
+    if end - start < min_duration:
+        end = min(hi, start + float(min_duration))
+        if end - start < min_duration:
+            start = max(lo, end - float(min_duration))
+    if snapped_start or snapped_end:
+        reason = ("ajustado a límite de frase"
+                  + (" (inicio)" if snapped_start else "")
+                  + (" (fin)" if snapped_end else ""))
+    elif bounds:
+        reason = "sin límite de frase dentro de la tolerancia"
+    else:
+        reason = "sin transcripción: corte sin ajustar"
+    return {
+        "start": round(start, 2),
+        "end": round(end, 2),
+        "duration": round(end - start, 2),
+        "snapped_start": snapped_start,
+        "snapped_end": snapped_end,
+        "reason": reason,
+    }

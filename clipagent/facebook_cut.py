@@ -474,7 +474,8 @@ def build_facebook_package(video_description, transcript_txt,
 # Viralidad (mismo adaptador que YouTube)
 # ---------------------------------------------------------------------------
 
-def score_facebook_clip(rms_list, transcript, audio_multiple_value):
+def score_facebook_clip(rms_list, transcript, audio_multiple_value,
+                        moment_signals=None):
     """Viralidad de un clip de Facebook con el adaptador de
     YouTube: ``score_clip(detail=None, chat_multiple=None,
     audio=audio, platform=None)`` (chat estimado en 5,0; total
@@ -487,11 +488,15 @@ def score_facebook_clip(rms_list, transcript, audio_multiple_value):
     if (audio.get("stats") or {}).get("std_db") is None:
         raise ValueError("sin audio medido (sin pista de audio)")
     viral_score = score_clip(detail=None, chat_multiple=None,
-                             audio=audio, platform=None)
+                             audio=audio, platform=None,
+                             moment_signals=moment_signals)
     breakdown = {
         "audio_multiple": round(float(audio_multiple_value), 2),
         "audio_component": viral_score["components"]["audio"]["value"],
         "chat_component_estimated": 5.0,
+        "moment_score": ((moment_signals or {}).get("score")
+                         if (moment_signals or {}).get("available")
+                         else None),
     }
     return viral_score, breakdown
 
@@ -1005,9 +1010,17 @@ def run_facebook_clips(reel_url, out_dir, top_n=2, lang="es",
                  "se sigue sin él")
             seg_transcript, seg_rms = {"segments": []}, []
         seg_text = transcript_text(seg_transcript)
+        moment_signals_result = None
+        try:
+            from .moment_signals import analyze_clip_moment
+            moment_signals_result = analyze_clip_moment(
+                seg_path, duration=dur)
+        except Exception:  # noqa: BLE001 - nunca tumba el corte
+            moment_signals_result = None
         try:
             viral_score, breakdown = score_facebook_clip(
-                seg_rms, seg_transcript, cand["audio_multiple"])
+                seg_rms, seg_transcript, cand["audio_multiple"],
+                moment_signals=moment_signals_result)
         except ValueError as exc:
             _log(f"segmento {idx} sin audio medible ({exc}); se salta")
             manifest["descartados"].append({
@@ -1077,6 +1090,7 @@ def run_facebook_clips(reel_url, out_dir, top_n=2, lang="es",
             "score_kind": "facebook_audio",
             "seo_scores": pkg["seo_scores"],
             "moment_card": pkg["moment_card"],
+            "moment_signals": moment_signals_result,
             "transcript": seg_transcript,
             "source": "facebook",
             "source_key": f"fb:{reel_id}",

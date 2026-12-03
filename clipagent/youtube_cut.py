@@ -33,6 +33,16 @@ Piezas reutilizadas (no reinventadas):
   últimos los aplica ``burn_and_enqueue``, como en Twitch) y
   validador final ``final_review.validate_final_clip``.
 
+Audio primero / subtítulos primero (2026-12-02, idea
+reimplementada con código propio): si el vídeo trae subtítulos
+de YouTube, los candidatos se puntúan con ese texto y el RMS del
+audio (solo audio: muestras o pista completa según duración);
+Whisper solo transcribe el segmento elegido, para los subtítulos
+verificados del clip. El vídeo solo se descarga en las secciones
+elegidas. Twitch/Kick ya bajaban solo el segmento candidato, así
+que ahí no cambia nada; Facebook sigue con su flujo (segmento +
+audio de muestras) y solo suma la señal de momento.
+
 Calibración de la puerta de pico (§3.4, valores MEDIDOS en el
 vídeo de aceptación y en el VOD de Speed; si 2,0 no separa,
 se ajusta con estos números en la mano):
@@ -274,7 +284,8 @@ def build_audio_input(rms_list, transcript):
             "words": len(transcript_words(transcript))}
 
 
-def score_youtube_clip(rms_list, transcript, audio_multiple_value):
+def score_youtube_clip(rms_list, transcript, audio_multiple_value,
+                       moment_signals=None):
     """Viralidad de un clip de YouTube con el adaptador de §3.3.
 
     Llama a ``score_clip`` con ``detail=None,
@@ -291,11 +302,15 @@ def score_youtube_clip(rms_list, transcript, audio_multiple_value):
     if (audio.get("stats") or {}).get("std_db") is None:
         raise ValueError("sin audio medido (sin pista de audio)")
     viral_score = score_clip(detail=None, chat_multiple=None,
-                             audio=audio, platform=None)
+                             audio=audio, platform=None,
+                             moment_signals=moment_signals)
     breakdown = {
         "audio_multiple": round(float(audio_multiple_value), 2),
         "audio_component": viral_score["components"]["audio"]["value"],
         "chat_component_estimated": 5.0,
+        "moment_score": ((moment_signals or {}).get("score")
+                         if (moment_signals or {}).get("available")
+                         else None),
     }
     return viral_score, breakdown
 
@@ -383,7 +398,123 @@ def fetch_youtube_metadata(vod_url, runner=None, sleep=None):
         "likes": data.get("like_count") or 0,
         "categories": data.get("categories") or [],
         "category": ((data.get("categories") or [None])[0] or ""),
+        # Audio primero (2026-12-02): si YouTube ya trae
+        # subtítulos, se puntúan candidatos con ellos y Whisper
+        # solo transcribe el segmento elegido.
+        "has_captions": bool(data.get("subtitles")
+                             or data.get("automatic_captions")),
+        "caption_langs": sorted(
+            set((data.get("subtitles") or {}).keys())
+            | set((data.get("automatic_captions") or {}).keys())),
     }
+
+
+def parse_captions_json3(text):
+    """Subtítulos json3 de YouTube -> transcripción {segments}.
+
+    Cada evento trae tStartMs/dDurationMs y segs[].utf8. Sin
+    eventos útiles devuelve None (nunca se inventa texto).
+    """
+    try:
+        data = json.loads(text or "")
+    except ValueError:
+        return None
+    segments = []
+    for event in (data or {}).get("events", []) or []:
+        parts = [str(s.get("utf8") or "")
+                 for s in event.get("segs", []) or []]
+        txt = "".join(parts).replace("\n", " ").strip()
+        if not txt:
+            continue
+        start = float(event.get("tStartMs") or 0) / 1000.0
+        dur = float(event.get("dDurationMs") or 0) / 1000.0
+        segments.append({"start": start,
+                         "end": start + max(dur, 0.1),
+                         "text": txt, "words": []})
+    return {"segments": segments} if segments else None
+
+
+def parse_captions_vtt(text):
+    """Subtítulos WebVTT -> transcripción {segments}."""
+    segments = []
+    lines = (text or "").splitlines()
+    i = 0
+    ts_re = re.compile(
+        r"(\d+):(\d+):(\d+)[.,](\d+)\s*-->\s*"
+        r"(\d+):(\d+):(\d+)[.,](\d+)")
+    while i < len(lines):
+        m = ts_re.search(lines[i])
+        if not m:
+            i += 1
+            continue
+        g = [int(x) for x in m.groups()]
+        start = g[0] * 3600 + g[1] * 60 + g[2] + g[3] / 1000.0
+        end = g[4] * 3600 + g[5] * 60 + g[6] + g[7] / 1000.0
+        i += 1
+        parts = []
+        while i < len(lines) and lines[i].strip():
+            parts.append(re.sub(r"<[^>]+>", "", lines[i]).strip())
+            i += 1
+        txt = " ".join(p for p in parts if p).strip()
+        if txt and end > start:
+            segments.append({"start": start, "end": end,
+                             "text": txt, "words": []})
+    return {"segments": segments} if segments else None
+
+
+def fetch_youtube_captions(vod_url, out_dir, lang="es", runner=None,
+                           sleep=None):
+    """Baja SOLO los subtítulos de YouTube (sin vídeo ni audio).
+
+    Audio primero (2026-12-02): con los subtítulos propios se
+    puntúa el texto de los candidatos sin transcribir horas de
+    audio con Whisper; el segmento elegido sí se transcribe
+    después (subtítulos verificados del clip, como siempre).
+    Fail-open: cualquier fallo devuelve None y se sigue con
+    Whisper como hoy.
+    """
+    import glob as _glob
+    import tempfile as _tempfile
+
+    langs = "es.*,en.*" if lang == "es" else "en.*,es.*"
+    tmpdir = _tempfile.mkdtemp(prefix="avc-captions-")
+    template = os.path.join(tmpdir, "caps.%(ext)s")
+    try:
+        cmd = (_ytdlp_cmd() + YTDLP_BASE_OPTS
+               + ["--skip-download", "--write-subs",
+                  "--write-auto-subs",
+                  "--sub-langs", langs, "--sub-format", "json3/vtt",
+                  "-o", template, "--no-progress", vod_url])
+        proc = _run_with_retries(cmd, runner or _default_runner, sleep)
+        if proc.returncode != 0:
+            return None
+        files = sorted(_glob.glob(os.path.join(tmpdir, "caps.*")))
+        # Preferir el idioma pedido y json3 (tiempos por evento).
+        def _rank(path):
+            name = os.path.basename(path).lower()
+            return (0 if f".{lang}" in name else 1,
+                    0 if name.endswith(".json3") else 1)
+        for path in sorted(files, key=_rank):
+            try:
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    content = f.read()
+            except OSError:
+                continue
+            parsed = (parse_captions_json3(content)
+                      if path.endswith(".json3")
+                      else parse_captions_vtt(content))
+            if parsed:
+                return parsed
+        return None
+    except Exception:  # noqa: BLE001 - fail-open a Whisper
+        return None
+    finally:
+        try:
+            for name in os.listdir(tmpdir):
+                os.unlink(os.path.join(tmpdir, name))
+            os.rmdir(tmpdir)
+        except OSError:
+            pass
 
 
 def _audio_cmd(vod_url, out_wav, start_s=None, end_s=None):
@@ -666,7 +797,8 @@ def run_youtube_clips(vod_url, out_dir, top_n=2, lang="es",
                       rms_fn=None, segment_fn=None,
                       render_fn=None, validate_fn=None,
                       titles_fn=None, layout_fn=None,
-                      runner=None, bridge=None, llm_client=None):
+                      runner=None, bridge=None, llm_client=None,
+                      captions_fn=None):
     """Corta clips de un vídeo de YouTube (contrato §3.1).
 
     Devuelve el manifiesto (dict) o None si no se pudo ni leer
@@ -754,6 +886,23 @@ def run_youtube_clips(vod_url, out_dir, top_n=2, lang="es",
         cfg = {}
     transcribe = transcribe_fn or _default_transcribe
     rms_measure = rms_fn or rms_per_second
+    # Audio primero (2026-12-02): subtítulos propios de YouTube
+    # para puntuar candidatos sin transcribir el audio completo/
+    # muestras. Solo si los metadatos dicen que existen; si la
+    # descarga falla, Whisper como hoy. El segmento elegido se
+    # transcribe igual después (subtítulos verificados).
+    captions_transcript = None
+    if meta.get("has_captions"):
+        try:
+            captions_transcript = (captions_fn
+                                   or fetch_youtube_captions)(
+                vod_url, out_dir, lang=lang, runner=runner)
+        except Exception:  # noqa: BLE001 - fail-open a Whisper
+            captions_transcript = None
+    manifest["captions_first"] = bool(captions_transcript)
+    if captions_transcript:
+        _log("subtítulos de YouTube: candidatos puntuados sin "
+             "transcribir el audio (audio primero)")
     download_segment = segment_fn or download_youtube_segment
     render = render_fn or _default_render
     validate = validate_fn or _default_validate
@@ -781,7 +930,7 @@ def run_youtube_clips(vod_url, out_dir, top_n=2, lang="es",
             wav = os.path.join(out_dir, "full_audio.wav")
             (audio_fn or download_audio)(vod_url, wav, runner=runner)
             try:
-                transcript = transcribe(wav)
+                transcript = captions_transcript or transcribe(wav)
                 rms = rms_measure(wav)
             except Exception as exc:  # noqa: BLE001 - sin audio
                 # medible no hay corte, pero tampoco se tumba
@@ -817,7 +966,8 @@ def run_youtube_clips(vod_url, out_dir, top_n=2, lang="es",
                     wav = None
                 else:
                     try:
-                        transcript = transcribe(wav)
+                        transcript = (captions_transcript
+                                      or transcribe(wav))
                         rms = rms_measure(wav)
                     except Exception as exc:  # noqa: BLE001 - sin
                         # audio medible no hay corte, pero no se tumba
@@ -865,7 +1015,8 @@ def run_youtube_clips(vod_url, out_dir, top_n=2, lang="es",
                         _log(f"muestra {t}s falló ({exc}); se sigue")
                         continue
                     try:
-                        transcript = transcribe(wav)
+                        transcript = (captions_transcript
+                                      or transcribe(wav))
                         rms = rms_measure(wav)
                     except Exception as exc:  # noqa: BLE001
                         _log(f"muestra {t}s sin transcripción/RMS "
@@ -880,7 +1031,10 @@ def run_youtube_clips(vod_url, out_dir, top_n=2, lang="es",
                         continue
                     buckets = rms_buckets_10s(rms, offset_s=t)
                     all_buckets.extend(buckets)
-                    text = transcript_text(transcript)
+                    text = (transcript_window_text(
+                                transcript, t, t + AUDIO_SAMPLE_S)
+                            if captions_transcript
+                            else transcript_text(transcript))
                     points, risas, hype = hype_points(text, lang)
                     samples.append({"start": t, "text": text,
                                     "points": points, "risas": risas,
@@ -941,12 +1095,27 @@ def run_youtube_clips(vod_url, out_dir, top_n=2, lang="es",
             window_end = start + dur
             mult, _peak, _med = audio_multiple(
                 all_buckets, start, window_end)
+        # Señal de momento (2026-12-02): salto de volumen de los
+        # buckets RMS de la ventana, sin descargar nada más.
+        # Solo ordena candidatos que ya pasaron la puerta.
+        _moment_score = None
+        try:
+            from .moment_signals import audio_excitement_from_rms
+            _win_db = [(bt, 20 * math.log10(v) if v > 0 else -90.0)
+                       for bt, v in all_buckets
+                       if start <= bt < window_end]
+            _exc = audio_excitement_from_rms(_win_db)
+            if _exc.get("available"):
+                _moment_score = _exc["score"]
+        except Exception:  # noqa: BLE001 - fail-open
+            _moment_score = None
         candidates.append({
             "start": int(start), "duration": int(dur),
             "points": sample["points"], "risas": sample["risas"],
             "hype": sample["hype"], "text": sample["text"],
             "audio_multiple": mult, "sample_start": sample["start"],
             "transcript": sample["transcript"],
+            "moment_audio_score": _moment_score,
         })
     # Selección LLM (opcional): marca los candidatos que el LLM
     # elige como momento (segunda vía de la puerta §3.4).
@@ -972,7 +1141,8 @@ def run_youtube_clips(vod_url, out_dir, top_n=2, lang="es",
             manifest["descartados"].append({
                 "reason": f"puerta de pico: {why}",
                 "start": cand["start"], "vod_id": video_id})
-    passing.sort(key=lambda c: (c["points"], c["audio_multiple"]),
+    passing.sort(key=lambda c: (c["points"], c["audio_multiple"],
+                                c.get("moment_audio_score") or 0),
                  reverse=True)
     # Sin solape entre candidatos: dos ventanas que se solapan
     # son el mismo momento (quedarse con la mejor).
@@ -1049,9 +1219,19 @@ def run_youtube_clips(vod_url, out_dir, top_n=2, lang="es",
                  "se sigue sin él")
             seg_transcript, seg_rms = {"segments": []}, []
         seg_text = transcript_text(seg_transcript)
+        # Señal de momento sobre el segmento ya descargado
+        # (audio + flujo óptico/cortes). Fail-open.
+        moment_signals_result = None
+        try:
+            from .moment_signals import analyze_clip_moment
+            moment_signals_result = analyze_clip_moment(
+                seg_path, duration=dur)
+        except Exception:  # noqa: BLE001 - nunca tumba el corte
+            moment_signals_result = None
         try:
             viral_score, breakdown = score_youtube_clip(
-                seg_rms, seg_transcript, cand["audio_multiple"])
+                seg_rms, seg_transcript, cand["audio_multiple"],
+                moment_signals=moment_signals_result)
         except ValueError as exc:
             _log(f"segmento {idx} sin audio medible ({exc}); se salta")
             manifest["descartados"].append({
@@ -1122,6 +1302,7 @@ def run_youtube_clips(vod_url, out_dir, top_n=2, lang="es",
             "score_kind": "youtube_audio",
             "seo_scores": pkg["seo_scores"],
             "moment_card": pkg["moment_card"],
+            "moment_signals": moment_signals_result,
             "transcript": seg_transcript,
             "source": "youtube",
             "source_key": video_id,
