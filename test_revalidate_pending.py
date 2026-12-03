@@ -104,7 +104,14 @@ def _review_aprobado():
             "needs_rerender": False, "hard_failures": [], "motivo": "",
             "fallos": [],
             "scores": {"momento_comprensible": 8, "titulo_legible": 8,
-                       "sin_barras_negras": 8, "webcam_visible": 8},
+                       "sin_barras_negras": 8, "webcam_visible": 8,
+                       "contenido_gameplay": 8, "caption_fiel": 8},
+            "gate_version": 2,
+            "clasificacion": {"contenido_principal": "gameplay",
+                              "influencer_visible": True,
+                              "gameplay_verificado": True,
+                              "caption_fiel": True,
+                              "afirmaciones_no_verificadas": []},
             "frames_n": 0, "model": "", "transcript_words": 50,
             "observe_only": True, "face": {"pasa": True},
             "template": {"pasa": True, "checks": {
@@ -114,8 +121,12 @@ def _review_aprobado():
 
 
 def _gate_aprobado():
+    # Aprobado CON verificación v2 (ya revalidado): solo SEO.
     return {"decision": "aprobado", "pasa": True, "criterios": {},
-            "fallos": [], "fallos_duros": [], "motivo": ""}
+            "fallos": [], "fallos_duros": [], "motivo": "",
+            "gate_version": 2, "contenido_principal": "gameplay",
+            "influencer_visible": True, "gameplay_verificado": True,
+            "caption_verificado": True}
 
 
 class TestBackfillSeo(unittest.TestCase):
@@ -217,7 +228,7 @@ class TestRevalidate(unittest.TestCase):
         self.assertEqual(bridge.previews, [])
         self.assertEqual(bridge.downloaded, [1])
 
-    def test_pendiente_a_pendiente_no_escribe(self):
+    def test_pendiente_a_pendiente_escribe_retencion(self):
         clip = self._clip_pendiente()
         bridge = FakeBridge([clip])
         review = dict(_review_aprobado())
@@ -229,10 +240,10 @@ class TestRevalidate(unittest.TestCase):
                 now_ms=1795500000000,
                 validate_fn=lambda *a, **k: review,
                 transcribe_fn=lambda *a, **k: None)
-        self.assertEqual(summary["veredictos"], 0)
-        self.assertEqual(bridge.patched, [])
-        # Queda marcado el intento (anti-atasco de 24 h).
-        self.assertIn((1, "revalidado", "completado"),
+        # Gate v2: la retención pendiente se escribe con motivo.
+        self.assertEqual(summary["veredictos"], 1)
+        self.assertEqual(len(bridge.patched), 1)
+        self.assertIn((1, "revalidado_gate_v2", "completado"),
                       bridge.tracked)
 
     def test_rechazado_no_se_toca(self):
@@ -240,7 +251,10 @@ class TestRevalidate(unittest.TestCase):
             "seo_scores": {p: 90 for p in PLATFORMS},
             "quality_gate": {"decision": "rechazado", "pasa": False,
                              "criterios": {}, "fallos": ["audio"],
-                             "fallos_duros": ["audio"], "motivo": ""}})
+                             "fallos_duros": ["audio"], "motivo": "",
+                             "gate_version": 2,
+                             "contenido_principal": "gameplay",
+                             "caption_verificado": True}})
         bridge = FakeBridge([clip])
         with tempfile.TemporaryDirectory() as tmp:
             summary = run(bridge, cfg={}, limit=10, workdir=tmp,
@@ -255,10 +269,8 @@ class TestRevalidate(unittest.TestCase):
         clips = []
         for i in range(1, 18):
             clips.append(_clip(i, viral={
-                "quality_gate": {"decision": "aprobado", "pasa": True,
-                                 "criterios": {}, "fallos": [],
-                                 "fallos_duros": [], "motivo": ""}}))
-        events = {1: [{"step": "revalidado",
+                "quality_gate": _gate_aprobado()}))
+        events = {1: [{"step": "revalidado_gate_v2",
                        "at": 1795500000000 - 3600 * 1000}]}
         bridge = FakeBridge(clips, events=events)
         with tempfile.TemporaryDirectory() as tmp:
@@ -389,7 +401,7 @@ class TestF5OrdenYTope(unittest.TestCase):
     def test_anti_atasco_no_consume_tope(self):
         clips = [_clip(i, viral={"quality_gate": _gate_aprobado()})
                  for i in range(1, 19)]
-        events = {i: [{"step": "revalidado",
+        events = {i: [{"step": "revalidado_gate_v2",
                        "at": 1795500000000 - 3600 * 1000}]
                   for i in (1, 2, 3)}
         bridge = FakeBridge(clips, events=events)
