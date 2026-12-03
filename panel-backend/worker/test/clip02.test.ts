@@ -344,7 +344,7 @@ function clipRow(over: Row = {}): Row {
     created_at: 1000,
     updated_at: 1000,
     captions: "{}",
-    viral: "{}",
+    viral: '{"quality_gate":{"decision":"aprobado","pasa":true,"fallos":[],"motivo":"","gate_version":2,"contenido_principal":"gameplay","influencer_visible":true,"gameplay_verificado":true,"caption_verificado":true}}',
     seo_overrides: "[]",
     preview_seen: 0,
     archived: 0,
@@ -381,6 +381,7 @@ const FICHA_CLIP_02 = {
   source_id: "2928823801",
   influencer_id: "illojuan",
   game: "GTA VI",
+  viral: { quality_gate: { decision: "aprobado", pasa: true, fallos: [], motivo: "", gate_version: 2, contenido_principal: "gameplay", influencer_visible: true, gameplay_verificado: true, caption_verificado: true } },
 };
 
 const MP4_FAKE = new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112, 105, 115, 111, 109, 1, 2, 3, 4, 5, 6, 7, 8]);
