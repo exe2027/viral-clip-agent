@@ -35,7 +35,12 @@ export {
   type WarmupStage,
 } from "./limits";
 // Ajustes (2026-11-30 noche): viven en settings.ts; aquí se
-// re-exportan para los importadores existentes.
+// re-exportan para los importadores existentes. El `export { type
+// EffectiveSettings }` de abajo NO mete el nombre en el ámbito
+// local (re-export no es import): refreshAccountMaturity lo usa
+// como tipo, así que hace falta este import local (fix tsc
+// TS2304 preexistente del merge v5.8.2).
+import type { EffectiveSettings } from "./settings";
 export {
   DAILY_FLOOR_PER_PLATFORM,
   DEFAULT_PANEL_SETTINGS,
@@ -304,6 +309,18 @@ export interface ViralData {
   // patch significa BORRARLO (ver mergeViralJson): el merge de
   // viral no tiene otra forma de quitar una clave.
   hold_reason?: string | null;
+  // Formato ¿Sabías que...? (SPEC-sabias-que v2, 2026-12-01): un
+  // trabajo de dato verificable. job_type "sabias_que" marca el
+  // clip; fact_claim/fact_game/script_es son el dato; subtitles_source
+  // "script" = subtítulos del guion, NO de transcripción (un
+  // subtitles_complete=0 honesto); retention_reason = motivo de
+  // retención visible en la Cola (el trabajo nunca auto-publica).
+  job_type?: "sabias_que";
+  fact_claim?: string;
+  fact_game?: "GTA V" | "GTA 6";
+  script_es?: string;
+  subtitles_source?: "script";
+  retention_reason?: string | null;
 }
 
 /** Parsea clips.viral (string JSON) a objeto; si está vacío o roto, {}. */
@@ -519,6 +536,49 @@ export function parseViralInput(body: Record<string, unknown>): Partial<ViralDat
         out.hold_reason = v.hold_reason.trim();
       }
     }
+    // Formato ¿Sabías que...? (SPEC-sabias-que v2 §7): campos del
+    // dato, conjunto cerrado. job_type solo vale "sabias_que";
+    // fact_game solo "GTA V" | "GTA 6" (canónico, nunca "gta5").
+    if (v.job_type !== undefined) {
+      if (v.job_type !== "sabias_que") return "viral.job_type debe ser \"sabias_que\".";
+      out.job_type = "sabias_que";
+    }
+    const sabiasText = (key: "fact_claim" | "script_es", max: number): string | null => {
+      if (v[key] === undefined) return null;
+      if (typeof v[key] !== "string" || (v[key] as string).trim() === "") {
+        return `viral.${key} debe ser texto no vacío.`;
+      }
+      if ((v[key] as string).trim().length > max) {
+        return `viral.${key} no puede superar ${max} caracteres.`;
+      }
+      return null;
+    };
+    for (const [key, max] of [["fact_claim", 500], ["script_es", 5000]] as const) {
+      const e = sabiasText(key, max);
+      if (e) return e;
+      if (v[key] !== undefined) out[key] = (v[key] as string).trim();
+    }
+    if (v.fact_game !== undefined) {
+      if (v.fact_game !== "GTA V" && v.fact_game !== "GTA 6") {
+        return "viral.fact_game debe ser \"GTA V\" o \"GTA 6\" (canónico).";
+      }
+      out.fact_game = v.fact_game;
+    }
+    if (v.subtitles_source !== undefined) {
+      if (v.subtitles_source !== "script") return "viral.subtitles_source debe ser \"script\".";
+      out.subtitles_source = "script";
+    }
+    if (v.retention_reason !== undefined) {
+      if (v.retention_reason === null) {
+        out.retention_reason = null;
+      } else if (typeof v.retention_reason !== "string") {
+        return "viral.retention_reason debe ser texto (o null para quitarlo).";
+      } else if (v.retention_reason.trim().length > 500) {
+        return "viral.retention_reason no puede superar 500 caracteres.";
+      } else if (v.retention_reason.trim() !== "") {
+        out.retention_reason = v.retention_reason.trim();
+      }
+    }
   }
   // Campos sueltos (mandan sobre `viral`).
   if (body.seo_scores !== undefined) {
@@ -609,6 +669,19 @@ export function mergeViralJson(existing: string | null | undefined, patch: Parti
   if (patch.hold_reason !== undefined) {
     if (patch.hold_reason === null) delete next.hold_reason;
     else next.hold_reason = patch.hold_reason;
+  }
+  // Formato ¿Sabías que...? (SPEC-sabias-que v2 §7): los campos
+  // del dato reemplazan a los anteriores (cada trabajo tiene su
+  // propio dato); retention_reason con `null` se borra, como
+  // hold_reason.
+  if (patch.job_type !== undefined) next.job_type = patch.job_type;
+  if (patch.fact_claim !== undefined) next.fact_claim = patch.fact_claim;
+  if (patch.fact_game !== undefined) next.fact_game = patch.fact_game;
+  if (patch.script_es !== undefined) next.script_es = patch.script_es;
+  if (patch.subtitles_source !== undefined) next.subtitles_source = patch.subtitles_source;
+  if (patch.retention_reason !== undefined) {
+    if (patch.retention_reason === null) delete next.retention_reason;
+    else next.retention_reason = patch.retention_reason;
   }
   return JSON.stringify(next);
 }
@@ -1416,7 +1489,9 @@ export interface NewClip {
   publish_blocked: number;
   needs_human_transcription: number;
   subtitles_complete: number;
-  game: string; // categoría: siempre "GTA VI" (gate, ver isGtaViGame)
+  game: string; // categoría: siempre "GTA VI" (gate, ver isGtaViGame),
+  // salvo ¿Sabías que...? (job_type="sabias_que"): "GTA V" o "GTA 6"
+  // (canónico, ver parseClipInput).
   // Idioma del clip (0019): "es" | "en". El cerebro lo manda en
   // POST /api/clips; sin él, "es" (clips heredados).
   language: string;

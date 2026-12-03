@@ -479,7 +479,21 @@ export function isFacebookUrl(url: string): boolean {
   }
 }
 
-async function dispatchCerebro(env: Env, eventType: string, tenant: Tenant, youtubeUrl?: string, facebookUrl?: string): Promise<boolean> {
+/** Trabajo ¿Sabías que...? que viaja en el client_payload del
+ *  dispatch (SPEC-sabias-que v2 §7). El tenant NO va aquí: viene
+ *  de la sesión del panel (dispatchCerebro lo pone). */
+export interface SabiasJobPayload {
+  fact_claim: string;
+  fact_game: "GTA V" | "GTA 6";
+  fact_evidence_url: string;
+  inspiration_url?: string;
+  script_es: string;
+  start_sec: number;
+  duration_s: number;
+  language: "es";
+}
+
+async function dispatchCerebro(env: Env, eventType: string, tenant: Tenant, youtubeUrl?: string, facebookUrl?: string, sabiasJob?: SabiasJobPayload): Promise<boolean> {
   // Un Worker = un tenant: nunca se dispara (ni se emite token del
   // cerebro) para otro tenant. Falla en voz alta: el único llamador
   // de producción es el cron con env.TENANT.
@@ -510,6 +524,10 @@ async function dispatchCerebro(env: Env, eventType: string, tenant: Tenant, yout
   // usuario (misma regla que panel-start: «NUNCA se frenan aquí»):
   // salta el freno de reintentos, el freno de presupuesto y el
   // throttle de 15 min de abajo. Sin URL no cambia nada.
+  // ¿Sabías que...? (SPEC-sabias-que v2 §7): el evento "sabias-que"
+  // es TAMBIÉN explícito del usuario, pero no pasa por los frenos
+  // de abajo en absoluto (solo cubren panel-live/panel-watchdog):
+  // no necesita exención, nace sin freno.
   const explicitUrl = eventType === "panel-live" && (!!youtubeUrl || !!facebookUrl);
   const automatic = eventType === "panel-live" || eventType === "panel-watchdog";
   if (automatic && !explicitUrl && !dispatchRetryAllowed(eventType, Date.now())) return false;
@@ -576,7 +594,16 @@ async function dispatchCerebro(env: Env, eventType: string, tenant: Tenant, yout
       },
       body: JSON.stringify({
         event_type: effectiveEventType,
-        client_payload: { tenant, brain_token: brainToken, ...(youtubeUrl ? { youtube_url: youtubeUrl } : {}), ...(facebookUrl ? { facebook_url: facebookUrl } : {}) },
+        client_payload: { tenant, brain_token: brainToken, ...(youtubeUrl ? { youtube_url: youtubeUrl } : {}), ...(facebookUrl ? { facebook_url: facebookUrl } : {}), ...(sabiasJob ? {
+          sabias_fact_claim: sabiasJob.fact_claim,
+          sabias_fact_game: sabiasJob.fact_game,
+          sabias_fact_evidence_url: sabiasJob.fact_evidence_url,
+          ...(sabiasJob.inspiration_url ? { sabias_inspiration_url: sabiasJob.inspiration_url } : {}),
+          sabias_script_es: sabiasJob.script_es,
+          sabias_start_sec: sabiasJob.start_sec,
+          sabias_duration_s: sabiasJob.duration_s,
+          sabias_language: sabiasJob.language,
+        } : {}) },
       }),
     });
     await logWorkerEvent(env.DB, "github_dispatch",
@@ -1378,11 +1405,21 @@ export function parseClipInput(body: Record<string, unknown>, rawSettings: Recor
   // Gate de categoría GTA VI (decisión del usuario 2026-11-18):
   // este panel es SOLO GTA VI. Sin categoría, o con otro juego
   // (GTA V, GTA 5...), el clip no entra en la Cola.
+  // EXCEPCIÓN ¿Sabías que...? (SPEC-sabias-que v2 §7): SOLO con
+  // viral.job_type="sabias_que" el juego puede ser "GTA V" o
+  // "GTA 6" (canónico); un clip normal sigue siendo solo GTA VI.
+  // La forma de viral.job_type/fact_game la valida parseViralInput
+  // más abajo; aquí solo se decide qué puerta de juego aplica.
+  const isSabias = (body.viral as Record<string, unknown> | undefined)?.job_type === "sabias_que";
   const gameRaw = body.game;
   if (typeof gameRaw !== "string" || !gameRaw.trim()) {
     return "Falta la categoría: este panel es solo GTA VI. Pasa game: \"GTA VI\".";
   }
-  if (!isGtaViGame(gameRaw)) {
+  if (isSabias) {
+    if (gameRaw !== "GTA V" && gameRaw !== "GTA 6") {
+      return `Categoría no permitida en ¿Sabías que...?: solo "GTA V" o "GTA 6" (canónico). Recibido: "${gameRaw.trim()}".`;
+    }
+  } else if (!isGtaViGame(gameRaw)) {
     return `Categoría no permitida: solo GTA VI. Recibido: "${gameRaw.trim()}".`;
   }
   const duration = endSec - startSec;
@@ -1391,6 +1428,12 @@ export function parseClipInput(body: Record<string, unknown>, rawSettings: Recor
   // vigentes.
   if (duration < eff.min_duration_s) return `La duración está por debajo del mínimo de ${eff.min_duration_s} s.`;
   if (duration > eff.max_duration_s) return `La duración supera el tope de ${eff.max_duration_s} s.`;
+  // ¿Sabías que...?: banda propia 30-45 s, tope duro 45, por encima
+  // de Ajustes (un corto de 25 s o de 50 s no entra aunque Ajustes
+  // diga 1–60 s).
+  if (isSabias && (duration < 30 || duration > 45)) {
+    return `¿Sabías que...?: la duración debe estar entre 30 y 45 s (recibida ${duration} s).`;
+  }
   if (!Array.isArray(body.platforms) || body.platforms.length === 0) {
     return "platforms debe ser una lista con al menos una plataforma.";
   }
@@ -1547,6 +1590,18 @@ export function parseClipInput(body: Record<string, unknown>, rawSettings: Recor
   // seo_scores (clip heredado sin medir) NO se rechaza por SEO: la
   // puerta de viralidad de arriba decide, y el SEO se mide luego
   // (PATCH) o lo frena el gate de publicación.
+  // ¿Sabías que...? (SPEC-sabias-que v2 §5c): la puerta es la MEDIA
+  // de las 4 plataformas (el score del trabajo es la media SEO, no
+  // hay viralidad): un trabajo con media 79 y máximo 85 NO entra,
+  // aunque el máximo pase. Se chequea ANTES que la puerta de máximo.
+  if (isSabias && viralParsed.seo_scores && Object.keys(viralParsed.seo_scores).length > 0) {
+    const vals = Object.values(viralParsed.seo_scores);
+    const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
+    const seoOverride = body.seo_override === true;
+    if (mean < eff.min_seo && !seoOverride) {
+      return `SEO medio ${Math.floor(mean)}: bajo el mínimo de ${eff.min_seo} en Ajustes. Busca un momento con mejor SEO o pasa seo_override: true para forzarlo.`;
+    }
+  }
   if (viralParsed.seo_scores && Object.keys(viralParsed.seo_scores).length > 0) {
     const maxSeo = Math.max(...Object.values(viralParsed.seo_scores));
     const seoOverride = body.seo_override === true;
@@ -1583,10 +1638,12 @@ export function parseClipInput(body: Record<string, unknown>, rawSettings: Recor
     // solo el usuario lo desbloquea tras revisarlo (PATCH
     // publish_blocked). Sin rescate, como siempre: bloqueado solo
     // si no hay subtítulos completos. Con hold_reason, también
-    // bloqueado (ver holdReason arriba).
-    publish_blocked: isRescue || holdReason !== "" ? 1 : (subtitlesComplete === 1 ? 0 : 1),
+    // bloqueado (ver holdReason arriba). ¿Sabías que...?: SIEMPRE
+    // bloqueado en v1 (nunca auto-publica, queda en la Cola para
+    // aprobación humana).
+    publish_blocked: isRescue || holdReason !== "" || isSabias ? 1 : (subtitlesComplete === 1 ? 0 : 1),
     needs_human_transcription: needsHuman,
-    game: GTA_VI_GAME,
+    game: isSabias ? gameRaw.trim() : GTA_VI_GAME,
     // Idioma (0019): decide la cola (español / inglés) y las
     // cuentas en las que se puede publicar (ver publishGate).
     language,
@@ -2773,6 +2830,71 @@ async function handleFetch(req: Request, env: Env, _ctx: ExecutionContext): Prom
         );
       }
       return json({ ok: true, facebook_url: facebookUrl });
+    }
+    // Formato ¿Sabías que...? (SPEC-sabias-que v2 §7): espejo de
+    // run-youtube/run-facebook. Recibe el trabajo (§2, todos
+    // obligatorios salvo inspiration_url), valida cada campo con
+    // 400 y motivo, y dispara el evento "sabias-que" con los campos
+    // sabias_* en el client_payload (el job sabias-single del
+    // workflow lo construye y lo encola en la Cola, SIN publicar).
+    // El tenant viene de la sesión del panel, NUNCA del cuerpo:
+    // un tenant en el cuerpo es 400. Si dispatchCerebro devuelve
+    // false, responde ok:false CON el motivo: nunca éxito falso.
+    // El dispatch es explícito del usuario: no lo frenan el
+    // throttle de 15 min, el freno de presupuesto ni el freno de
+    // reintentos (como run-youtube).
+    if (path === "/api/worker/run-sabias-que" && method === "POST") {
+      const body = await readJson(req);
+      if ("tenant" in body) {
+        return err("tenant no va en el cuerpo: viene de la sesión del panel.", 400);
+      }
+      const factClaim = typeof body.fact_claim === "string" ? body.fact_claim.trim() : "";
+      const factGame = typeof body.fact_game === "string" ? body.fact_game.trim() : "";
+      const evidenceUrl = typeof body.fact_evidence_url === "string" ? body.fact_evidence_url.trim() : "";
+      const inspirationUrl = typeof body.inspiration_url === "string" ? body.inspiration_url.trim() : "";
+      const scriptEs = typeof body.script_es === "string" ? body.script_es.trim() : "";
+      const startSec = body.start_sec;
+      const durationS = body.duration_s;
+      const language = typeof body.language === "string" ? body.language.trim() : "es";
+      if (!factClaim) return err("fact_claim es obligatorio (una frase con el dato).", 400);
+      if (factGame !== "GTA V" && factGame !== "GTA 6") {
+        return err("fact_game debe ser canónico: \"GTA V\" o \"GTA 6\".", 400);
+      }
+      if (!evidenceUrl || !isYoutubeUrl(evidenceUrl)) {
+        return err("fact_evidence_url debe ser una URL de YouTube (el B-roll solo viene de YouTube).", 400);
+      }
+      if (inspirationUrl && !/^https?:\/\//i.test(inspirationUrl)) {
+        return err("inspiration_url debe ser una URL válida.", 400);
+      }
+      if (!scriptEs) return err("script_es es obligatorio (el guion en español, 60-90 palabras).", 400);
+      const words = scriptEs.split(/\s+/).filter(Boolean).length;
+      if (words < 60 || words > 90) {
+        return err(`script_es debe tener entre 60 y 90 palabras (tiene ${words}).`, 400);
+      }
+      if (typeof startSec !== "number" || !Number.isInteger(startSec) || startSec < 0) {
+        return err("start_sec debe ser un número entero mayor o igual a 0.", 400);
+      }
+      if (typeof durationS !== "number" || !Number.isInteger(durationS) || durationS < 30 || durationS > 45) {
+        return err("duration_s debe ser un número entero entre 30 y 45.", 400);
+      }
+      if (language !== "es") return err("language debe ser \"es\" en v1.", 400);
+      const ok = await dispatchCerebro(env, "sabias-que", tenant, undefined, undefined, {
+        fact_claim: factClaim,
+        fact_game: factGame as "GTA V" | "GTA 6",
+        fact_evidence_url: evidenceUrl,
+        ...(inspirationUrl ? { inspiration_url: inspirationUrl } : {}),
+        script_es: scriptEs,
+        start_sec: startSec,
+        duration_s: durationS,
+        language: "es",
+      });
+      if (!ok) {
+        return json(
+          { ok: false, error: "No se pudo disparar el cerebro para el formato ¿Sabías que...? (sin token del cerebro, cuota D1 alta, o GitHub rechazó el dispatch). Vuelve a intentarlo." },
+          502,
+        );
+      }
+      return json({ ok: true, fact_claim: factClaim });
     }
     // Recopilación larga en CircleCI (spec 2026-11-26, §5.1):
     // espejo de run-youtube/run-facebook, misma sección y misma
