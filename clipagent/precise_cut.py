@@ -6,9 +6,12 @@ El corte fijo actual (pico -20 s / +40 s) corta frases por la mitad.
 Este módulo afina inicio y fin SOLO dentro del segmento ya descargado
 (nunca baja más vídeo: el segmento de 60 s es todo lo que hay):
 
-  * Inicio: 2-3 s antes del disparador (pico de chat), retrocediendo
-    hasta el inicio de la frase que lo contiene (hueco entre palabras
-    >= 0,5 s o silencio detectado).
+  * Inicio (hook audiovisual, 2026-12-03): el inicio de la
+    frase/reacción fuerte que plantea el momento, buscada en la
+    transcripción entre pico-20 s y pico-3 s y puntuada por
+    marcadores de intensidad y cercanía al pico, con el payoff
+    resultante entre 3 y 15 s. Sin frase fuerte válida: silencio
+    cercano al inicio fijo o pico-20 s, como antes.
   * Fin: hasta el fin de la frase/risa que contiene el pico +1-2 s,
     avanzando hasta el siguiente hueco/silencio.
   * Tope: 60 s. Si la frase afinada superara 60 s, se recorta el fin.
@@ -49,6 +52,7 @@ import os
 import re
 import subprocess
 import sys
+import unicodedata
 
 
 DEFAULT_MAX_DURATION = 60
@@ -157,8 +161,192 @@ def _phrase_end(words, anchor_idx):
     return words[i]["end"]
 
 
+# Hook audiovisual (2026-12-03): el clip ya no parte siempre en
+# pico-20 s. Parte en la frase/reacción fuerte que plantea el
+# momento (primeros 1-3 s con gancho) y el payoff queda a 3-15 s
+# del inicio, no a 20 s de contexto muerto. Sin Gemini: solo la
+# transcripción ya disponible (segmentos/palabras de Whisper).
+HOOK_MIN_PAYOFF_S = 3.0     # payoff a >= 3 s del inicio (contexto)
+HOOK_MAX_PAYOFF_S = 15.0    # payoff a <= 15 s (hook, no contexto)
+HOOK_MIN_INTENSITY = 2.0    # sin marcadores no hay frase "fuerte"
+_HOOK_REACTION_WORDS = {
+    "mira", "mirad", "ojo", "cuidado", "espera", "esperad",
+    "vamos", "dios", "madre", "increible", "brutal", "locura",
+    "loco", "loca", "wow", "ay", "eh", "oh", "corre", "para",
+    "quieto", "atencion", "escucha", "fijate", "what", "wait",
+    "look", "watch", "stop", "insane", "crazy", "bro", "omg",
+    "wtf", "nooo", "venga", "ostia", "joder", "mierda",
+}
+_HOOK_REACTION_PHRASES = (
+    "no puede ser", "oh my god", "que locura", "madre mia",
+    "no me lo creo", "que ha pasado", "what the",
+)
+
+
+def _hook_intensity(text):
+    """(puntos, marcadores) de intensidad de una frase candidata.
+
+    ¡/! y risas pesan más; ¿/?, mayúsculas y palabras de reacción
+    confirman. Es una heurística sobre el texto ya transcrito:
+    nunca inventa texto ni llama a ningún LLM.
+    """
+    text = str(text or "")
+    score = 0.0
+    markers = []
+    exclam = text.count("!") + text.count("¡")
+    if exclam:
+        score += min(6.0, 3.0 * exclam)
+        markers.append("exclamación")
+    quest = text.count("?") + text.count("¿")
+    if quest:
+        score += min(4.0, 2.0 * quest)
+        markers.append("pregunta")
+    if re.search(r"(?i)\b(?:ja|je|ji|ha){2,}\w*|\blol\b|\bxd+\b"
+                 r"|😂|🤣", text):
+        score += 3.0
+        markers.append("risas")
+    caps = re.findall(r"\b[A-ZÁÉÍÓÚÑ]{3,}\b", text)
+    if caps:
+        score += min(4.0, 2.0 * len(caps))
+        markers.append("mayúsculas")
+    norm = unicodedata.normalize("NFKD", text.lower())
+    norm = "".join(c for c in norm if not unicodedata.combining(c))
+    words = re.findall(r"[a-zñ]+", norm)
+    reactions = [w for w in words if w in _HOOK_REACTION_WORDS]
+    phrases = [p for p in _HOOK_REACTION_PHRASES if p in norm]
+    if reactions or phrases:
+        score += min(4.0, 2.0 * (len(set(reactions))
+                                 + len(phrases)))
+        markers.append("reacción")
+    if re.search(r"(\w)\1{2,}", text):
+        score += 1.0
+        markers.append("alargamiento")
+    if "..." in text or "…" in text:
+        score += 1.0
+        markers.append("suspense")
+    return score, markers
+
+
+def _hook_candidates(transcript, peak_rel, fixed_pre):
+    """Inicios de segmento/frase en [pico-fixed_pre, pico-3] cuyo
+    payoff resultante queda entre 3 y 15 s, con su texto.
+
+    El texto de cada frase se recorta en el pico: los marcadores
+    del propio payoff no cuentan como hook (el hook es lo que
+    plantea el momento ANTES del pico).
+    """
+    lo = max(0.0, peak_rel - float(fixed_pre))
+    hi = peak_rel - HOOK_MIN_PAYOFF_S
+    by_start = {}
+
+    def add(start, text):
+        try:
+            start = float(start)
+        except (TypeError, ValueError):
+            return
+        text = str(text or "").strip()
+        if not text or not (lo <= start <= hi):
+            return
+        offset = peak_rel - start
+        if not (HOOK_MIN_PAYOFF_S <= offset <= HOOK_MAX_PAYOFF_S):
+            return
+        key = round(start, 3)
+        prev = by_start.get(key)
+        if prev is None or len(text) > len(prev["text"]):
+            by_start[key] = {"start": start, "text": text,
+                             "payoff_offset_s": round(offset, 2)}
+
+    for seg in (transcript or {}).get("segments", []) or []:
+        if not isinstance(seg, dict):
+            continue
+        words = []
+        for w in seg.get("words", []) or []:
+            try:
+                words.append({
+                    "word": str(w.get("word") or ""),
+                    "start": float(w["start"]),
+                    "end": float(w["end"])})
+            except (KeyError, TypeError, ValueError, AttributeError):
+                continue
+        words.sort(key=lambda w: w["start"])
+        if words:
+            add(seg.get("start"),
+                " ".join(w["word"] for w in words
+                         if w["start"] <= peak_rel))
+        else:
+            add(seg.get("start"), seg.get("text"))
+        # Inicios de frase dentro del segmento: hueco >= PHRASE_GAP
+        # o palabra anterior con puntuación de frase.
+        starts = [i for i, w in enumerate(words)
+                  if i == 0
+                  or w["start"] - words[i - 1]["end"] >= PHRASE_GAP
+                  or re.search(r"[.!?…][\"'»)]*$",
+                               words[i - 1]["word"].strip())]
+        for pos, idx in enumerate(starts):
+            nxt = (starts[pos + 1] if pos + 1 < len(starts)
+                   else len(words))
+            add(words[idx]["start"],
+                " ".join(w["word"] for w in words[idx:nxt]
+                         if w["start"] <= peak_rel))
+    return list(by_start.values())
+
+
+def _pick_hook(transcript, peak_rel, fixed_pre):
+    """La frase fuerte que abre el clip, o None si no hay ninguna
+    válida (sin transcripción o sin marcadores de intensidad).
+
+    Puntuación: intensidad + cercanía al pico (hasta +1,2 para el
+    payoff a 3 s; la intensidad manda sobre la cercanía).
+    """
+    best = None
+    for cand in _hook_candidates(transcript, peak_rel, fixed_pre):
+        intensity, markers = _hook_intensity(cand["text"])
+        if intensity < HOOK_MIN_INTENSITY:
+            continue
+        offset = cand["payoff_offset_s"]
+        total = intensity + (HOOK_MAX_PAYOFF_S - offset) * 0.1
+        # Tipo registrable para medir después (2026-12-03).
+        if "pregunta" in markers:
+            hook_type = "frase_problema"
+        elif markers:
+            hook_type = "reaccion_fuerte"
+        else:
+            hook_type = "instante_antes_payoff"
+        cand = {**cand, "intensity": intensity,
+                "score": round(total, 2), "markers": markers,
+                "type": hook_type,
+                "text": cand["text"][:120]}
+        key = (total, intensity, -offset)
+        if best is None or key > best[0]:
+            best = (key, cand)
+    return best[1] if best else None
+
+
+def _silence_near_start(silences, start0, peak_rel, fixed_pre):
+    """Fin de silencio (la voz retoma) cercano al inicio fijo.
+
+    Solo dentro de la ventana [pico-fixed_pre, pico-3] y a <= 3 s
+    del inicio fijo: no cortar dentro de una palabra sin mover el
+    momento. None si no hay silencio cercano.
+    """
+    lo = max(0.0, peak_rel - float(fixed_pre))
+    hi = peak_rel - HOOK_MIN_PAYOFF_S
+    cands = []
+    for _s0, s1 in silences or []:
+        try:
+            cand = float(s1)
+        except (TypeError, ValueError):
+            continue
+        if lo <= cand <= hi and abs(cand - start0) <= 3.0:
+            cands.append(cand)
+    if not cands:
+        return None
+    return min(cands, key=lambda c: (abs(c - start0), -c))
+
+
 def _snap_result(start, end, peak_rel, transcript, min_duration,
-                 max_duration, method, reason):
+                 max_duration, method, reason, hook=None,
+                 fixed_pre=DEFAULT_FIXED_PRE, window_post_max=40):
     """Ajuste final a límite de frase (2026-12-02) dentro de la
     ventana [pico-20, pico+40] y el tope de duración. Si no hay
     límite cercano, el corte queda como estaba."""
@@ -166,94 +354,127 @@ def _snap_result(start, end, peak_rel, transcript, min_duration,
         from .clip_window import snap_to_sentence_boundaries
         snap = snap_to_sentence_boundaries(
             start, end, peak_rel, transcript=transcript,
-            min_duration=min_duration, max_duration=max_duration)
+            min_duration=min_duration, max_duration=max_duration,
+            pre_s=float(fixed_pre),
+            post_max_s=float(window_post_max))
     except Exception:  # noqa: BLE001 - el ajuste nunca tumba el corte
         snap = None
     if snap is not None:
         start, end = snap["start"], snap["end"]
         if snap["snapped_start"] or snap["snapped_end"]:
             reason = f"{reason}; {snap['reason']}"
+    # payoff_offset_s: dónde queda el pico DENTRO del clip final
+    # (tras snap/mínimo), para SFX/portada/manifiesto sin asumir 20.
+    payoff_offset = round(peak_rel - start, 2)
+    if hook is not None:
+        hook = {**hook, "start": round(start, 2),
+                "payoff_offset_s": payoff_offset}
     return {"start": round(start, 2), "end": round(end, 2),
             "duration": round(end - start, 2), "method": method,
-            "reason": reason, "sentence_snap": snap}
+            "reason": reason, "sentence_snap": snap,
+            "payoff_offset_s": payoff_offset, "hook": hook}
 
 
 def refine_cut(segment_duration, peak_rel, transcript=None, silences=None,
                pre_roll=DEFAULT_PRE_ROLL, post_roll=DEFAULT_POST_ROLL,
                max_duration=DEFAULT_MAX_DURATION,
                min_duration=DEFAULT_MIN_DURATION,
-               fixed_pre=DEFAULT_FIXED_PRE, fixed_dur=DEFAULT_FIXED_DUR):
-    """Afinar (inicio, fin) relativos al segmento. peak_rel es el pico
-    de chat en segundos dentro del segmento.
+               fixed_pre=DEFAULT_FIXED_PRE, fixed_dur=None,
+               hype_end_rel=None, window_post_max=40):
+    """Ventana VARIABLE [pico-20, pico+hasta 40] (regla 2026-11-30,
+    cableada en la ruta VOD el 2026-12-03).
 
-    Devuelve dict {start, end, duration, method, reason}.
-    method: 'phrase' (por palabra+silencio) o 'fixed' (caída).
-
-    Sin mínimo desde 2026-11-21 (regla 40-60 / 25-35 eliminada):
-    el corte afinado ya no se alarga hasta 40 s; el tope duro es 60 s.
-    """
+    Inicio: hook audiovisual — la frase/reacción fuerte de la
+    transcripción en [pico-``fixed_pre``, pico-3] con payoff
+    resultante de 3 a 15 s (intensidad + cercanía al pico); sin
+    frase válida, silencio cercano al inicio fijo o pico-
+    ``fixed_pre`` como antes. Fin: el mayor de (fin de la frase
+    del pico + post_roll, fin del hype de chat ``hype_end_rel``),
+    ajustado a límite de frase, con tope pico+``window_post_max``
+    y duración máxima 60 s. Sin transcripción ni hype se usa el
+    primer silencio tras el pico; sin ninguna señal, el tope
+    pico+40. NUNCA el fallback fijo de 40 s totales que dejaba
+    todos los clips en 40,0 s exactos (``fixed_dur`` queda como
+    parámetro legado ignorado).
+    Devuelve dict {start, end, duration, method, reason,
+    payoff_offset_s, hook}."""
+    segment_duration = float(segment_duration or 0)
+    peak_rel = float(peak_rel)
+    start = max(0.0, peak_rel - float(fixed_pre))
+    hook = _pick_hook(transcript, peak_rel, fixed_pre)
+    start_bit = None
+    if hook is not None:
+        start = hook["start"]
+        start_bit = (
+            f"hook audiovisual: frase fuerte en {start:.1f}s "
+            f"(payoff a {hook['payoff_offset_s']:.1f}s, intensidad "
+            f"{hook['intensity']:.0f}: "
+            f"{', '.join(hook['markers'])})")
+    else:
+        silence_start = _silence_near_start(
+            silences, start, peak_rel, fixed_pre)
+        if silence_start is not None and silence_start != start:
+            start = silence_start
+            start_bit = (
+                "sin frase fuerte válida: silencio cercano, "
+                f"inicio en {start:.1f}s")
+        else:
+            start_bit = (
+                "sin frase fuerte válida: inicio fijo "
+                f"pico-{fixed_pre}s")
+    end_cap = min(segment_duration or peak_rel + window_post_max,
+                  peak_rel + float(window_post_max),
+                  start + float(max_duration))
     words = _words_from_transcript(transcript)
-    if len(words) < 3:
-        # Sin transcripción fiable: corte fijo actual, recortado al segmento.
-        start = max(0.0, peak_rel - fixed_pre)
-        end = min(segment_duration, start + fixed_dur)
-        start, end, note = enforce_min_duration(
-            start, end, segment_duration, min_duration, max_duration)
-        return _snap_result(
-            start, end, peak_rel, transcript, min_duration,
-            max_duration, "fixed",
-            f"sin transcripción fiable ({len(words)} palabras): "
-            f"corte fijo pico -{fixed_pre}s / +{fixed_dur}s"
-            + (f" — {note}" if note else ""))
-
-    # Disparador: primera palabra que empieza en/tras (pico - pre_roll);
-    # si no hay, la última palabra antes del pico.
-    anchor_t = peak_rel - pre_roll
-    anchor_idx = next((i for i, w in enumerate(words)
-                       if w["start"] >= anchor_t), None)
-    if anchor_idx is None:
-        anchor_idx = max(i for i, w in enumerate(words)
-                         if w["start"] <= peak_rel)
-    start = _phrase_start(words, anchor_idx) - pre_roll
-    # No empezar dentro de un silencio largo: si el inicio cae en un
-    # silencio, se avanza hasta su fin (la voz empieza ahí).
-    if silences:
-        for s0, s1 in silences:
-            if s0 <= start < s1:
-                start = s1
+    candidates = []
+    method = "cap"
+    reason_bits = []
+    if len(words) >= 3:
+        peak_idx = next((i for i, w in enumerate(words)
+                         if w["end"] >= peak_rel), len(words) - 1)
+        phrase_end = _phrase_end(words, peak_idx) + post_roll
+        candidates.append(phrase_end)
+        method = "phrase"
+        reason_bits.append(
+            f"fin de frase del pico +{post_roll}s "
+            f"({phrase_end:.1f}s)")
+    if hype_end_rel is not None:
+        candidates.append(float(hype_end_rel))
+        method = "hype" if method == "cap" else "phrase+hype"
+        reason_bits.append(
+            f"fin del hype de chat ({float(hype_end_rel):.1f}s)")
+    if not candidates and silences:
+        for s0, _s1 in silences:
+            if float(s0) > peak_rel + 2.0:
+                candidates.append(float(s0) + post_roll)
+                method = "silence"
+                reason_bits.append(
+                    f"primer silencio tras el pico "
+                    f"({float(s0):.1f}s +{post_roll}s)")
                 break
-    start = max(0.0, start)
-
-    # Fin: fin de la frase que contiene el pico (o la primera palabra
-    # en/tras el pico) + post_roll; si un silencio empieza justo
-    # después, se corta en el inicio del silencio + post_roll.
-    peak_idx = next((i for i, w in enumerate(words)
-                     if w["end"] >= peak_rel), len(words) - 1)
-    end = _phrase_end(words, peak_idx) + post_roll
-    if silences:
-        for s0, s1 in silences:
-            if end - post_roll <= s0 <= end:
-                end = s0 + post_roll
-                break
-    end = min(segment_duration, end)
-
-    # Tope 60 s: si la frase afinada es más larga, se recorta el fin
-    # (el inicio manda: es donde empieza el momento).
-    if end - start > max_duration:
-        end = start + max_duration
-    # Mínimo 40 s (regla 2026-11-18): una frase corta no deja un clip
-    # de 5 s ni de 21 s; se alarga el fin (o se retrocede el inicio
-    # si el segmento se acaba) hasta el mínimo.
+    if candidates:
+        end = min(end_cap, max(candidates))
+    else:
+        end = end_cap
+        reason_bits.append(
+            "sin señal de fin (sin transcripción, hype ni "
+            f"silencio): tope pico+{window_post_max}s")
+    end = max(end, min(end_cap, peak_rel + 1.0))
     start, end, note = enforce_min_duration(
-        start, end, segment_duration, min_duration, max_duration)
+        start, end, segment_duration or end,
+        min_duration, max_duration)
+    # enforce_min_duration solo mueve el inicio si el segmento no
+    # llega al mínimo; el hook manda en el resto de casos.
+    if hook is not None:
+        method = f"hook+{method}"
+    reason = (f"ventana variable pico-{peak_rel - start:.1f}s a "
+              f"{end - peak_rel:.1f}s tras el pico: "
+              + "; ".join([start_bit] + reason_bits)
+              + (f" — {note}" if note else ""))
     return _snap_result(
         start, end, peak_rel, transcript, min_duration,
-        max_duration, "phrase",
-        f"inicio en frase '{words[anchor_idx]['word']}' "
-        f"({words[anchor_idx]['start']:.1f}s) -{pre_roll}s, "
-        f"fin en fin de frase +{post_roll}s"
-        + (f" — {note}" if note else ""))
-
+        max_duration, method, reason, hook=hook,
+        fixed_pre=fixed_pre, window_post_max=window_post_max)
 
 def get_duration(video_path):
     r = subprocess.run(

@@ -908,7 +908,8 @@ class LiveCutterSession(LiveSession):
     def _rerender_after_gate(self, final_review, final_clip, sub,
                              work_dir, video_for_cut, cut_start,
                              title, n, hype_s=None, plantilla=None,
-                             avatar=False, clip_duration_s=None):
+                             avatar=False, clip_duration_s=None,
+                             description="", payoff_s=None):
         """UN re-render tras un fallo de la puerta dura (2026-11-19).
 
         ``avatar``: flag de la decisión §4.3 del clip (4º elemento
@@ -1034,7 +1035,9 @@ class LiveCutterSession(LiveSession):
                 pass
             final2, _sfx2 = apply_sfx(
                 final2, transcript_path=sub2.get("transcript"),
-                srt_path=sub2.get("srt"), payoff_s=float(CLIP_PRE_S),
+                srt_path=sub2.get("srt"),
+                payoff_s=(float(payoff_s) if payoff_s is not None
+                          else float(CLIP_PRE_S)),
                 cfg=cfg2)
         except Exception:  # noqa: BLE001 - el SFX nunca tumba
             pass
@@ -1044,7 +1047,7 @@ class LiveCutterSession(LiveSession):
             f"dura ({final_review.get('rerender_reason') or ''})")
         try:
             review2 = validate_final_clip(
-                final2, title,
+                final2, title, description=description,
                 transcript_text=transcript_text_for_srt(
                     sub2.get("srt")),
                 srt_path=sub2.get("srt"),
@@ -1192,6 +1195,11 @@ class LiveCutterSession(LiveSession):
         # vive en _clip_duration_for_peak (en vivo espera en
         # tiempo real; en replay lee el chat ya completo).
         rec_start = max(0.0, peak_ts - CLIP_PRE_S + self.latency_s)
+        # Payoff real dentro del clip: el pico cae en CLIP_PRE_S
+        # (inicio fijo pico-20); solo si rec_start se recortó a 0
+        # (pico al principio del directo) cae antes. SFX y
+        # portada van sobre este segundo.
+        payoff_s = float(peak_ts + self.latency_s - rec_start)
         clip_duration, hype_end_ts = self._clip_duration_for_peak(
             peak_ts)
         # 3b. DEDUP ENTRE TENANTS (regla del usuario 2026-11-30
@@ -1459,7 +1467,7 @@ class LiveCutterSession(LiveSession):
         from .workers import apply_sfx
         final_clip, sfx_info = apply_sfx(
             final_clip, transcript_path=sub.get("transcript"),
-            srt_path=sub.get("srt"), payoff_s=float(CLIP_PRE_S),
+            srt_path=sub.get("srt"), payoff_s=payoff_s,
             cfg=self.cfg)
         # 6b. Frases hype del streamer en su propia voz (2026-11-18):
         # la revisión ya las midió sobre la misma transcripción; si
@@ -1550,6 +1558,19 @@ class LiveCutterSession(LiveSession):
                 game_verified=True, visible=visible, lang=self.lang)
             package = finalize_package(pkg["package_path"], viral_total,
                                        multiple, cfg=self.cfg)
+        # Paquete por plataforma del paquete definitivo
+        # (caption/hashtags/tags/title/thumbnail_text): viaja en
+        # el paquete y en el record para que _enqueue_panel lo
+        # mande en viral.platform_packages; sin él el Worker
+        # publica el caption genérico. Retenido = sin paquete.
+        from .panel_bridge import normalize_platform_packages
+        platform_packages = ({} if needs_human_review else
+                             normalize_platform_packages(
+                                 (pub_pkg or {}).get("platforms")
+                                 or (pub_pkg or {}).get(
+                                     "platform_packages")))
+        if platform_packages:
+            package["platform_packages"] = platform_packages
         package["category"] = category
         package["game"] = "GTA 6"
         package["category_source"] = source
@@ -1625,6 +1646,8 @@ class LiveCutterSession(LiveSession):
             # texto de miniatura viaja al panel con el record.
             "pkg_source": pkg_source,
             "thumbnail_text": thumbnail_text,
+            "payoff_s": payoff_s,
+            "platform_packages": platform_packages,
             "clip": final_clip, "hype_s": hype_s, "sfx": sfx_info,
             "package_path": pkg["package_path"],
             "subtitles_complete": not no_speech,
@@ -1710,6 +1733,10 @@ class LiveCutterSession(LiveSession):
         try:
             final_review = validate_final_clip(
                 final_clip, burned_title,
+                description=((pub_pkg or {}).get("description")
+                             or (pub_pkg or {}).get(
+                                 "description_first_2_lines")
+                             or ""),
                 transcript_text=transcript_text_for_srt(sub.get("srt")),
                 srt_path=sub.get("srt"),
                 out_dir=os.path.join(work_dir, "final_review"),
@@ -1733,7 +1760,12 @@ class LiveCutterSession(LiveSession):
                 final_review, final_clip, sub, work_dir,
                 video_for_cut, cut_start, burned_title, n, hype_s,
                 plantilla=plantilla, avatar=avatar_decidido,
-                clip_duration_s=clip_duration)
+                clip_duration_s=clip_duration,
+                description=((pub_pkg or {}).get("description")
+                             or (pub_pkg or {}).get(
+                                 "description_first_2_lines")
+                             or ""),
+                payoff_s=payoff_s)
             record["clip"] = final_clip
             package["clip"] = final_clip
             record["rerendered"] = bool(
@@ -1784,6 +1816,13 @@ class LiveCutterSession(LiveSession):
         record["quality_gate"] = quality_gate
         record["quality_blocked"] = quality_gate.get("pasa") is False
         package["quality_gate"] = quality_gate
+        # Categoría visual (2026-12-03): GTA 6 solo con gameplay
+        # verificado; navegador/tráiler no se etiqueta como juego.
+        if not (quality_gate.get("contenido_principal") == "gameplay"
+                and quality_gate.get("gameplay_verificado")):
+            package["game"] = None
+            package["category"] = quality_gate.get(
+                "contenido_principal") or "sin_verificar"
         _beats = quality_gate.get("beats") or {}
         if _beats.get("status") == "ok":
             _issues = _beats.get("issues") or []
@@ -1985,6 +2024,26 @@ class LiveCutterSession(LiveSession):
             # el valor anterior).
             if record.get("plantilla"):
                 _viral["plantilla"] = record["plantilla"]
+            # Paquete por plataforma (caption/hashtags/tags/
+            # title/thumbnail_text): del record, de su viral o
+            # del paquete en disco (pkg platforms). Sin él el
+            # Worker publica el caption genérico y los hashtags/
+            # tags generados se pierden antes de publicar.
+            from .panel_bridge import normalize_platform_packages
+            _platform_packages = {}
+            for _source in (
+                    record.get("platform_packages"),
+                    (record.get("viral") or {}).get(
+                        "platform_packages"),
+                    (record.get("viral") or {}).get("platforms"),
+                    pkg_data.get("platform_packages"),
+                    pkg_data.get("platforms")):
+                _platform_packages = normalize_platform_packages(
+                    _source)
+                if _platform_packages:
+                    break
+            if _platform_packages:
+                _viral["platform_packages"] = _platform_packages
             if _viral:
                 payload["viral"] = _viral
             clip = self.bridge.create_clip(payload)
@@ -2016,6 +2075,18 @@ class LiveCutterSession(LiveSession):
             preview_ok = False
             if panel_id and os.path.isfile(record["clip"]):
                 self.bridge.upload_video(panel_id, record["clip"])
+                # Portada del payoff real (record.payoff_s; sin
+                # él, CLIP_PRE_S: el pico cae ahí por el inicio
+                # fijo pico-20) + thumbnail_text si valida.
+                # Best-effort: si falla, el clip sigue encolado.
+                from .panel_bridge import upload_cover_best_effort
+                try:
+                    _payoff_s = float(record.get("payoff_s"))
+                except (TypeError, ValueError):
+                    _payoff_s = float(CLIP_PRE_S)
+                upload_cover_best_effort(
+                    self.bridge, panel_id, record["clip"],
+                    record.get("thumbnail_text"), _payoff_s)
                 # Preview validado automáticamente (2026-11-19): el
                 # render ya pasó la validación final del cerebro
                 # (paso 8b, Gemini ve el MP4 final). Solo con

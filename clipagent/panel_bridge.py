@@ -57,6 +57,87 @@ class PanelError(Exception):
     pass
 
 
+# Plataformas del paquete viral (las 4 del panel) y campos que
+# viajan por plataforma en viral.platform_packages.
+PLATFORM_PACKAGE_PLATFORMS = ("youtube_shorts", "tiktok",
+                              "instagram_reels", "facebook_reels")
+_PLATFORM_PACKAGE_TEXT_FIELDS = ("caption", "title", "thumbnail_text")
+_PLATFORM_PACKAGE_LIST_FIELDS = ("hashtags", "tags")
+
+
+def normalize_platform_packages(platforms):
+    """viral.platforms / pkg["platforms"] -> viral.platform_packages.
+
+    El paquete por plataforma (metadata.package_for_platforms)
+    trae campos de render/publicación que el Worker no consume
+    (thumbnail, subtitles, duration_rule, ...): al panel solo
+    viajan caption/hashtags/tags/title/thumbnail_text por
+    plataforma, que es lo que el Worker usa al publicar (caption
+    con hashtags y tags reales por plataforma, no el genérico).
+    Campos vacíos/None se omiten (p. ej. title=None en TikTok/IG:
+    el Worker cae a su fallback, no a un título vacío) y una
+    plataforma sin ningún campo no viaja. {} si no hay nada
+    aprovechable. Idempotente: acepta un platform_packages ya
+    normalizado.
+    """
+    if isinstance(platforms, (list, tuple)):
+        platforms = {
+            str(p.get("platform") or ""): p
+            for p in platforms if isinstance(p, dict)}
+    if not isinstance(platforms, dict):
+        return {}
+    out = {}
+    for platform in PLATFORM_PACKAGE_PLATFORMS:
+        entry = platforms.get(platform)
+        if not isinstance(entry, dict):
+            continue
+        pkg = {}
+        for field in _PLATFORM_PACKAGE_TEXT_FIELDS:
+            value = entry.get(field)
+            if isinstance(value, str) and value.strip():
+                pkg[field] = value.strip()
+        for field in _PLATFORM_PACKAGE_LIST_FIELDS:
+            value = entry.get(field)
+            if isinstance(value, str):
+                value = value.split()
+            if isinstance(value, (list, tuple)):
+                items = [str(v).strip() for v in value
+                         if str(v).strip()]
+                if items:
+                    pkg[field] = items
+        if pkg:
+            out[platform] = pkg
+    return out
+
+
+def upload_cover_best_effort(bridge, clip_id, clip_path,
+                             thumbnail_text, payoff_s):
+    """Genera la portada del payoff y la sube al panel.
+
+    Best-effort de verdad: sin bridge/upload_cover, sin portada
+    generable o con fallo de red devuelve False y el encolado
+    sigue (el clip ya está en la Cola con su MP4). True solo si
+    la portada se subió.
+    """
+    try:
+        upload = getattr(bridge, "upload_cover", None)
+        if not callable(upload) or not clip_id:
+            return False
+        from .thumbnails import generate_cover
+        cover = generate_cover(clip_path, thumbnail_text, payoff_s)
+        if not cover:
+            print(f"[cover] clip {clip_id}: sin portada generable",
+                  flush=True)
+            return False
+        upload(clip_id, cover["path"],
+               payoff_ms=cover.get("payoff_ms"))
+        return True
+    except Exception as e:  # noqa: BLE001 - la portada no tumba
+        print(f"[cover] clip {clip_id}: portada no subida ({e})",
+              flush=True)
+        return False
+
+
 class PanelBridge:
     """Cliente mínimo del panel web (urllib, sin dependencias)."""
 
@@ -301,6 +382,23 @@ class PanelBridge:
             "PUT", f"/api/clips/{clip_id}/video", raw=data,
             content_type="video/mp4")
         return res
+
+    def upload_cover(self, clip_id, cover_path, payoff_ms=None):
+        """PUT /api/clips/:id/cover?payoff_ms=... con el JPEG.
+
+        Portada del payoff real (thumbnails.generate_cover): el
+        Worker la guarda para Instagram/YouTube y usa payoff_ms
+        como offset de portada. SIN reintento (como upload_video:
+        es best-effort, el llamador sigue si falla; un reintento
+        con backoff de minutos frenaría el encolado)."""
+        self._ensure_login()
+        with open(cover_path, "rb") as f:
+            data = f.read()
+        path = f"/api/clips/{clip_id}/cover"
+        if payoff_ms is not None:
+            path += f"?payoff_ms={int(round(float(payoff_ms)))}"
+        return self._request(
+            "PUT", path, raw=data, content_type="image/jpeg")
 
     def tracking_step(self, clip_id, step, message, estado="completado"):
         """POST /api/tracking/step (pasos canónicos del diseño).

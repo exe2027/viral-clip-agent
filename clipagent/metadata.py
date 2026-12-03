@@ -541,27 +541,6 @@ def _norm_title(title: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-def _fact_check_exempt_aliases(low, game):
-    """Alias de juegos que el título nombra SOLO para negarlos
-    (fact-check ¿Sabías que...?, SPEC-sabias-que v2 §5a): el
-    patrón exacto 'no es <falso>, es <real>' con <real> un alias
-    del juego de la ficha. Solo ese alias queda exento del fallo
-    de juego veraz; cualquier otro juego nombrado fuera del
-    patrón sigue fallando."""
-    exempt = set()
-    allowed = GAME_ALIASES.get(game or "", set())
-    if not allowed:
-        return exempt
-    real = "|".join(re.escape(a) for a in sorted(allowed))
-    for alias, canonical in KNOWN_GAMES.items():
-        if canonical == game:
-            continue
-        if re.search(r"\bno\s+es\s+" + re.escape(alias) +
-                     r"\b.{0,40}?\bes\s+(?:" + real + r")\b", low):
-            exempt.add(alias)
-    return exempt
-
-
 def _pattern_pack_id(pack):
     """ID de trazabilidad de un pack: v{version}:{generated_at}:{lang}."""
     if not isinstance(pack, dict):
@@ -1179,8 +1158,7 @@ def check_title_detail(title, moment_card):
     for alias in found_games:
         canonical = KNOWN_GAMES[alias]
         allowed = GAME_ALIASES.get(game or "", set())
-        if alias not in allowed and \
-                alias not in _fact_check_exempt_aliases(low, game):
+        if alias not in allowed:
             reasons.append(f"el título dice '{canonical}' pero el juego real "
                            f"es '{card.get('game_label')}'")
     # Un título sin juego nombrado nunca falla por juego; si el juego es
@@ -1284,6 +1262,116 @@ def check_title(title, moment_card):
 def _check_title(title: str) -> list[str]:
     """Lint de paquete (compat: lo usaba la v2.4). Ver check_title para el bloqueo real."""
     return _check_title_lint(title)
+
+
+# Palabras de discurso que una descripción puede usar sin evidencia
+# (no afirman un hecho del vídeo): verbos de decir/mirar, conectores
+# y relleno de caption. Todo lo demás concreto debe tener evidencia
+# en transcripción/chat/ficha o ser el streamer/el juego.
+_CAPTION_DISCOURSE_WORDS = frozenset("""
+habla hablando dice diciendo cuenta contando mira mirando ve viendo
+reacciona reaccionando comenta comentando explica explicando pregunta
+preguntando responde respondiendo opina opinando piensa pensando
+quiere queriendo puede pudiendo tiene teniendo hace haciendo va
+yendo viene viniendo queda quedando pasa pasando ocurre ocurriendo
+parece pareciendo resulta resultando mientras cuando donde porque
+tambien tambien todavia siempre nunca nadie todos todo toda todas
+esto eso este esta estos estas ese esa esos esas aquel aquella
+muy mucho mucha muchos muchas poco poca mas menos tan tanto tanta
+bien mal mejor peor nuevo nueva gran grande pequeno pequena
+directo clip video momento chat streamer juego partida sesion
+publico gente persona personas vez veces dia hoy ahora luego despues
+antes durante entre sobre bajo desde hasta hacia para por con sin
+que quien quienes cual cuales cuanto cuanta como donde cuando
+inesperado inesperada crees creer acaba acabar pasar pasado
+sigue siguiendo encuentra encontrar llama llamando encima habias
+visto principal trabajo historia mejor peor primero primera
+the and with from this that what when where while about into over
+says saying talks talking looks looking reacts reacting watches
+watching live stream clip video moment game chat streamer
+""".split())
+
+
+def check_description_claims(description, moment_card, title=""):
+    """Check de afirmaciones de la DESCRIPCIÓN completa (gate
+    2026-12-03). Hasta ahora solo el título pasaba promesa-payoff
+    y la descripción afirmaba choques/robos/tiendas invisibles.
+
+    Bloquea si:
+    - nombra un juego distinto del real de la ficha;
+    - usa un sustantivo/verbo de afirmación (NOUN_EVIDENCE, que
+      incluye clases como robar/chocar/tienda/cámaras/linterna)
+      sin evidencia en transcripción/chat/ficha;
+    - acumula >=4 palabras concretas sin evidencia (clase
+      general: no depende de una lista cerrada; una paráfrasis
+      fiel usa sinónimos, inventar el momento acumula hechos
+      nuevos; las afirmaciones de clase conocida bloquean con
+      una sola).
+    Devuelve {"ok", "reasons", "claims"}."""
+    reasons = []
+    claims = []
+    desc = (description or "").strip()
+    if not desc:
+        return {"ok": False, "reasons": ["descripción vacía"],
+                "claims": []}
+    if not moment_card:
+        return {"ok": False,
+                "reasons": ["sin ficha del momento: la descripción "
+                            "no se puede verificar"],
+                "claims": []}
+    card = moment_card
+    low = _norm_title(desc)
+    game = card.get("game")
+    for alias in [a for a in KNOWN_GAMES if a in low]:
+        allowed = GAME_ALIASES.get(game or "", set())
+        if alias not in allowed:
+            reasons.append(
+                f"la descripción dice '{KNOWN_GAMES[alias]}' pero el "
+                f"juego real es '{card.get('game_label')}'")
+    evidence = _norm_title(_evidence_text(card))
+    evidence_tokens = set(card.get("evidence_tokens") or [])
+    evidence_words = set(evidence.split()) | {
+        _norm_title(t) for t in evidence_tokens}
+    # 1. Afirmaciones de clase conocida sin evidencia.
+    for noun, tokens in NOUN_EVIDENCE.items():
+        norm_noun = _norm_title(noun)
+        if norm_noun in GENERIC_WORDS:
+            continue
+        if re.search(r"\b" + re.escape(norm_noun) + r"\b", low):
+            hit = any(_norm_title(t) in evidence
+                      or _norm_title(t) in evidence_tokens
+                      for t in tokens)
+            if not hit:
+                claims.append(noun)
+                reasons.append(
+                    f"la descripción afirma '{noun}' pero no aparece "
+                    f"en transcripción/chat/ficha")
+    # 2. Clase general: palabras concretas sin evidencia.
+    allowed_words = set(_CAPTION_DISCOURSE_WORDS) | set(GENERIC_WORDS)
+    for field in ("streamer", "game", "game_label"):
+        allowed_words |= set(_norm_title(
+            str(card.get(field) or "")).split())
+    allowed_words |= set(_norm_title(title or "").split())
+    unknown = []
+    for word in low.split():
+        if len(word) < 5 or word in allowed_words:
+            continue
+        if word in evidence_words:
+            continue
+        # Raíz compartida con la evidencia (selección/selecciona,
+        # deportivo/deportivos): prefijo de 5+ letras común.
+        stem = word[:5]
+        if any(e.startswith(stem) or word.startswith(e[:5])
+               for e in evidence_words if len(e) >= 5):
+            continue
+        if word not in unknown:
+            unknown.append(word)
+    if len(unknown) >= 4:
+        claims.extend(unknown)
+        reasons.append(
+            "la descripción afirma cosas sin evidencia en "
+            "transcripción/chat/ficha: " + ", ".join(unknown[:6]))
+    return {"ok": not reasons, "reasons": reasons, "claims": claims}
 
 
 # ---------------------------------------------------------------------------
@@ -2416,6 +2504,14 @@ def _gemini_first_package(check_card, visible, lang, llm_client=None,
         validation = validate_title_final(title, check_card,
                                           visible=visible, lang=lang)
         if not validation["ok"]:
+            return None
+        # Gate 2026-12-03: la descripción completa pasa el mismo
+        # check de afirmaciones que el título. Si afirma algo sin
+        # evidencia, el paquete no vale: package_clip reintenta
+        # (regenera) y si sigue fallando queda retenido.
+        desc_check = check_description_claims(desc, check_card,
+                                              title=title)
+        if not desc_check["ok"]:
             return None
         # R4.1/R4.2: duplicado exacto (30 días) y patrón (10).
         dedupe_lang = lang if lang in ("es", "en") else None
