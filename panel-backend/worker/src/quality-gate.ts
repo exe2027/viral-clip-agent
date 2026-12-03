@@ -63,7 +63,18 @@ export const QUALITY_CRITERIA = [
   "titulo",
   "miniatura",
   "audio",
+  // Gates duros 2026-12-03: contenido gameplay verificado
+  // visualmente + título/descripción fieles (quality_gate.py).
+  "contenido",
+  "caption",
 ] as const;
+
+/** Versión del gate visual+caption que exige publishGate para
+ *  clips normales. La cola vieja sin esta versión (o sin
+ *  contenido/caption verificados) queda retenida en todas las
+ *  cuentas sin tocar datos a mano. Los «sabías que» van exentos
+ *  por su ruta propia (verificación plano por plano). */
+export const HARD_GATE_VERSION = 2;
 export type QualityCriterion = (typeof QUALITY_CRITERIA)[number];
 
 export const QUALITY_CRITERION_LABELS: Record<QualityCriterion, string> = {
@@ -73,6 +84,8 @@ export const QUALITY_CRITERION_LABELS: Record<QualityCriterion, string> = {
   titulo: "título",
   miniatura: "miniatura",
   audio: "audio",
+  contenido: "contenido gameplay verificado",
+  caption: "título/descripción fieles",
 };
 
 /** Decisiones del veredicto (las mismas que final_review.py). */
@@ -109,6 +122,12 @@ export interface QualityGateVerdict {
    *  true = medidas y pasadas; false = medidas y fallidas;
    *  null/ausente = no medidas (veredicto viejo). */
   hard_pasa?: boolean | null;
+  /** Gate v2 (2026-12-03): clasificación visual del cerebro. */
+  gate_version?: number;
+  contenido_principal?: string | null;
+  influencer_visible?: boolean | null;
+  gameplay_verificado?: boolean | null;
+  caption_verificado?: boolean | null;
 }
 
 export interface QualityGateCheck {
@@ -153,6 +172,11 @@ export function parseQualityGate(clip: ClipRow): QualityGateVerdict | null {
     hard_pasa: v.hard_pasa === true || v.hard_pasa === false || v.hard_pasa === null
       ? (v.hard_pasa as boolean | null)
       : undefined,
+    gate_version: typeof v.gate_version === "number" ? v.gate_version : undefined,
+    contenido_principal: typeof v.contenido_principal === "string" ? v.contenido_principal : null,
+    influencer_visible: v.influencer_visible === true || v.influencer_visible === false ? v.influencer_visible : null,
+    gameplay_verificado: v.gameplay_verificado === true || v.gameplay_verificado === false ? v.gameplay_verificado : null,
+    caption_verificado: v.caption_verificado === true || v.caption_verificado === false ? v.caption_verificado : null,
   };
 }
 
@@ -180,7 +204,37 @@ function failedLabels(v: QualityGateVerdict): string {
 export function qualityGateUnmeasured(clip: ClipRow): string | null {
   const v = parseQualityGate(clip);
   if (!v || v.decision !== "pendiente_revision" || v.hard_pasa !== true) return null;
+  // Gate v2 (2026-12-03): sin contenido/caption verificados no
+  // hay fallo abierto; el clip queda retenido, no «no medido».
+  if (hardGateReason(v)) return null;
   return v.motivo || "juez no disponible (sin motivo guardado)";
+}
+
+/** Gate duro v2 (2026-12-03): motivo si el veredicto no trae la
+ *  verificación visual de contenido+caption, o null si la trae y
+ *  pasa. Contenido principal debe ser gameplay verificado
+ *  (tráiler/navegador/escritorio/just chatting retienen aunque
+ *  haya webcam) y el caption debe estar verificado contra el
+ *  vídeo. La cola vieja sin gate_version queda retenida aquí. */
+export function hardGateReason(v: QualityGateVerdict | null): string | null {
+  if (!v || (v.gate_version ?? 0) < HARD_GATE_VERSION) {
+    return "calidad: sin verificación visual de contenido/caption (gate v2): clip retenido hasta revalidar con los gates duros";
+  }
+  if (v.contenido_principal !== "gameplay" || v.gameplay_verificado !== true) {
+    return `calidad: contenido principal ${v.contenido_principal ?? "sin clasificar"} sin gameplay verificado (gate v2): clip retenido, no es gameplay publicable`;
+  }
+  if (v.caption_verificado !== true) {
+    return "calidad: título/descripción no verificados contra el vídeo (gate v2): clip retenido hasta regenerar o revalidar";
+  }
+  return null;
+}
+
+/** ¿Es un «sabías que»? Su ruta tiene verificación propia plano
+ *  por plano y queda exenta del gate v2 de clips normales. */
+function isSabiasQueClip(clip: ClipRow): boolean {
+  if (clip.origin === "sabias_que") return true;
+  const viral = parseViralJson(clip.viral) as Record<string, unknown>;
+  return viral.job_type === "sabias_que";
 }
 
 /** La puerta B4 sobre un clip. Pura: no toca D1, así se prueba
@@ -197,7 +251,11 @@ export function qualityGateUnmeasured(clip: ClipRow): string | null {
  *  causa real (el motivo guardado por el cerebro) en vez del
  *  genérico "validación pendiente_revision". Los umbrales NO se
  *  tocan: un "rechazado" real sigue frenando DURO siempre. */
-export function qualityGateForClip(clip: ClipRow): QualityGateCheck {
+export function qualityGateForClip(
+  clip: ClipRow,
+  opts?: { exemptHardGate?: boolean },
+): QualityGateCheck {
+  const exemptHardGate = opts?.exemptHardGate === true || isSabiasQueClip(clip);
   const v = parseQualityGate(clip);
   if (v) {
     // P0 (2026-11-27): la rama pendiente VA ANTES del pasa: el
@@ -209,10 +267,19 @@ export function qualityGateForClip(clip: ClipRow): QualityGateCheck {
     // sigue siendo revalidable cuando Gemini vuelva (un
     // "observado" lo escondería de ambos). Pasa, pero marcado
     // como no medido, con el motivo del juez.
-    if (v.decision === "pendiente_revision" && v.hard_pasa === true) {
+    if (v.decision === "pendiente_revision" && v.hard_pasa === true
+        && (exemptHardGate || !hardGateReason(v))) {
       return { reason: null, hard: false, unmeasured: true, unmeasuredReason: v.motivo || "juez no disponible" };
     }
-    if (v.pasa === true) return { reason: null, hard: false };
+    if (v.pasa === true) {
+      // Gate v2: un aprobado/observado viejo sin verificación de
+      // contenido/caption NO publica (cola vieja retenida).
+      if (!exemptHardGate) {
+        const hardReason = hardGateReason(v);
+        if (hardReason) return { reason: hardReason, hard: true };
+      }
+      return { reason: null, hard: false };
+    }
     if (v.decision === "rechazado") {
       const detalle = failedLabels(v);
       const motivo = v.motivo || (detalle ? `fallan: ${detalle}` : "validación final rechazada");
@@ -232,14 +299,14 @@ export function qualityGateForClip(clip: ClipRow): QualityGateCheck {
   if (hasQualityGate(clip)) {
     return { reason: "calidad: veredicto de calidad ilegible (JSON roto)", hard: false };
   }
-  // Clip anterior a B4: sin veredicto. preview_seen=1 ES evidencia
-  // de validación (cerebro tras final_review "aprobado", o humano
-  // que vio el preview): pasa. Sin él, no se publica por ningún
-  // camino desde el refuerzo del validador (2026-11-21): hay que
-  // validar el clip (cerebro, validate_all) o ver el preview.
-  if (clip.preview_seen === 1) return { reason: null, hard: false };
+  // Clip anterior a B4 / sin veredicto. Gate v2 (2026-12-03):
+  // preview_seen=1 ya NO basta para un clip normal (la cola
+  // vieja aprobada por preview dejaba pasar navegador/tráiler):
+  // hace falta la verificación visual de contenido/caption.
+  // Solo «sabías que» (ruta propia) pasa por preview.
+  if (exemptHardGate && clip.preview_seen === 1) return { reason: null, hard: false };
   return {
-    reason: "calidad: sin veredicto de calidad (clip sin validar: validar en el Editor o re-renderizar)",
-    hard: false,
+    reason: "calidad: sin verificación visual de contenido/caption (gate v2): clip retenido hasta revalidar con los gates duros",
+    hard: true,
   };
 }

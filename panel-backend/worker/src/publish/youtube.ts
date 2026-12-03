@@ -174,6 +174,66 @@ export async function refreshAccessToken(creds: YoutubeCreds): Promise<string | 
   return typeof token === "string" ? token : null;
 }
 
+/** Metadata de subida (pura, testeable sin red): snippet con los
+ *  tags REALES del contexto (platform_packages/seo_tags vía
+ *  dispatch), no []. YouTube limita el total de tags a 500
+ *  caracteres: se recorta la lista (máx 15, dedup) hasta caber. */
+export function youtubeUploadMetadata(input: {
+  title: string;
+  caption: string;
+  tags?: readonly string[] | null;
+}): { snippet: YoutubeSnippet; status: { privacyStatus: string; selfDeclaredMadeForKids: boolean } } {
+  const tags: string[] = [];
+  const seen = new Set<string>();
+  let total = 0;
+  for (const raw of input.tags ?? []) {
+    const tag = raw.trim().replace(/^#+/, "").trim().slice(0, 100);
+    if (!tag) continue;
+    const k = tag.toLowerCase();
+    if (seen.has(k)) continue;
+    // Un tag con espacios cuenta 2 extra (comillas) en el límite.
+    const cost = tag.length + (tag.includes(" ") ? 2 : 0) + (tags.length > 0 ? 1 : 0);
+    if (total + cost > 500) continue;
+    seen.add(k);
+    tags.push(tag);
+    total += cost;
+    if (tags.length >= 15) break;
+  }
+  return {
+    snippet: {
+      title: input.title.slice(0, 100),
+      description: input.caption,
+      tags,
+      categoryId: "20",
+    },
+    status: { privacyStatus: "public", selfDeclaredMadeForKids: false },
+  };
+}
+
+/** Portada tras subir (thumbnails.set): best-effort. El vídeo ya
+ *  está publicado cuando esto corre: cualquier fallo (R2 sin el
+ *  objeto, scope sin force-ssl, portada >2 MB de YouTube) se
+ *  traga y la publicación sigue posted. Nunca lanza. */
+async function setYoutubeThumbnail(ctx: PublishContext, env: Env, access: string, videoId: string): Promise<void> {
+  try {
+    if (!ctx.coverR2Key) return;
+    const obj = await env.CLIPS_BUCKET.get(ctx.coverR2Key);
+    if (!obj) return;
+    const bytes = new Uint8Array(await obj.arrayBuffer());
+    if (bytes.length === 0 || bytes.length > 2 * 1024 * 1024) return;
+    const contentType = obj.httpMetadata?.contentType === "image/png" ? "image/png" : "image/jpeg";
+    await httpJson(
+      "POST",
+      `https://www.googleapis.com/upload/youtube/v3/thumbnails/set?videoId=${encodeURIComponent(videoId)}`,
+      { Authorization: `Bearer ${access}`, "Content-Type": contentType },
+      bytes,
+      60_000,
+    );
+  } catch {
+    // La portada es mejora, no condición: posted manda.
+  }
+}
+
 interface YoutubeResume extends ResumeData {
   step: "session" | "upload";
   sessionUrl?: string;
@@ -190,15 +250,7 @@ export async function youtubeStep(ctx: PublishContext, env: Env): Promise<Publis
 
   // Paso 1: crear la sesión resumable.
   if (resume.step !== "upload" || !resume.sessionUrl) {
-    const metadata = {
-      snippet: {
-        title: ctx.job.title.slice(0, 100),
-        description: ctx.job.caption,
-        tags: [],
-        categoryId: "20",
-      },
-      status: { privacyStatus: "public", selfDeclaredMadeForKids: false },
-    };
+    const metadata = youtubeUploadMetadata({ title: ctx.job.title, caption: ctx.job.caption, tags: ctx.tags });
     const r = await httpJson(
       "POST",
       "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status",
@@ -250,6 +302,9 @@ export async function youtubeStep(ctx: PublishContext, env: Env): Promise<Publis
   if (r.status === 200 || r.status === 201) {
     const videoId = r.json.id;
     if (typeof videoId !== "string") return { mode: "error", reason: "YouTube aceptó la subida pero no devolvió video id", retryable: true };
+    // Portada (2026-12-03): thumbnails.set con la imagen de R2 si
+    // el clip la trae. Su fallo NO tumba la publicación ya hecha.
+    await setYoutubeThumbnail(ctx, env, access, videoId);
     return { mode: "posted", platformId: videoId, evidenceUrl: `https://www.youtube.com/shorts/${videoId}` };
   }
   return { mode: "error", reason: `YouTube rechazó el chunk: ${errorMessage(r.json, `HTTP ${r.status}`)}`, retryable: isRetryableStatus(r.status) };
