@@ -418,7 +418,7 @@ function clipRow(over: Row = {}): Row {
     created_at: 1000,
     updated_at: 1000,
     captions: "{}",
-    viral: JSON.stringify({ platforms: { [platform]: { score: 95 } } }),
+    viral: JSON.stringify({ platforms: { [platform]: { score: 95 } }, quality_gate: { decision: "aprobado", pasa: true, fallos: [], motivo: "", gate_version: 2, contenido_principal: "gameplay", influencer_visible: true, gameplay_verificado: true, caption_verificado: true } }),
     seo_overrides: "[]",
     preview_seen: 1,
     archived: 0,
@@ -525,7 +525,7 @@ describe("§4 reserva de cupo: mismo grupo, plan 1", () => {
     seedSettings(db, { resto_plan: 1, resto_max: 1, spacing_hours: 2 });
     seedRunning(db);
     db.seed("clips", clipRow({ id: 1 }));
-    db.seed("clips", clipRow({ id: 2, platforms: JSON.stringify(["tiktok"]), viral: '{"platforms":{"tiktok":{"score":95}}}' }));
+    db.seed("clips", clipRow({ id: 2, platforms: JSON.stringify(["tiktok"]), viral: '{"platforms":{"tiktok":{"score":95}},"quality_gate":{"decision":"aprobado","pasa":true,"fallos":[],"motivo":"","gate_version":2,"contenido_principal":"gameplay","influencer_visible":true,"gameplay_verificado":true,"caption_verificado":true}}' }));
     seedJob(db, { id: 1, clip_id: 1, created_at: 1000 });
     seedJob(db, { id: 2, clip_id: 2, idempotency_key: "k2", r2_key: "clips/sebastian/2/bbb_y.mp4", created_at: 2000 });
     const bucket = new FakeR2();

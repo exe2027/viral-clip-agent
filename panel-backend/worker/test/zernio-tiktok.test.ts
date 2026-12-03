@@ -215,7 +215,7 @@ describe("dispatch por via", () => {
       seo_title: "", seo_description: "", seo_tags: "", thumb_text: "",
       platforms: '["tiktok"]', scheduled_for: null, published_at: null, file_deleted: 0,
       created_at: 1000, updated_at: 1000, captions: "{}",
-      viral: '{"platforms":{"tiktok":{"score":95}}}', seo_overrides: "[]",
+      viral: '{"platforms":{"tiktok":{"score":95}},"quality_gate":{"decision":"aprobado","pasa":true,"fallos":[],"motivo":"","gate_version":2,"contenido_principal":"gameplay","influencer_visible":true,"gameplay_verificado":true,"caption_verificado":true}}', seo_overrides: "[]",
       preview_seen: 1, archived: 0, origin: "vod", publish_states: "{}",
       publish_blocked: 0, needs_human_transcription: 0, subtitles_complete: 1,
       video_r2_key: "clips/clip-7.mp4", game: "GTA VI", language: "es",

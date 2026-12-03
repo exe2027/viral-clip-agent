@@ -854,7 +854,7 @@ describe("separación de colas (regla 2026-11-30 11:43)", () => {
       archived: 0,
       influencer_id: null,
       viral: JSON.stringify({
-        quality_gate: { decision: "aprobado", pasa: true, motivo: "test" },
+        quality_gate: { decision: "aprobado", pasa: true, motivo: "test", gate_version: 2, contenido_principal: "gameplay", influencer_visible: true, gameplay_verificado: true, caption_verificado: true, },
         seo_scores: { tiktok: 90, youtube_shorts: 90 },
       }),
       seo_overrides: "[]",
@@ -1094,7 +1094,7 @@ describe("auto-publicación de sabías que (orden 2026-11-30 13:02)", () => {
       archived: 0,
       influencer_id: null,
       viral: JSON.stringify({
-        quality_gate: { decision: "aprobado", pasa: true, motivo: "test" },
+        quality_gate: { decision: "aprobado", pasa: true, motivo: "test", gate_version: 2, contenido_principal: "gameplay", influencer_visible: true, gameplay_verificado: true, caption_verificado: true, },
         seo_scores: { tiktok: 90, youtube_shorts: 90 },
       }),
       seo_overrides: "[]",

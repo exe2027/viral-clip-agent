@@ -134,7 +134,7 @@ describe("publishGate: freno del rescate", () => {
     // puerta de calidad (sin veredicto frenaría por "sin veredicto").
     const gate = publishGate(
       "youtube_shorts",
-      ctx(clip(JSON.stringify({ rescue: { viral_revisado: 43.5, shouts: 17 }, quality_gate: { decision: "aprobado", pasa: true, fallos: [], motivo: "" } }), 0)),
+      ctx(clip(JSON.stringify({ rescue: { viral_revisado: 43.5, shouts: 17 }, quality_gate: { decision: "aprobado", pasa: true, fallos: [], motivo: "", gate_version: 2, contenido_principal: "gameplay", influencer_visible: true, gameplay_verificado: true, caption_verificado: true } }), 0)),
     );
     expect(gate).toBeNull();
   });

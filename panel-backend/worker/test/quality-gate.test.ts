@@ -43,6 +43,7 @@ function approvedGate(): string {
       pasa: true,
       fallos: [],
       motivo: "",
+      gate_version: 2, contenido_principal: "gameplay", influencer_visible: true, gameplay_verificado: true, caption_verificado: true, 
     },
   });
 }
@@ -395,20 +396,36 @@ describe("qualityGateForClip (puro)", () => {
   test("clip validado (observado, pasa true) → pasa", () => {
     const c = clip({
       viral: JSON.stringify({
-        quality_gate: { decision: "observado", pasa: true, fallos: ["hook"], motivo: "observación" },
+        quality_gate: { decision: "observado", pasa: true, fallos: ["hook"], motivo: "observación", gate_version: 2, contenido_principal: "gameplay", influencer_visible: true, gameplay_verificado: true, caption_verificado: true, },
       }),
     });
     expect(qualityGateForClip(c)).toEqual({ reason: null, hard: false });
   });
-  test("clip sin validar (sin veredicto, preview_seen 0) → frena, blando", () => {
+  test("clip sin validar (sin veredicto, preview_seen 0) → retenido gate v2, duro", () => {
     const c = clip({ viral: '{"platforms":{"youtube_shorts":{"score":95}}}', preview_seen: 0 });
     const q = qualityGateForClip(c);
-    expect(q.reason).toMatch(/calidad: sin veredicto/);
-    expect(q.hard).toBe(false);
+    expect(q.reason).toMatch(/gate v2/);
+    expect(q.hard).toBe(true);
   });
-  test("clip legacy con preview_seen=1 → pasa (evidencia de validación)", () => {
+  test("cola vieja preview_seen=1 sin v2 → retenida (gate 2026-12-03)", () => {
     const c = clip({ viral: '{"platforms":{"youtube_shorts":{"score":95}}}', preview_seen: 1 });
+    const q = qualityGateForClip(c);
+    expect(q.reason).toMatch(/gate v2/);
+    expect(q.hard).toBe(true);
+  });
+  test("aprobado viejo sin v2 → retenido; tráiler y caption sin verificar también", () => {
+    const viejo = clip({ viral: JSON.stringify({ quality_gate: { decision: "aprobado", pasa: true, fallos: [], motivo: "" } }) });
+    expect(qualityGateForClip(viejo).hard).toBe(true);
+    const trailer = clip({ viral: JSON.stringify({ quality_gate: { decision: "aprobado", pasa: true, fallos: [], motivo: "", gate_version: 2, contenido_principal: "trailer", influencer_visible: true, gameplay_verificado: false, caption_verificado: false } }) });
+    expect(qualityGateForClip(trailer).reason).toMatch(/tráiler|trailer/);
+    const caption = clip({ viral: JSON.stringify({ quality_gate: { decision: "aprobado", pasa: true, fallos: [], motivo: "", gate_version: 2, contenido_principal: "gameplay", gameplay_verificado: true, caption_verificado: false } }) });
+    expect(qualityGateForClip(caption).reason).toMatch(/descripción/);
+  });
+  test("sabías que exento del gate v2 por su ruta", () => {
+    const c = clip({ origin: "sabias_que", viral: '{"platforms":{"youtube_shorts":{"score":95}}}', preview_seen: 1 });
     expect(qualityGateForClip(c)).toEqual({ reason: null, hard: false });
+    const normal = clip({ viral: '{"platforms":{"youtube_shorts":{"score":95}}}', preview_seen: 1 });
+    expect(qualityGateForClip(normal, { exemptHardGate: true })).toEqual({ reason: null, hard: false });
   });
   test("clip defectuoso (rechazado) → frena, DURO", () => {
     const c = clip({ viral: rejectedGate() });
@@ -439,18 +456,16 @@ describe("qualityGateForClip (puro)", () => {
     expect(q.unmeasured).toBeUndefined();
     expect(qualityGateUnmeasured(c)).toBeNull();
   });
-  test("P0: pendiente + hard_pasa true → PASA marcado como no medido (fallo abierto del juez)", () => {
+  test("P0: pendiente + hard_pasa sin v2 → retenido (fail-closed 2026-12-03)", () => {
     const c = clip({
       viral: JSON.stringify({
         quality_gate: { decision: "pendiente_revision", pasa: true, hard_pasa: true, fallos: [], motivo: "Gemini no responde: 503" },
       }),
     });
     const q = qualityGateForClip(c);
-    expect(q.reason).toBeNull();
-    expect(q.hard).toBe(false);
-    expect(q.unmeasured).toBe(true);
-    expect(q.unmeasuredReason).toBe("Gemini no responde: 503");
-    expect(qualityGateUnmeasured(c)).toBe("Gemini no responde: 503");
+    expect(q.reason).toMatch(/gate v2/);
+    expect(q.hard).toBe(true);
+    expect(qualityGateUnmeasured(c)).toBeNull();
   });
   test("P0: pendiente + hard_pasa false → frena: la medida determinista tampoco pasó", () => {
     const c = clip({
@@ -467,6 +482,10 @@ describe("qualityGateForClip (puro)", () => {
     const r = parseViralInput({ viral: { quality_gate: { decision: "pendiente_revision", pasa: false, hard_pasa: true, motivo: "x" } } });
     expect(typeof r).not.toBe("string");
     expect((r as { quality_gate?: { hard_pasa?: boolean } }).quality_gate?.hard_pasa).toBe(true);
+    const v2 = parseViralInput({ viral: { quality_gate: { decision: "aprobado", pasa: true, gate_version: 2, contenido_principal: "gameplay", influencer_visible: true, gameplay_verificado: true, caption_verificado: true } } });
+    expect((v2 as { quality_gate?: { gate_version?: number } }).quality_gate?.gate_version).toBe(2);
+    expect((v2 as { quality_gate?: { contenido_principal?: string } }).quality_gate?.contenido_principal).toBe("gameplay");
+    expect((v2 as { quality_gate?: { caption_verificado?: boolean } }).quality_gate?.caption_verificado).toBe(true);
     const bad = parseViralInput({ viral: { quality_gate: { decision: "pendiente_revision", pasa: false, hard_pasa: "sí" } } });
     expect(typeof bad).toBe("string");
     expect(bad as string).toMatch(/hard_pasa/);
@@ -541,11 +560,11 @@ describe("viral.plantilla (spec rubius sin webcam, db.ts)", () => {
 describe("publishGate + calidad B4", () => {
   test("clip sin validar → frena en automático", () => {
     const c = clip({ viral: '{"platforms":{"youtube_shorts":{"score":95}}}', preview_seen: 0 });
-    expect(publishGate("youtube_shorts", gateCtx({ clip: c }))).toMatch(/calidad: sin veredicto/);
+    expect(publishGate("youtube_shorts", gateCtx({ clip: c }))).toMatch(/gate v2/);
   });
   test("clip sin validar → FRENA TAMBIÉN a mano (refuerzo del validador, 2026-11-21: sin veredicto no publica por ningún camino)", () => {
     const c = clip({ viral: '{"platforms":{"youtube_shorts":{"score":95}}}', preview_seen: 0 });
-    expect(publishGate("youtube_shorts", gateCtx({ clip: c, manual: true }))).toMatch(/calidad: sin veredicto/);
+    expect(publishGate("youtube_shorts", gateCtx({ clip: c, manual: true }))).toMatch(/gate v2/);
   });
   test("clip defectuoso → frena TAMBIÉN a mano", () => {
     const c = clip({ viral: rejectedGate() });
@@ -568,7 +587,7 @@ describe("tryEnqueueClipPublish + auto-enqueue B4 (D1 falso)", () => {
     try {
       const r = await tryEnqueueClipPublish(makeEnv(db), TENANT, db.rows("clips")[0] as unknown as ClipRow, { actor: "worker", logToWorkerEvents: true });
       expect(r.jobs).toEqual([]);
-      expect(r.blocked.join(" ")).toMatch(/calidad: sin veredicto/);
+      expect(r.blocked.join(" ")).toMatch(/gate v2/);
       expect(db.rows("jobs")).toEqual([]);
     } finally {
       restore();
@@ -593,7 +612,7 @@ describe("tryEnqueueClipPublish + auto-enqueue B4 (D1 falso)", () => {
     seedClip(db, clip({ id: 12, viral: '{"platforms":{"youtube_shorts":{"score":95}}}', preview_seen: 0 }));
     const r = await tryEnqueueClipPublish(makeEnv(db), TENANT, db.rows("clips")[0] as unknown as ClipRow, { manual: true });
     expect(r.jobs).toEqual([]);
-    expect(r.blocked.join(" ")).toMatch(/calidad: sin veredicto/);
+    expect(r.blocked.join(" ")).toMatch(/gate v2/);
     expect(db.rows("jobs")).toEqual([]);
   });
 
@@ -651,11 +670,10 @@ describe("tryEnqueueClipPublish + auto-enqueue B4 (D1 falso)", () => {
       const r = await autoEnqueueTopClips(makeEnv(db), TENANT);
       expect(r.enabled).toBe(true);
       expect(r.enqueued).toBe(1);
-      // B4.1 (spec 2026-11-27): el rechazado (clip 22) ya NO
-      // cuenta como bloqueado por calidad — se salta antes de
-      // evaluar, sin evento ni intento A4. Solo el sin veredicto
-      // (clip 21) frena por calidad en el gate.
-      expect((r.qualityBlocked ?? 0)).toBeGreaterThanOrEqual(1);
+      // Gate v2 (2026-12-03): rechazado (22) y sin verificación
+      // v2 (21) se saltan antes de evaluar, sin consumir escaneo
+      // ni intento A4; solo el validado v2 (20) encola.
+      expect((r.qualityBlocked ?? 0)).toBe(0);
       const jobClipIds = db.rows("jobs").map((j) => j.clip_id);
       expect(jobClipIds).toEqual([20]);
     } finally {

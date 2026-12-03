@@ -368,7 +368,7 @@ function validClipBody(over: Record<string, unknown> = {}): Record<string, unkno
 function approvedViral(): string {
   return JSON.stringify({
     platforms: { youtube_shorts: { score: 95 } },
-    quality_gate: { decision: "aprobado", pasa: true, fallos: [], motivo: "" },
+    quality_gate: { decision: "aprobado", pasa: true, fallos: [], motivo: "", gate_version: 2, contenido_principal: "gameplay", influencer_visible: true, gameplay_verificado: true, caption_verificado: true },
   });
 }
 
