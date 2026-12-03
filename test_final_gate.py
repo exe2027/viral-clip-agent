@@ -273,7 +273,11 @@ def _make_srt(path, dur=6):
 def _gemini_ok(parts):
     """Juez Gemini que aprueba todo (mock)."""
     criterios = {c: {"score": 9.0, "motivo": "bien"} for c in fr.CRITERIA}
-    return json.dumps({"criterios": criterios, "fallos": [],
+    return json.dumps({"clasificacion": {"contenido_principal": "gameplay",
+                          "influencer_visible": True,
+                          "gameplay_verificado": True,
+                          "caption_fiel": True,
+                          "afirmaciones_no_verificadas": []}, "criterios": criterios, "fallos": [],
                        "resumen": "todo bien"})
 
 
@@ -282,7 +286,11 @@ def _gemini_rechaza(criterio, score=2.0):
         criterios = {c: {"score": 9.0, "motivo": "bien"}
                      for c in fr.CRITERIA}
         criterios[criterio] = {"score": score, "motivo": "mal"}
-        return json.dumps({"criterios": criterios,
+        return json.dumps({"clasificacion": {"contenido_principal": "gameplay",
+                          "influencer_visible": True,
+                          "gameplay_verificado": True,
+                          "caption_fiel": True,
+                          "afirmaciones_no_verificadas": []}, "criterios": criterios,
                            "fallos": [criterio],
                            "resumen": f"malo: {criterio}"})
     return _fn
@@ -592,8 +600,9 @@ class TestValidateFinalClip(_SrtCase):
         self.assertTrue(res["needs_rerender"])
 
     def test_sin_gemini_queda_pendiente_sin_rerender(self):
-        # Sin GEMINI_API_KEY, el juez queda pendiente: se encola
-        # sin marcar (freno para humano), no se re-hace.
+        # Sin GEMINI_API_KEY, el juez queda pendiente y el gate
+        # duro v2 retiene (fail-closed: sin clasificación visual
+        # no hay contenido/caption verificados), sin re-render.
         # (get_api_key vive en clipagent.vision; final_review lo
         # importa dentro de review_final_clip.)
         with mock.patch("clipagent.vision.get_api_key",
@@ -602,7 +611,9 @@ class TestValidateFinalClip(_SrtCase):
                                  gemini_fn=None)
         self.assertEqual(res["decision"], "pendiente_revision")
         self.assertFalse(res["needs_rerender"])
-        self.assertTrue(res["hard_pasa"])
+        self.assertFalse(res["hard_pasa"])
+        self.assertIn("contenido_gameplay", res["hard_gate_fallos"])
+        self.assertIn("caption_fiel", res["hard_gate_fallos"])
 
 
 class TestConfigUnSoloSitio(unittest.TestCase):

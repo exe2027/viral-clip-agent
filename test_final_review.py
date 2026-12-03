@@ -32,6 +32,11 @@ def _gemini_ok(**overrides):
         criterios[name] = {"score": score, "motivo": "mal"}
     fallos = [n for n, c in criterios.items() if c["score"] < 5]
     return json.dumps({
+        "clasificacion": {"contenido_principal": "gameplay",
+                          "influencer_visible": True,
+                          "gameplay_verificado": True,
+                          "caption_fiel": True,
+                          "afirmaciones_no_verificadas": []},
         "criterios": criterios,
         "fallos": fallos,
         "pasa": not fallos,
