@@ -357,6 +357,39 @@ def run(bridge, cfg=None, limit=MAX_CLIPS_PER_RUN, workdir=None,
     return summary
 
 
+PIGGYBACK_LIMIT = 5
+
+
+def run_piggyback(limit=PIGGYBACK_LIMIT):
+    """Revalidación enganchada a una corrida del cerebro que YA
+    corre (2026-12-03): el workflow cerebro-revalidate.yml local
+    no se puede subir por el conector (403, permiso workflows),
+    así que la revalidación no puede depender de actualizarlo.
+    El cerebro diario (panel-daily/panel-start, workflow ya en
+    GitHub) ejecuta `clipagent worker --once`; al terminar, esta
+    pasada acotada revalida hasta `limit` clips sin gate v2 con
+    la misma sesión del panel de la corrida. El dispatch
+    panel-revalidate del Worker (cada 6 h) sigue como vía extra
+    con la versión del workflow que ya está en GitHub, que corre
+    este mismo código desde main. Nunca levanta: sin panel o con
+    AVC_REVALIDATE_PIGGYBACK=0 devuelve None y el cerebro sigue.
+    Fail-closed por clip: sin verificación v2 el clip queda
+    retenido por publishGate, nunca se publica por esta vía."""
+    if os.environ.get("AVC_REVALIDATE_PIGGYBACK") == "0":
+        return None
+    try:
+        bridge = PanelBridge.from_env()
+        if bridge is None:
+            return None
+        from .config import load_config
+        cfg = load_config()
+        with tempfile.TemporaryDirectory(
+                prefix="revalidate-piggyback-") as workdir:
+            return run(bridge, cfg=cfg, limit=limit, workdir=workdir)
+    except Exception as exc:  # noqa: BLE001 - nunca tumba el cerebro
+        return {"error": str(exc)}
+
+
 def main(argv=None):
     """CLI: python -m clipagent.revalidate_pending [--limit N]
     [--dry-run]. La sesión del panel sale de `panel_credentials`

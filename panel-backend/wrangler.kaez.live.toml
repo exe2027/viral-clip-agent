@@ -82,4 +82,4 @@ CLIP_PUBLIC_BASE_URL = "https://pub-5f09f432fcae41dcb9e4d114ce8ff987.r2.dev"
 # la URL debe apuntar a este Worker, no al hardcodeado de r2.ts
 # (avc/sebastian). Sin esta var, Instagram de kaez fallaba siempre
 # con "video no procesable" (3 contenedores, 2026-11-22).
-WORKER_PUBLIC_URL = "https://avc-kaez.clipsultravirales768.workers.dev"
+WORKER_PUBLIC_URL = "https://avc-kaez.vikingosfoodspa.workers.dev"

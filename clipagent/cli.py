@@ -3,6 +3,7 @@ Fase 5 lo completa con start/stop/status/add/queue/worker/watch/
 publish). Uso: python -m clipagent <comando> [opciones].
 """
 import argparse
+import json
 import os
 import sys
 
@@ -306,7 +307,21 @@ def main(argv=None):
         argv += ["--top-n", str(args.top_n)]
         if args.timeout is not None:
             argv += ["--timeout", str(args.timeout)]
-        return _worker.main(argv)
+        rc = _worker.main(argv)
+        if args.once:
+            # Revalidación de la cola vieja enganchada al cerebro
+            # diario (2026-12-03): tanda acotada sin depender de
+            # actualizar cerebro-revalidate.yml (403 workflows).
+            # Nunca cambia el resultado del worker.
+            try:
+                from .revalidate_pending import run_piggyback
+                summary = run_piggyback()
+                if summary is not None:
+                    print("revalidación (piggyback): "
+                          + json.dumps(summary, ensure_ascii=False))
+            except Exception as exc:  # noqa: BLE001
+                print(f"revalidación (piggyback) falló: {exc}")
+        return rc
     if args.command == "watch":
         import watcher as _watcher
         argv = []
