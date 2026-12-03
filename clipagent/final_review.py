@@ -97,7 +97,31 @@ CRITERIA = (
     "momento_comprensible",
     "subtitulos_coherentes",
     "plantilla",
+    # Gates duros 2026-12-03 (opción a del usuario): el contenido
+    # principal debe ser gameplay real y título+descripción deben
+    # ser fieles a fotogramas+transcripción. NO están en
+    # observación: un navegador/tráiler o un caption inventado
+    # retiene el clip aunque el resto de criterios subjetivos
+    # siga en modo observación.
+    "contenido_gameplay",
+    "caption_fiel",
 )
+
+# Criterios Gemini que bloquean SIEMPRE (fuera de observación).
+HARD_GEMINI_CRITERIA = frozenset(("contenido_gameplay", "caption_fiel"))
+
+# Versión del gate visual+caption. El Worker exige >= esta versión
+# para clips normales: la cola vieja sin ella queda retenida.
+HARD_GATE_VERSION = 2
+
+CONTENT_CLASSES = (
+    "gameplay", "trailer", "navegador", "escritorio",
+    "just_chatting", "otro",
+)
+# Contenido principal que NUNCA es un clip normal publicable,
+# aunque haya webcam (split con tráiler abajo = retenido).
+BLOCKED_CONTENT_CLASSES = frozenset(
+    ("trailer", "navegador", "escritorio", "just_chatting", "otro"))
 
 CRITERIA_ES = {
     "webcam_visible": "webcam visible",
@@ -107,6 +131,8 @@ CRITERIA_ES = {
     "momento_comprensible": "momento comprensible",
     "subtitulos_coherentes": "subtítulos coherentes",
     "plantilla": "plantilla",
+    "contenido_gameplay": "contenido gameplay real",
+    "caption_fiel": "título/descripción fieles al vídeo",
 }
 
 # Tamaño de fotograma (1080x1920). La GEOMETRÍA de cada receta
@@ -189,11 +215,22 @@ RECIPE_TEXT = {
 }
 
 FINAL_REVIEW_PROMPT = """Eres el validador final de un canal de clips de GTA 6 en español. Te paso 4 fotogramas REALES del vídeo final ya renderizado, en orden: 1 = inicio, 2 = payoff (el momento), 3 = reacción, 4 = final. El layout es vertical 9:16, en este orden exacto de arriba a abajo: {receta} El título es: {title}
+La descripción que se publicará es: {description}
 
 La webcam puede ser un avatar animado o VTuber (dibujo, sin cara humana): si se ve el avatar en la zona de cámara, webcam_visible puntúa alto, no cero.
 
 La transcripción de lo que se dice en el clip es:
 {transcript}
+
+CLASIFICACIÓN DURA DE CONTENIDO (gate 2026-12-03): clasifica el contenido PRINCIPAL que se ve en los fotogramas, no la categoría del directo ni lo que diga el título:
+- "gameplay": se ve gameplay real jugable del juego (personaje/vehículo controlado, HUD/minimapa o acción de partida). Solo esto es un clip normal publicable.
+- "trailer": cinemática/tráiler del juego (escenas de tráiler, diálogos de personajes del tráiler, planos cinematográficos sin control del jugador), aunque haya webcam arriba.
+- "navegador": navegador web, X/Twitter, YouTube, TikTok, pestañas, marcadores o barra de tareas visibles como contenido principal.
+- "escritorio": escritorio, explorador de archivos, ajustes u otra app de PC como contenido principal.
+- "just_chatting": solo cara/fondo del streamer hablando, sin gameplay principal visible.
+- "otro": cualquier otra cosa o no se distingue.
+Si dudas entre gameplay y tráiler/navegador, elige la clase NO gameplay: ante la duda se retiene, no se publica.
+"influencer_visible": true solo si se ve la cara/avatar del influencer en los fotogramas. "gameplay_verificado": true solo si el contenido principal es gameplay real según la definición de arriba. "caption_fiel": true solo si TODO lo que afirman título y descripción se ve en los fotogramas o se dice en la transcripción; si afirman una acción, objeto o lugar que no se ve ni se dice (p. ej. un choque, un robo, una tienda), es false y lista esas afirmaciones en "afirmaciones_no_verificadas".
 
 Puntúa cada criterio de 0 a 10 (un decimal, sé exigente: un 5 es mediocre, un 8 es muy bueno, un 10 es excepcional) y explica cada nota en una frase corta:
 - webcam_visible: se ve la webcam del streamer en la zona de cámara de la receta, con su cara visible (o su avatar, si es VTuber), sin que el gameplay invada esa zona ni que la zona quede negra o vacía.
@@ -203,11 +240,13 @@ Puntúa cada criterio de 0 a 10 (un decimal, sé exigente: un 5 es mediocre, un 
 - momento_comprensible: se entiende qué pasa en el clip sin conocer el contexto del directo (se ve la jugada o la reacción que promete el título).
 - subtitulos_coherentes: lo que dicen los subtítulos quemados coincide con la transcripción (no inventan palabras ni frases que nadie dijo).
 - plantilla: {plantilla_desc}
+- contenido_gameplay: el contenido principal es gameplay real jugable (10) y no tráiler, navegador, escritorio ni just chatting (0 si es cualquiera de esos, aunque haya webcam).
+- caption_fiel: título y descripción solo afirman lo que se ve en los fotogramas o se dice en la transcripción (0 si afirman algo no visible/no dicho).
 
 En "fallos" lista SOLO los criterios con nota menor de 5 (los que frenan el clip). "pasa" es true solo si ningún criterio tiene menos de 5.
 
 Responde SOLO con este JSON (sin texto fuera):
-{{"criterios": {{"webcam_visible": {{"score": 0.0, "motivo": "..."}}, "titulo_legible": {{"score": 0.0, "motivo": "..."}}, "subtitulos_ok": {{"score": 0.0, "motivo": "..."}}, "sin_barras_negras": {{"score": 0.0, "motivo": "..."}}, "momento_comprensible": {{"score": 0.0, "motivo": "..."}}, "subtitulos_coherentes": {{"score": 0.0, "motivo": "..."}}, "plantilla": {{"score": 0.0, "motivo": "..."}}}}, "fallos": [], "pasa": true, "resumen": "una frase corta en español"}}
+{{"criterios": {{"webcam_visible": {{"score": 0.0, "motivo": "..."}}, "titulo_legible": {{"score": 0.0, "motivo": "..."}}, "subtitulos_ok": {{"score": 0.0, "motivo": "..."}}, "sin_barras_negras": {{"score": 0.0, "motivo": "..."}}, "momento_comprensible": {{"score": 0.0, "motivo": "..."}}, "subtitulos_coherentes": {{"score": 0.0, "motivo": "..."}}, "plantilla": {{"score": 0.0, "motivo": "..."}}, "contenido_gameplay": {{"score": 0.0, "motivo": "..."}}, "caption_fiel": {{"score": 0.0, "motivo": "..."}}}}, "clasificacion": {{"contenido_principal": "gameplay|trailer|navegador|escritorio|just_chatting|otro", "influencer_visible": true, "gameplay_verificado": true, "caption_fiel": true, "afirmaciones_no_verificadas": []}}, "fallos": [], "pasa": true, "resumen": "una frase corta en español"}}
 """
 
 
@@ -266,6 +305,67 @@ def _parse_final_review(text):
             raise ValueError(f"Gemini con fallo desconocido {f!r}")
     resumen = str(data.get("resumen") or "").strip()
     return scores, motivos, fallos, resumen
+
+
+def _parse_clasificacion(text):
+    """Clasificación dura de contenido del juez (gate 2026-12-03).
+
+    Devuelve dict normalizado o None si falta/es inválida: sin
+    clasificación no hay verificación visual y el clip queda
+    retenido (fail-closed), nunca aprobado por omisión."""
+    data = _extract_json(text)
+    if data is None:
+        return None
+    raw = data.get("clasificacion")
+    if not isinstance(raw, dict):
+        return None
+    contenido = str(raw.get("contenido_principal") or "").strip().lower()
+    if contenido not in CONTENT_CLASSES:
+        return None
+    for key in ("influencer_visible", "gameplay_verificado",
+                "caption_fiel"):
+        if not isinstance(raw.get(key), bool):
+            return None
+    afirmaciones = raw.get("afirmaciones_no_verificadas") or []
+    if not isinstance(afirmaciones, list):
+        afirmaciones = [str(afirmaciones)]
+    return {
+        "contenido_principal": contenido,
+        "influencer_visible": raw["influencer_visible"],
+        "gameplay_verificado": raw["gameplay_verificado"],
+        "caption_fiel": raw["caption_fiel"],
+        "afirmaciones_no_verificadas": [
+            str(a) for a in afirmaciones if str(a).strip()],
+    }
+
+
+def hard_gate_failures(clasificacion, scores=None, min_score=None):
+    """Fallos duros de contenido/caption (gate 2026-12-03).
+
+    Devuelve lista de criterios duros que fallan. Reglas:
+    - contenido principal != gameplay (tráiler/navegador/
+      escritorio/just chatting/otro) retiene, haya webcam o no.
+    - sin gameplay verificado retiene (sin cara y sin gameplay
+      verificado es el caso navegador/tráiler sin influencer).
+    - caption no fiel retiene.
+    - scores duros bajo el mínimo también retienen aunque la
+      clasificación diga lo contrario (el código manda)."""
+    threshold = MIN_SCORE if min_score is None else float(min_score)
+    scores = scores or {}
+    fallos = []
+    clas = clasificacion or {}
+    contenido_ok = (
+        clas.get("contenido_principal") == "gameplay"
+        and clas.get("gameplay_verificado") is True
+        and (clas.get("influencer_visible") is True
+             or clas.get("gameplay_verificado") is True))
+    if not contenido_ok or scores.get(
+            "contenido_gameplay", threshold) < threshold:
+        fallos.append("contenido_gameplay")
+    if clas.get("caption_fiel") is not True or scores.get(
+            "caption_fiel", threshold) < threshold:
+        fallos.append("caption_fiel")
+    return fallos
 
 
 def _decide(scores, fallos, min_score=None):
@@ -400,6 +500,9 @@ def _pending(motivo, frames_n=0, model=MODEL_DEFAULT):
         "model": model,
         "transcript_words": 0,
         "juez_disponible": False,
+        "gate_version": HARD_GATE_VERSION,
+        "clasificacion": None,
+        "hard_gate_fallos": ["contenido_gameplay", "caption_fiel"],
     }
 
 
@@ -1880,7 +1983,8 @@ def find_facecam_box_in_source(segment_path, duration, cfg=None):
 
 def review_final_clip(clip_path, title, transcript_text="",
                       out_dir=None, gemini_fn=None, model=None,
-                      min_score=None, template_name="rubius"):
+                      min_score=None, template_name="rubius",
+                      description=""):
     """Valida el MP4 final con Gemini. Nunca lanza excepción.
 
     ``gemini_fn``: callable(parts) -> texto, inyectable en tests;
@@ -1909,6 +2013,8 @@ def review_final_clip(clip_path, title, transcript_text="",
         RECIPE_TEXT["rubius"])
     prompt = FINAL_REVIEW_PROMPT.format(
         title=title or "(sin título)",
+        description=(description or "").strip()[:1000]
+        or "(sin descripción)",
         transcript=transcript_text[:2000] if transcript_text
         else "(sin transcripción en disco)",
         receta=receta, plantilla_desc=plantilla_desc)
@@ -1935,8 +2041,40 @@ def review_final_clip(clip_path, title, transcript_text="",
     except ValueError as exc:
         return _pending(f"respuesta de Gemini sin JSON válido: {exc}",
                         frames_n=len(frames), model=model)
-    fallos_reales = _decide(scores, fallos, min_score=min_score)
+    clasificacion = _parse_clasificacion(text)
+    if clasificacion is None:
+        # Gate duro 2026-12-03: sin clasificación de contenido no
+        # hay verificación visual; fail-closed (retenido), nunca
+        # aprobado por omisión como pasaba con navegador/tráiler.
+        return _pending(
+            "gate visual inconcluso: Gemini sin clasificación de "
+            "contenido válida (contenido/caption sin verificar)",
+            frames_n=len(frames), model=model)
+    hard_fallos = hard_gate_failures(
+        clasificacion, scores, min_score=min_score)
+    fallos_reales = sorted(set(
+        _decide(scores, fallos, min_score=min_score)) | set(hard_fallos))
     pasa = not fallos_reales
+    motivo = ""
+    if not pasa:
+        motivo = "validación final: " + ", ".join(
+            f"{CRITERIA_ES[c]} ({scores[c]:.1f})"
+            for c in fallos_reales)
+        if hard_fallos:
+            detalle = (
+                f"contenido principal: "
+                f"{clasificacion['contenido_principal']}, "
+                f"influencer visible: "
+                f"{clasificacion['influencer_visible']}, "
+                f"gameplay verificado: "
+                f"{clasificacion['gameplay_verificado']}, "
+                f"caption fiel: {clasificacion['caption_fiel']}")
+            afirmaciones = clasificacion.get(
+                "afirmaciones_no_verificadas") or []
+            if afirmaciones:
+                detalle += ("; afirmaciones no verificadas: "
+                            + "; ".join(afirmaciones))
+            motivo += f" — gate duro ({detalle})"
     return {
         "decision": "aprobado" if pasa else "rechazado",
         "pasa": pasa,
@@ -1944,20 +2082,25 @@ def review_final_clip(clip_path, title, transcript_text="",
         "scores": scores,
         "motivos": motivos,
         "fallos": fallos_reales,
-        "motivo": "" if pasa else (
-            "validación final: " + ", ".join(
-                f"{CRITERIA_ES[c]} ({scores[c]:.1f})"
-                for c in fallos_reales)),
+        "motivo": motivo,
         "resumen": resumen,
         "frames_n": len(frames),
         "model": model,
         "transcript_words": len(transcript_text.split()),
+        "gate_version": HARD_GATE_VERSION,
+        "clasificacion": clasificacion,
+        "hard_gate_fallos": hard_fallos,
+        "contenido_principal": clasificacion["contenido_principal"],
+        "influencer_visible": clasificacion["influencer_visible"],
+        "gameplay_verificado": clasificacion["gameplay_verificado"],
+        "caption_verificado": clasificacion["caption_fiel"],
     }
 
 
 def maybe_review_final_clip(clip_path, title, transcript_text="",
                             out_dir=None, cfg=None, gemini_fn=None,
-                            model=None, template_name="rubius"):
+                            model=None, template_name="rubius",
+                            description=""):
     """Enganche de los flujos: si está apagada, no valida nada.
 
     Devuelve ``decision == "desactivada"`` (sin veredicto) cuando
@@ -1985,15 +2128,22 @@ def maybe_review_final_clip(clip_path, title, transcript_text="",
             "model": model or MODEL_DEFAULT,
             "transcript_words": len((transcript_text or "").split()),
             "observe_only": final_review_observe_only(cfg),
+            "gate_version": HARD_GATE_VERSION,
+            "clasificacion": None,
+            "hard_gate_fallos": ["contenido_gameplay", "caption_fiel"],
         }
     result = review_final_clip(
         clip_path, title, transcript_text=transcript_text,
         out_dir=out_dir, gemini_fn=gemini_fn, model=model,
-        template_name=template_name)
+        template_name=template_name, description=description)
     observe = final_review_observe_only(cfg)
     result = dict(result)
     result["observe_only"] = observe
-    if observe and result.get("decision") == "rechazado":
+    # Gate duro 2026-12-03: contenido/caption NO están en
+    # observación. Un rechazado con hard_gate_fallos se queda
+    # rechazado aunque observe_only siga activo para lo subjetivo.
+    if (observe and result.get("decision") == "rechazado"
+            and not result.get("hard_gate_fallos")):
         fallos = result.get("fallos") or []
         scores = result.get("scores") or {}
         detalle = result.get("motivo") or ", ".join(
@@ -2389,7 +2539,7 @@ def validate_final_clip(clip_path, title, transcript_text="",
                         gemini_fn=None, model=None, plantilla=None,
                         facecrop_fn=None, edge_fn=None, yunet_fn=None,
                         layout_fn=None,
-                        sfx_events=None, avatar=False):
+                        sfx_events=None, avatar=False, description=""):
     """Validador final DEFINITIVO (2026-11-19): puerta dura de cara
     + plantilla sobre el VÍDEO FINAL RENDERIZADO.
 
@@ -2489,6 +2639,8 @@ def validate_final_clip(clip_path, title, transcript_text="",
             "transcript_words": len((transcript_text or "").split()),
             "observe_only": bool(vcfg["observe_only"]),
             "face": None, "layout": None, "template": None, "gemini": None,
+            "gate_version": HARD_GATE_VERSION, "clasificacion": None,
+            "hard_gate_fallos": ["contenido_gameplay", "caption_fiel"],
         }
     template_name, recipe = resolve_template(vcfg, plantilla)
     out_dir = out_dir or os.path.join(
@@ -2513,6 +2665,8 @@ def validate_final_clip(clip_path, title, transcript_text="",
             "transcript_words": len((transcript_text or "").split()),
             "observe_only": bool(vcfg["observe_only"]),
             "face": None, "layout": None, "template": None, "gemini": None,
+            "gate_version": HARD_GATE_VERSION, "clasificacion": None,
+            "hard_gate_fallos": ["contenido_gameplay", "caption_fiel"],
         }
     try:
         frames = extract_gate_frames(
@@ -2540,6 +2694,8 @@ def validate_final_clip(clip_path, title, transcript_text="",
             "transcript_words": len((transcript_text or "").split()),
             "observe_only": bool(vcfg["observe_only"]),
             "face": None, "layout": None, "template": None, "gemini": None,
+            "gate_version": HARD_GATE_VERSION, "clasificacion": None,
+            "hard_gate_fallos": ["contenido_gameplay", "caption_fiel"],
         }
     # §6.3: sin_webcam por plantilla — no hay cara que medir: el
     # centinela pasa=True (NUNCA None: `if not face.get("pasa")`
@@ -2602,7 +2758,7 @@ def validate_final_clip(clip_path, title, transcript_text="",
         clip_path, title, transcript_text=transcript_text,
         out_dir=out_dir, gemini_fn=gemini_fn, model=model,
         min_score=float(vcfg["min_score"]),
-        template_name=template_name)
+        template_name=template_name, description=description)
     overridden = []
     hard_failures = []
     if not face.get("pasa"):
@@ -2660,23 +2816,49 @@ def validate_final_clip(clip_path, title, transcript_text="",
                 "plantilla: Gemini "
                 f"{gemini['scores'].get('plantilla'):.1f} "
                 "pero montaje y fuente verificados en píxeles")
+    # Gate duro 2026-12-03: contenido/caption bloquean siempre,
+    # fuera de observación, y forman parte de hard_pasa (sin
+    # clasificación verificada no hay fallo abierto del juez).
+    hard_gate_fallos = list(gemini.get("hard_gate_fallos") or [])
+    if gemini.get("decision") == "pendiente_revision":
+        # Sin juez no hay clasificación: inconcluso = retenido.
+        hard_gate_fallos = ["contenido_gameplay", "caption_fiel"]
+    for fallo in hard_gate_fallos:
+        nombre = ("contenido" if fallo == "contenido_gameplay"
+                  else "caption")
+        if nombre not in hard_failures:
+            hard_failures.append(nombre)
+    if hard_gate_fallos:
+        hard_pasa = False
     if gemini.get("decision") == "rechazado" and not gemini_fallos:
         gemini_decision = "observado"
     elif gemini.get("decision") == "rechazado":
-        if vcfg["observe_only"] and not vcfg["gemini_hard"]:
+        if hard_gate_fallos:
+            gemini_decision = "rechazado"
+        elif vcfg["observe_only"] and not vcfg["gemini_hard"]:
             gemini_decision = "observado"
         else:
             gemini_decision = "rechazado"
     else:
         gemini_decision = gemini.get("decision")
-    if not hard_pasa:
+    deterministic_failures = [
+        f for f in hard_failures
+        if f in ("cara", "layout", "plantilla")]
+    if not hard_pasa and (deterministic_failures
+                          or gemini_decision != "pendiente_revision"):
         decision = "rechazado"
         pasa = False
-        needs_rerender = True
+        # Re-renderizar no arregla un tráiler/navegador ni un
+        # caption inventado: solo cara/layout/plantilla disparan
+        # re-render. Contenido/caption = retenido con motivo.
+        needs_rerender = bool(deterministic_failures)
         rerender_reason = "; ".join(
             m for m in (face.get("motivo") or "",
                         layout.get("motivo") or "",
                         template.get("motivo") or "") if m)
+        if hard_gate_fallos and gemini.get("motivo"):
+            rerender_reason = "; ".join(
+                m for m in (rerender_reason, gemini["motivo"]) if m)
         if not rerender_reason:
             rerender_reason = "puerta dura: " + ", ".join(hard_failures)
     elif gemini_decision == "rechazado":
@@ -2728,6 +2910,13 @@ def validate_final_clip(clip_path, title, transcript_text="",
         "transcript_words": len((transcript_text or "").split()),
         "observe_only": bool(vcfg["observe_only"]),
         "overridden": overridden,
+        "gate_version": HARD_GATE_VERSION,
+        "clasificacion": gemini.get("clasificacion"),
+        "hard_gate_fallos": hard_gate_fallos,
+        "contenido_principal": gemini.get("contenido_principal"),
+        "influencer_visible": gemini.get("influencer_visible"),
+        "gameplay_verificado": gemini.get("gameplay_verificado"),
+        "caption_verificado": gemini.get("caption_verificado"),
         "face": face,
         "layout": layout,
         "template": template,

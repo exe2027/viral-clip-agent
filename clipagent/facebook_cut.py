@@ -546,14 +546,15 @@ def _default_render(seg_path, clip_path, duration, cfg,
 
 
 def _default_validate(clip_path, title, transcript_txt, cfg,
-                      plantilla=None, avatar=False):
+                      plantilla=None, avatar=False, description=""):
     """Validación por defecto: plantilla decidida (§2.1); sin ella
     el validador usa el default de config.yaml (rubius). ``avatar``
     viaja a validate_final_clip (§4.3.2)."""
     from .final_review import validate_final_clip
 
     return validate_final_clip(
-        clip_path, title, transcript_text=transcript_txt,
+        clip_path, title, description=description,
+        transcript_text=transcript_txt,
         srt_path="", cfg=cfg or {}, plantilla=plantilla,
         avatar=avatar)
 
@@ -710,6 +711,7 @@ def run_facebook_clips(reel_url, out_dir, top_n=2, lang="es",
     # regresión silenciosa).
     _validate_kw_plantilla = _acepta_kw(validate, "plantilla")
     _validate_kw_avatar = _acepta_kw(validate, "avatar")
+    _validate_kw_description = _acepta_kw(validate, "description")
     titles = titles_fn or build_facebook_package
     layout_detect = layout_fn or _default_layout
 
@@ -1057,16 +1059,22 @@ def run_facebook_clips(reel_url, out_dir, top_n=2, lang="es",
                 _vkw["plantilla"] = plantilla
             if _validate_kw_avatar:
                 _vkw["avatar"] = avatar
+            if _validate_kw_description:
+                _vkw["description"] = (
+                    viral.get("description")
+                    or viral.get("description_first_2_lines") or "")
             verdict = validate(clip_path, title, seg_text, cfg,
                                **_vkw)
         except Exception:  # noqa: BLE001 - sin veredicto, pendiente
             verdict = {"decision": "pendiente_revision"}
-        if (verdict or {}).get("decision") == "rechazado":
+        if ((verdict or {}).get("decision")
+                not in ("aprobado", "observado")
+                or (verdict or {}).get("hard_gate_fallos")):
             _log(f"clip {idx}: validación final rechazado "
                  f"({(verdict or {}).get('motivo') or ''}); "
                  "revisión humana, no se guarda")
             manifest["descartados"].append({
-                "reason": "validación final: "
+                "reason": "gate duro: "
                           f"{(verdict or {}).get('motivo') or ''}",
                 "start": start, "vod_id": reel_id})
             continue

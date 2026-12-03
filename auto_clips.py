@@ -1300,13 +1300,29 @@ def main() -> int:
                     "hype": prev_entry.get("hype", 0)})
                 write_manifest_atomic(out_dir, manifest)
                 continue
-        clip_start = max(0, peak_ts - args.pre_roll)
-        # Corte variable: objetivo target_dur (30 s); el corte preciso
-        # lo ajusta dentro de [min_dur, max_dur]. El segmento cubre
-        # pre-roll + max(target, max_dur) para tener margen.
-        clip_dur = target_dur
+        # Ventana VARIABLE (regla 2026-11-30, cableada en VOD
+        # 2026-12-03): [pico-20, pico+hasta 40], fin al acabarse
+        # el hype de chat. Antes esta ruta cortaba target fijo
+        # 40 s y todos los clips salían de 40,0 s exactos.
+        from clipagent.clip_window import (
+            clip_window_for_peak, hype_end_from_chat)
+        hype_end_abs = None
+        if not audio_peaks:
+            try:
+                hype_end_abs = hype_end_from_chat(
+                    scores, detail, peak_ts)
+            except Exception:  # noqa: BLE001 - sin hype, frase/tope
+                hype_end_abs = None
+        clip_window = clip_window_for_peak(
+            peak_ts, hype_end_ts=hype_end_abs,
+            available_until=duration or None,
+            pre_s=args.pre_roll)
+        clip_start = clip_window["start"]
+        clip_dur = clip_window["duration"]
+        if args.duration:
+            clip_dur = float(args.duration)
         if duration and clip_start + clip_dur > duration:
-            clip_dur = max(1, int(duration - clip_start))
+            clip_dur = max(1.0, float(duration - clip_start))
         d = detail[peak_ts]
         fname = f"clip_{idx:02d}_t{fmt_ts(clip_start)}_s{score}_r{d['risas']}h{d['hype']}.mp4"
         out_file = os.path.join(clips_dir, fname)
@@ -1473,7 +1489,9 @@ def main() -> int:
                         window_dur, peak_rel, transcript=transcript,
                         silences=detect_silences(window_path),
                         max_duration=max_dur, fixed_pre=args.pre_roll,
-                        fixed_dur=target_dur)
+                        hype_end_rel=(
+                            hype_end_abs - window_start_abs
+                            if hype_end_abs is not None else None))
                     # El corte variable vive en [min_dur, max_dur]:
                     # si la frase afinada queda corta, se amplía el
                     # fin dentro del segmento (el inicio manda).
@@ -1671,7 +1689,21 @@ def main() -> int:
         moment_card = None
         if moment_mod:
             try:
+                # Transcripción real de la ventana del clip a la
+                # ficha (gate 2026-12-03): sin ella el caption se
+                # escribía solo desde el chat e inventaba hechos.
+                _tx_text = ""
+                if transcript:
+                    _tx_lo = (precise_info["start"]
+                              if precise_info is not None else 0.0)
+                    _tx_hi = _tx_lo + cut_dur
+                    _tx_text = " ".join(
+                        str(seg.get("text") or "")
+                        for seg in transcript.get("segments", []) or []
+                        if (seg.get("end") or 0) > _tx_lo
+                        and (seg.get("start") or 0) < _tx_hi).strip()
                 moment_card = build_moment_card(
+                    transcript_text=_tx_text or None,
                     clip_path=out_file, chat_path=chat_path,
                     streamer=streamer or "", game=game,
                     game_source=game_source,
@@ -1863,6 +1895,10 @@ def main() -> int:
         clip_entry = {
             "n": idx, "file": f"clips/{fname}", "peak": peak_ts,
             "start": clip_start_abs, "duration": cut_dur, "score": score,
+            # Payoff REAL dentro del clip (peak-start, ya con el
+            # hook del corte preciso moviendo el inicio): SFX,
+            # portada y worker lo leen de aquí, sin asumir 20 s.
+            "payoff_ts_clip": round(payoff_ts_clip, 2),
             "risas": d["risas"], "hype": d["hype"],
             "title_es": title_es, "desc_es": desc_es,
             "title_en": title_en, "desc_en": desc_en,
@@ -1880,6 +1916,7 @@ def main() -> int:
             "motion": motion_result,
             "moment_signals": moment_signals_result,
             "moment_card": moment_card,
+            "clip_window": clip_window,
             "visible": visible,
             "visible_reason": visible_reason,
             "legacy_titles": legacy_titles,
@@ -1891,6 +1928,10 @@ def main() -> int:
             clip_entry["fingerprint"] = [f"{h:016x}" for h in _fp]
         if precise_info is not None:
             clip_entry["precise_cut"] = precise_info
+            if precise_info.get("hook"):
+                # Hook audiovisual elegido (frase fuerte que abre
+                # el clip), también fuera de precise_cut.
+                clip_entry["hook"] = precise_info["hook"]
         if layout_decision is not None:
             clip_entry["layout"] = {
                 "mode": layout_decision.get("mode"),
