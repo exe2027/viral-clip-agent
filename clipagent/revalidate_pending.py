@@ -59,7 +59,9 @@ PLATFORMS = ["youtube_shorts", "tiktok", "instagram_reels",
              "facebook_reels"]
 MAX_CLIPS_PER_RUN = 15
 RETRY_COOLDOWN_S = 24 * 3600
-STEP_REVALIDADO = "revalidado"
+# Paso nuevo para el gate v2: los eventos "revalidado" de
+# antes no retrasan la limpieza de la cola vieja.
+STEP_REVALIDADO = "revalidado_gate_v2"
 
 
 def _viral(clip):
@@ -85,13 +87,37 @@ def _gate_decision(clip):
     return gate.get("decision") if isinstance(gate, dict) else None
 
 
+def _is_sabias_que(clip):
+    viral = _viral(clip)
+    return (clip.get("origin") == "sabias_que"
+            or viral.get("job_type") == "sabias_que")
+
+
+def _has_hard_gate_v2(clip):
+    """True si ya tiene verificación visual+caption v2 escrita
+    (pase o no: un rechazado v2 ya está retenido con motivo)."""
+    gate = _viral(clip).get("quality_gate") or {}
+    if not isinstance(gate, dict):
+        return False
+    return ((gate.get("gate_version") or 0) >= 2
+            and gate.get("contenido_principal") is not None
+            and gate.get("caption_verificado") is not None)
+
+
 def _needs_work(clip):
-    """True si el clip necesita SEO y/o veredicto."""
+    """True si el clip necesita SEO y/o revalidación.
+
+    Gate 2026-12-03: TODOS los clips normales no publicados sin
+    verificación v2 son candidatos (aprobados/observados/preview
+    de la cola vieja incluidos). Los «sabías que» van por su ruta.
+    """
     if clip.get("status") == "publicado":
         return False
     if _missing_seo_platforms(clip):
         return True
-    return _gate_decision(clip) in (None, "pendiente_revision")
+    if _is_sabias_que(clip):
+        return False
+    return not _has_hard_gate_v2(clip)
 
 
 def _numeric(value):
@@ -246,7 +272,8 @@ def _revalidate_one(bridge, clip, cfg, workdir, validate_fn=None,
         srt_path = None
     try:
         result = validate_fn(
-            path, clip.get("title") or "",
+            path, clip.get("seo_title") or clip.get("title") or "",
+            description=clip.get("seo_description") or "",
             plantilla=clip.get("plantilla"), cfg=cfg, srt_path=srt_path)
     except Exception as exc:  # noqa: BLE001 - el validador promete
         # no lanzar; si lo hace, es error, no un pasa.
@@ -255,10 +282,10 @@ def _revalidate_one(bridge, clip, cfg, workdir, validate_fn=None,
         result, thumbnail_text=clip.get("thumb_text"),
         no_speech=False)
     decision = gate.get("decision") or "pendiente_revision"
-    if decision == "pendiente_revision":
-        # Gemini sigue caído: no se escribe nada, la próxima
-        # corrida lo reintenta (con el anti-atasco de 24 h).
-        return decision, gate.get("motivo") or "pendiente de revisión"
+    # Se escribe SIEMPRE el veredicto v2 (también pendiente/
+    # rechazado): la retención y su motivo quedan visibles en el
+    # panel y publishGate lo exige. El anti-atasco de 24 h evita
+    # reprocesar el mismo clip en cada corrida.
     if not dry_run:
         bridge.update_clip(clip["id"], {"viral": {"quality_gate": gate}})
     return decision, gate.get("motivo") or ""
@@ -293,14 +320,15 @@ def run(bridge, cfg=None, limit=MAX_CLIPS_PER_RUN, workdir=None,
             detail["seo"] = {"error": str(exc)}
             summary["errores"].append(
                 f"clip {clip_id}: SEO falló ({exc})")
-        if _gate_decision(clip) in (None, "pendiente_revision"):
+        if not _is_sabias_que(clip) and not _has_hard_gate_v2(clip):
             decision, motivo = _revalidate_one(
                 bridge, clip, cfg, workdir,
                 validate_fn=validate_fn, transcribe_fn=transcribe_fn,
                 dry_run=dry_run)
             detail["veredicto"] = decision
             detail["motivo"] = motivo
-            if decision in ("aprobado", "rechazado"):
+            if decision in ("aprobado", "observado", "rechazado",
+                            "pendiente_revision"):
                 summary["veredictos"] += 1
             elif decision == "error":
                 summary["errores"].append(

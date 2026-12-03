@@ -66,7 +66,16 @@ QUALITY_CRITERIA = (
     "titulo",
     "miniatura",
     "audio",
+    # Gates duros 2026-12-03: contenido gameplay real verificado
+    # visualmente + título/descripción fieles. Sin ellos (cola
+    # vieja) el clip queda retenido en el Worker.
+    "contenido",
+    "caption",
 )
+
+# Versión del gate visual+caption (misma que final_review y el
+# Worker): la cola sin esta versión no publica.
+HARD_GATE_VERSION = 2
 
 QUALITY_CRITERION_LABELS = {
     "formato_9_16": "formato 9:16",
@@ -75,11 +84,16 @@ QUALITY_CRITERION_LABELS = {
     "titulo": "título",
     "miniatura": "miniatura",
     "audio": "audio",
+    "contenido": "contenido gameplay verificado",
+    "caption": "título/descripción fieles",
 }
 
-# Criterios DUROS: se miden sin Gemini y bloquean siempre.
+# Criterios DUROS: bloquean siempre, también en observación.
+# contenido/caption los clasifica el juez visual sobre
+# fotogramas, pero su fallo nunca es «observado».
 QUALITY_HARD_CRITERIA = frozenset(
-    ("formato_9_16", "webcam", "miniatura", "audio"))
+    ("formato_9_16", "webcam", "miniatura", "audio",
+     "contenido", "caption"))
 
 # Alerta B4: si los descartes por calidad de un día superan este
 # % de los clips validados, se avisa (una vez al día, ver
@@ -278,6 +292,62 @@ def _build(final_review, thumbnail_text, no_speech):
         "audio", audio_ok, True,
         "sin voz verificable" if not audio_ok else "")
 
+    # 7. contenido (duro, gate 2026-12-03): clasificación visual
+    # del juez. Solo pasa gameplay principal verificado; tráiler,
+    # navegador, escritorio y just chatting retienen aunque haya
+    # webcam. Sin clasificación (veredicto viejo/juez caído) NO
+    # pasa: fail-closed, la cola vieja queda retenida.
+    clasificacion = review.get("clasificacion")
+    if not isinstance(clasificacion, dict):
+        clasificacion = {}
+    contenido_principal = (
+        review.get("contenido_principal")
+        or clasificacion.get("contenido_principal"))
+    influencer_visible = review.get("influencer_visible")
+    if influencer_visible is None:
+        influencer_visible = clasificacion.get("influencer_visible")
+    gameplay_verificado = review.get("gameplay_verificado")
+    if gameplay_verificado is None:
+        gameplay_verificado = clasificacion.get("gameplay_verificado")
+    caption_verificado = review.get("caption_verificado")
+    if caption_verificado is None:
+        caption_verificado = clasificacion.get("caption_fiel")
+    contenido_ok = (
+        contenido_principal == "gameplay"
+        and gameplay_verificado is True
+        and (influencer_visible is True
+             or gameplay_verificado is True)
+        and _score_ok(scores, "contenido_gameplay"))
+    if contenido_ok:
+        contenido_motivo = ""
+    elif not clasificacion and contenido_principal is None:
+        contenido_motivo = ("sin verificación visual de contenido "
+                            "(gate v2): retenido hasta revalidar")
+    else:
+        contenido_motivo = (
+            f"contenido principal {contenido_principal or 'sin clasificar'}"
+            f", influencer visible {influencer_visible}, "
+            f"gameplay verificado {gameplay_verificado}")
+    criterios["contenido"] = _criterion(
+        "contenido", contenido_ok, True, contenido_motivo)
+
+    # 8. caption (duro, gate 2026-12-03): título+descripción
+    # fieles a fotogramas+transcripción según el juez visual.
+    caption_ok = (caption_verificado is True
+                  and _score_ok(scores, "caption_fiel"))
+    criterios["caption"] = _criterion(
+        "caption", caption_ok, True,
+        "" if caption_ok else
+        "título/descripción no verificados contra el vídeo "
+        "(gate v2): retenido hasta revalidar o regenerar")
+    gate_fields = {
+        "gate_version": HARD_GATE_VERSION,
+        "contenido_principal": contenido_principal,
+        "influencer_visible": influencer_visible,
+        "gameplay_verificado": gameplay_verificado,
+        "caption_verificado": caption_verificado,
+    }
+
     fallos = [c for c in QUALITY_CRITERIA
               if not criterios[c]["pasa"]]
     fallos_duros = [c for c in fallos if criterios[c]["duro"]]
@@ -311,23 +381,27 @@ def _build(final_review, thumbnail_text, no_speech):
     hard_pasa = review.get("hard_pasa")
     if hard_pasa is not True and hard_pasa is not False:
         hard_pasa = None
+    # Gate 2026-12-03: sin clasificación de contenido/caption
+    # verificada NO hay fallo abierto del juez (fail-closed).
     fail_open_ok = (
         hard_pasa is True
         and criterios["miniatura"]["pasa"]
         and criterios["audio"]["pasa"]
+        and criterios["contenido"]["pasa"]
+        and criterios["caption"]["pasa"]
     )
 
     # El veredicto del validador manda: un "rechazado" no se
     # reescribe a "observado" ni a "aprobado" aquí.
     if decision_fr == "rechazado":
         return {"decision": "rechazado", "pasa": False,
-                "criterios": criterios, "fallos": fallos,
+                "criterios": criterios, "fallos": fallos, **gate_fields,
                 "fallos_duros": fallos_duros, "hard_pasa": hard_pasa,
                 "motivo": motivo or (review.get("motivo") or "")}
     if decision_fr == "pendiente_revision":
         if fail_open_ok:
             return {"decision": "pendiente_revision", "pasa": True,
-                    "criterios": criterios, "fallos": fallos,
+                    "criterios": criterios, "fallos": fallos, **gate_fields,
                     "fallos_duros": fallos_duros,
                     "hard_pasa": True, "juez_disponible": False,
                     "motivo": "juez no disponible: "
@@ -335,49 +409,53 @@ def _build(final_review, thumbnail_text, no_speech):
                     + " — sin defectos duros medidos; publica por "
                     "fallo abierto del juez"}
         return {"decision": "pendiente_revision", "pasa": False,
-                "criterios": criterios, "fallos": fallos,
+                "criterios": criterios, "fallos": fallos, **gate_fields,
                 "fallos_duros": fallos_duros,
                 "hard_pasa": hard_pasa, "juez_disponible": False,
                 "motivo": motivo or (review.get("motivo") or "")}
     if decision_fr == "desactivada":
         return {"decision": "desactivada", "pasa": None,
-                "criterios": criterios, "fallos": fallos,
+                "criterios": criterios, "fallos": fallos, **gate_fields,
                 "fallos_duros": fallos_duros, "hard_pasa": hard_pasa,
                 "motivo": review.get("motivo") or ""}
     if fallos_duros:
         return {"decision": "rechazado", "pasa": False,
-                "criterios": criterios, "fallos": fallos,
+                "criterios": criterios, "fallos": fallos, **gate_fields,
                 "fallos_duros": fallos_duros, "hard_pasa": hard_pasa,
                 "motivo": motivo}
     if fallos_suaves:
         if observe_only:
             return {"decision": "observado", "pasa": True,
-                    "criterios": criterios, "fallos": fallos,
+                    "criterios": criterios, "fallos": fallos, **gate_fields,
                     "fallos_duros": fallos_duros,
                     "hard_pasa": hard_pasa,
                     "motivo": "observación (no bloquea): " + motivo}
         return {"decision": "rechazado", "pasa": False,
-                "criterios": criterios, "fallos": fallos,
+                "criterios": criterios, "fallos": fallos, **gate_fields,
                 "fallos_duros": fallos_duros, "hard_pasa": hard_pasa,
                 "motivo": motivo}
     return {"decision": "aprobado", "pasa": True,
-            "criterios": criterios, "fallos": [],
+            "criterios": criterios, "fallos": [], **gate_fields,
             "fallos_duros": [], "hard_pasa": hard_pasa, "motivo": ""}
 
 
 def publish_mode_for_quality(quality_gate, auto_publish):
     """Modo de encolado del cerebro según la puerta B4.
 
-    "api" solo si el veredicto pasa Y auto_publish está encendido;
-    en cualquier otro caso con veredicto, "draft" (borrador para
-    revisión humana). Sin veredicto (None, clip legacy de otro
-    camino) el comportamiento NO cambia: "api" si auto_publish
-    está encendido, "draft" si no. Un "rechazado" no llega aquí
-    como "api" nunca: _enqueue_publish lo descarta antes (return []).
+    "api" solo si el veredicto pasa con gate v2 (contenido y
+    caption verificados) Y auto_publish está encendido; en
+    cualquier otro caso, "draft" (borrador para revisión humana).
+    Sin veredicto (None, clip legacy) también draft: gate
+    2026-12-03, la cola vieja sin verificación no publica.
     """
     if quality_gate is None:
-        return "api" if auto_publish else "draft"
-    if quality_gate.get("pasa") is True and auto_publish:
+        return "draft"
+    if (quality_gate.get("pasa") is True and auto_publish
+            and (quality_gate.get("gate_version") or 0)
+            >= HARD_GATE_VERSION
+            and quality_gate.get("contenido_principal") == "gameplay"
+            and quality_gate.get("gameplay_verificado") is True
+            and quality_gate.get("caption_verificado") is True):
         return "api"
     return "draft"
 

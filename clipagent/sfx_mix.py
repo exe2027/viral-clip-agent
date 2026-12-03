@@ -11,6 +11,11 @@ Reglas (auditoría):
     + boom en el desenlace (regla 8). La escalada aquí es el propio
     grito del streamer que precede al silencio del payoff.
   * Fail visual sin grito del streamer en ±2 s -> sad trombone / bruh.
+  * Whoosh/pop de relleno (2026-12-03) solo si queda presupuesto
+    tras el par del payoff (riser+boom manda) y solo en huecos
+    sin voz: ninguna palabra de la transcripción en la ventana
+    audible del efecto. Sin transcripción no se suma ninguno.
+    No hay archivo pop en el pack: el pop suena con el ding.
   * NUNCA SFX sobre gritos del streamer, frases de asombro, risas,
     s=0-3 (hook) ni los últimos 2 s (loop). Máximo 2 SFX por clip.
   * Ducking -6 dB del audio original durante el efecto, con fade de
@@ -163,6 +168,16 @@ EFFECTS = {
     "whoosh": {"file": "whoosh.wav", "duration": 2.0,
                "loud_offset": 1.5, "loud_duration": 0.5,
                "target_rms_dbfs": -11.5, "duck_db": -6.0},
+    # Pop de relleno en huecos sin voz (2026-12-03). El pack no
+    # trae pop.wav: suena el ding (misma ventana audible/objetivo/
+    # ducking). Si algún día entra un pop.wav licenciado, basta
+    # dejarlo en sfx/ (y registrarlo en MANIFEST.json).
+    "pop": {"file": ("pop.wav" if os.path.isfile(
+                        os.path.join(SFX_DIR, "pop.wav"))
+                     else "ding.wav"),
+            "duration": 1.0,
+            "loud_offset": 0.0, "loud_duration": 0.5,
+            "target_rms_dbfs": -11.5, "duck_db": -6.0},
 }
 
 
@@ -246,14 +261,54 @@ def _overlaps_shout(start, dur, shouts):
     return any(start <= s < start + dur for s in shouts)
 
 
+def _voice_intervals(transcript):
+    """Intervalos de voz [(inicio, fin)] de la transcripción.
+
+    Palabras con timestamps si las hay; si el transcript solo trae
+    segmentos, los segmentos cuentan como voz (conservador: un
+    hueco entre segmentos sí es hueco, el interior no). Sin
+    transcripción utilizable devuelve [] y decide_sfx no suma
+    whoosh/pop a ciegas.
+    """
+    words = []
+    segments = []
+    for seg in (transcript or {}).get("segments", []) or []:
+        if not isinstance(seg, dict):
+            continue
+        try:
+            s0, s1 = float(seg["start"]), float(seg["end"])
+            if s1 > s0:
+                segments.append((s0, s1))
+        except (KeyError, TypeError, ValueError):
+            pass
+        for w in seg.get("words", []) or []:
+            try:
+                w0, w1 = float(w["start"]), float(w["end"])
+            except (KeyError, TypeError, ValueError, AttributeError):
+                continue
+            if w1 > w0:
+                words.append((w0, w1))
+    intervals = sorted(words or segments)
+    merged = []
+    for s0, s1 in intervals:
+        if merged and s0 <= merged[-1][1] + 0.05:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], s1))
+        else:
+            merged.append((s0, s1))
+    return merged
+
+
 def decide_sfx(clip_path, transcript=None, payoff_s=20.0, fail_s=None,
                fail_effect="sad_trombone", max_sfx=MAX_SFX_PER_CLIP):
     """Decide qué SFX poner y dónde, según SFX-AUDIT.md §3.
 
     Devuelve una lista de eventos {"effect", "start", "duration",
-    "reason"} en orden de prioridad (boom, riser, fail): con el
-    presupuesto de 2 efectos por clip, el par del payoff gana al
-    fail. Vacía si no hay nada que poner (reglas 2, 4, 5, 6, 9,
+    "reason"} en orden de prioridad (boom, riser, fail, whoosh,
+    pop): con el presupuesto de 2 efectos por clip, el par del
+    payoff (riser+boom) manda y whoosh/pop solo entran si queda
+    presupuesto, en huecos sin voz según la transcripción (sin
+    palabras en su ventana audible; sin transcripción no se
+    suman). Vacía si no hay nada que poner (reglas 2, 4, 5, 6, 9,
     10, 11). ``transcript`` es el dict Whisper del clip (para los
     gritos solo del streamer); sin transcripción no se puede
     comprobar el grito y el fail no se pone (mejor no poner un
@@ -330,6 +385,73 @@ def decide_sfx(clip_path, transcript=None, payoff_s=20.0, fail_s=None,
                            "duration": info["duration"],
                            "reason": f"fail s={fail_s}: sin grito del "
                                      f"streamer en ±2 s"})
+    # Relleno whoosh/pop (2026-12-03): solo con presupuesto libre
+    # tras el par del payoff/fail y solo en huecos sin voz. La
+    # ventana AUDIBLE manda: el whoosh barre hacia la frase
+    # siguiente (su golpe cae justo antes de que retome la voz) y
+    # el pop marca el hueco tras la frase anterior. Guardas
+    # intactas vía _guard_ok (gritos, hook 0-3 s, cola 2 s) y el
+    # ducking -6 dB ya viene en EFFECTS/mix_sfx.
+    voice = _voice_intervals(transcript) if transcript else []
+    if voice and len(events) < max_sfx:
+        gaps = []  # (inicio, fin, interno_entre_frases)
+        if voice[0][0] > 0:
+            gaps.append((0.0, voice[0][0], False))
+        for (_a0, a1), (b0, _b1) in zip(voice, voice[1:]):
+            if b0 > a1:
+                gaps.append((a1, b0, True))
+        if voice[-1][1] < duration:
+            gaps.append((voice[-1][1], float(duration), False))
+        used_gaps = set()
+        for effect in ("whoosh", "pop"):
+            if len(events) >= max_sfx:
+                break
+            info = EFFECTS[effect]
+            loud_dur = info["loud_duration"]
+            best = None
+            for gi, (g0, g1, internal) in enumerate(gaps):
+                if g1 - g0 < loud_dur:
+                    continue
+                if effect == "whoosh" and internal:
+                    # Golpe audible [g1-0,5, g1): entra la frase.
+                    loud_start = g1 - loud_dur
+                else:
+                    loud_start = g0
+                start = loud_start - info["loud_offset"]
+                loud_end = loud_start + loud_dur
+                # Sin palabras en la ventana audible (por
+                # construcción cae en el hueco; se verifica igual).
+                if any(v0 < loud_end and v1 > loud_start
+                       for v0, v1 in voice):
+                    continue
+                if not _guard_ok(start, info["duration"],
+                                 info["loud_offset"], loud_dur):
+                    continue
+                if any(start < e["start"] + e["duration"]
+                       and e["start"] < start + info["duration"]
+                       for e in events):
+                    continue
+                # Hueco interno y aún sin usar primero; luego el
+                # hueco más largo (tope 4 s) y el más temprano.
+                key = (1 if internal else 0,
+                       0 if gi in used_gaps else 1,
+                       min(g1 - g0, 4.0), -start)
+                if best is None or key > best[0]:
+                    best = (key, gi, start, g0, g1,
+                            loud_start, loud_end)
+            if best is not None:
+                _key, gi, start, g0, g1, loud_start, loud_end = best
+                used_gaps.add(gi)
+                label = ("whoosh de transición" if effect == "whoosh"
+                         else "pop (ding, sin archivo pop)")
+                events.append({
+                    "effect": effect,
+                    "start": float(start),
+                    "duration": info["duration"],
+                    "reason": f"{label} en hueco sin voz "
+                              f"{g0:.1f}-{g1:.1f}s (ventana audible "
+                              f"{loud_start:.1f}-{loud_end:.1f}s sin "
+                              f"palabras)"})
     return events[:max_sfx]
 
 

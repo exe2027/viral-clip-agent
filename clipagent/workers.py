@@ -599,25 +599,35 @@ def apply_sfx(video, transcript_path=None, srt_path=None, payoff_s=20.0,
     ``cfg["sfx"]``: enabled (default True), max_sfx (default 2),
     lift (default True). La decisión de qué efectos y dónde la
     toma ``decide_sfx`` (payoff + dip de silencio -> vine boom;
-    riser antes; fail visual si se conoce). Sin eventos, solo se
-    aplica el lift de volumen. Si la mezcla falla por lo que sea,
-    devuelve el vídeo original sin tocar (nunca tumba el clip).
-    Devuelve (ruta_final, info).
+    riser antes; fail visual si se conoce). ``payoff_s`` es el
+    payoff REAL dentro del clip que pasa el llamador (peak-start
+    del manifiesto / payoff_offset_s del corte preciso): se pasa
+    tal cual a decide_sfx, nunca se fuerza a 20 (el default 20.0
+    es solo legado para llamadores que no lo conocen). Sin
+    eventos, solo se aplica el lift de volumen. Si la mezcla
+    falla por lo que sea, devuelve el vídeo original sin tocar
+    (nunca tumba el clip). Devuelve (ruta_final, info) con
+    info["payoff_s"] = payoff usado.
 
     ``extra_events``: eventos explícitos [{effect, start, duration,
     reason}] que se suman a los decididos (p. ej. el whoosh del
     punch-in en el render rubius). Van en la MISMA mezcla, no en
     un segundo pase. El tope max_sfx solo limita lo que decide
     decide_sfx; los extra los pide explícitamente quien renderiza.
+    Si el extra ya es whoosh/pop, el relleno whoosh/pop decidido
+    del mismo efecto se descarta: nunca dos whoosh en un clip.
     """
     sfx_cfg = ((cfg or {}).get("sfx") or {})
+    payoff_s = float(payoff_s)
     if not sfx_cfg.get("enabled", True):
-        return video, {"enabled": False, "events": []}
+        return video, {"enabled": False, "events": [],
+                       "payoff_s": payoff_s}
     if out_path is None:
         base, ext = os.path.splitext(video)
         out_path = f"{base}_sfx{ext}"
     if os.path.isfile(out_path) and os.path.getsize(out_path) > 0:
-        return out_path, {"enabled": True, "events": [], "reused": True}
+        return out_path, {"enabled": True, "events": [],
+                          "reused": True, "payoff_s": payoff_s}
     transcript = None
     if transcript_path and os.path.isfile(transcript_path):
         try:
@@ -636,8 +646,13 @@ def apply_sfx(video, transcript_path=None, srt_path=None, payoff_s=20.0,
     try:
         from .sfx_mix import decide_sfx, mix_sfx
         events = decide_sfx(
-            video, transcript=transcript, payoff_s=float(payoff_s),
+            video, transcript=transcript, payoff_s=payoff_s,
             max_sfx=int(sfx_cfg.get("max_sfx", 2)))
+        extra_effects = {ev.get("effect")
+                         for ev in extra_events or []}
+        events = [e for e in events
+                  if not (e.get("effect") in ("whoosh", "pop")
+                          and e.get("effect") in extra_effects)]
         for ev in extra_events or []:
             events.append(dict(ev))
         out, info = mix_sfx(
@@ -645,9 +660,11 @@ def apply_sfx(video, transcript_path=None, srt_path=None, payoff_s=20.0,
             lift=bool(sfx_cfg.get("lift", True)))
         info = dict(info or {})
         info["enabled"] = True
+        info["payoff_s"] = payoff_s
         return out, info
     except Exception as e:  # noqa: BLE001 - el clip sigue sin SFX
         return video, {"enabled": True, "events": [],
+                       "payoff_s": payoff_s,
                        "error": f"mezcla SFX falló: {e}"}
 
 
@@ -1334,6 +1351,8 @@ def _advance_empaquetar_to_publish(store, job, result, cfg=None):
                   transcript_text_for_srt(payload.get("srt")))
     final_review = validate_final_clip(
         clip, payload.get("title") or "",
+        description=(payload.get("description")
+                     or payload.get("seo_description") or ""),
         transcript_text=transcript,
         srt_path=payload.get("srt"), cfg=cfg,
         plantilla=payload.get("plantilla"),

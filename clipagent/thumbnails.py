@@ -245,6 +245,64 @@ def thumbnail_with_text(frame_path, text, out_path=None, fontsize=None,
     return {"path": str(out_path), "text": str(text), "fontfile": fontfile}
 
 
+def generate_cover(clip_path, thumbnail_text, payoff_s, out_path=None):
+    """Portada del clip: frame del payoff real (+ texto si valida).
+
+    Extrae los frames alrededor del payoff
+    (``extract_thumbnail_frames``), la portada es el frame del
+    payoff (``instagram_cover``, sin Gemini) y, si
+    ``thumbnail_text`` es válido (1-4 palabras en MAYÚSCULAS que
+    nombran el momento), se quema encima con
+    ``thumbnail_with_text``. Si el texto no valida o el quemado
+    falla, la portada va SIN texto: nunca se tumba por el texto.
+
+    Devuelve {"path", "payoff_ms", "source_ts_clip"} — payoff_ms
+    es el timestamp real del frame usado, en ms dentro del clip —
+    o None si no se pudo generar (clip ilegible, ffmpeg falla).
+    Nunca levanta: la portada es best-effort y el encolado del
+    clip no depende de ella.
+    """
+    try:
+        clip_path = Path(clip_path)
+        try:
+            payoff = float(payoff_s) if payoff_s is not None else None
+        except (TypeError, ValueError):
+            payoff = None
+        if payoff is not None and not (payoff >= 0):
+            payoff = None  # negativo/NaN: sin payoff conocido
+        out_path = (Path(out_path) if out_path
+                    else clip_path.with_name(
+                        clip_path.stem + "_cover.jpg"))
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        frames = extract_thumbnail_frames(
+            clip_path, payoff_ts_clip=payoff,
+            out_dir=out_path.parent / "thumbnails")
+        base = instagram_cover(
+            frames,
+            out_path.parent / "thumbnails" / "cover_instagram.jpg")
+        source_ts = float(base["source_ts_clip"])
+        text = str(thumbnail_text or "").strip()
+        done = False
+        if text:
+            try:
+                thumb = thumbnail_with_text(
+                    base["path"], text, out_path=out_path)
+                done = Path(thumb["path"]).exists()
+            except Exception:  # noqa: BLE001 - texto inválido o
+                # quemado fallido: portada sin texto, no se tumba.
+                done = False
+        if not done:
+            if Path(base["path"]).resolve() != out_path.resolve():
+                shutil.copy2(base["path"], out_path)
+        if not out_path.exists() or out_path.stat().st_size == 0:
+            return None
+        return {"path": str(out_path),
+                "payoff_ms": int(round(source_ts * 1000)),
+                "source_ts_clip": source_ts}
+    except Exception:  # noqa: BLE001 - best-effort, nunca tumba
+        return None
+
+
 def thumbnail_candidates_for_clip(clip_path, moment_card=None, out_dir=None):
     """Atajo: saca los frames desde la ficha del momento (payoff real)."""
     payoff = None

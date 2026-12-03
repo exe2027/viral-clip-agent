@@ -173,6 +173,40 @@ def _clip_title(clip, lang="es"):
     return viral.get("best_title") or clip.get(title_key) or ""
 
 
+def _clip_payoff_s(clip):
+    """Payoff real dentro del clip, en segundos.
+
+    Pico menos inicio (peak-start del manifiesto); si no se
+    puede, el payoff_ts_clip de la ficha del momento (clip o
+    viral.moment_card); si tampoco, 20.0 (el pre-roll histórico,
+    último recurso). Lo usan el SFX (boom/riser en el momento,
+    no en un 20 fijo que en clips variables cae fuera del pico)
+    y la portada (frame del payoff). Un valor fuera de la
+    duración del clip no es un payoff de este clip: se descarta
+    y se prueba la siguiente fuente.
+    """
+    clip = clip or {}
+    duration = clip.get("duration")
+    candidates = []
+    try:
+        candidates.append(float(clip.get("peak"))
+                          - float(clip.get("start")))
+    except (TypeError, ValueError):
+        pass
+    for card in (clip.get("moment_card"),
+                 (clip.get("viral") or {}).get("moment_card")):
+        if isinstance(card, dict):
+            try:
+                candidates.append(float(card.get("payoff_ts_clip")))
+            except (TypeError, ValueError):
+                pass
+    for value in candidates:
+        if value >= 0 and (not isinstance(duration, (int, float))
+                           or value <= float(duration)):
+            return value
+    return 20.0
+
+
 def _seo_summary(seo_scores):
     """'YT 92 · TT 89 · IG 91 · FB 90' a partir de
     {plataforma: {score}} (manifiesto de auto_clips)."""
@@ -725,7 +759,7 @@ def _parse_fmt_ts(text):
 
 def _rerender_vod_clip(final_review, final_video, video, sub, out_dir,
                        clip, cfg, lang, title, plantilla=None,
-                       avatar=False):
+                       avatar=False, description=""):
     """UN re-render VOD tras un fallo de la puerta dura (2026-11-19).
 
     ``avatar``: flag de la decisión §4.3 del clip (4º elemento de
@@ -858,14 +892,15 @@ def _rerender_vod_clip(final_review, final_video, video, sub, out_dir,
     try:
         final2, _sfx2 = apply_sfx(
             final2, transcript_path=sub2.get("transcript"),
-            srt_path=sub2.get("srt"), payoff_s=20.0, cfg=cfg or {})
+            srt_path=sub2.get("srt"), payoff_s=_clip_payoff_s(clip),
+            cfg=cfg or {})
     except Exception:  # noqa: BLE001 - el SFX nunca tumba
         pass
     _log(f"  pico {clip.get('peak')}: re-hecho tras la puerta dura "
          f"({final_review.get('rerender_reason') or ''})")
     try:
         review2 = validate_final_clip(
-            final2, title,
+            final2, title, description=description,
             transcript_text=transcript_text_for_srt(
                 sub2.get("srt") or ""),
             srt_path=sub2.get("srt") or "",
@@ -930,6 +965,9 @@ def burn_and_enqueue(bridge, streamer, vod_id, out_dir, clip, cfg=None,
     # Texto de miniatura del paquete del manifiesto (2026-11-19):
     # viaja al panel (columna thumb_text); sin él queda vacía.
     thumbnail_text = (viral.get("thumbnail_text") or "").strip()
+    # Payoff real (peak-start): SFX y portada van sobre el
+    # momento, no sobre un 20 fijo.
+    payoff_s = _clip_payoff_s(clip)
     # Scores del manifiesto (disponibles a la entrada, antes de
     # quemar nada): viralidad, SEO y múltiplo (de chat en Twitch,
     # de audio en YouTube: viral.viral_multiple).
@@ -996,7 +1034,7 @@ def burn_and_enqueue(bridge, streamer, vod_id, out_dir, clip, cfg=None,
         from .workers import apply_sfx
         final_video, _sfx_info = apply_sfx(
             final_video, transcript_path=sub.get("transcript"),
-            srt_path=sub.get("srt"), payoff_s=20.0, cfg=cfg or {})
+            srt_path=sub.get("srt"), payoff_s=payoff_s, cfg=cfg or {})
     except Exception:  # noqa: BLE001 - el clip sigue sin SFX
         pass
     # Validación final DEFINITIVA (2026-11-19, final_review.py):
@@ -1021,6 +1059,9 @@ def burn_and_enqueue(bridge, streamer, vod_id, out_dir, clip, cfg=None,
         from .validate import ConfigError
         final_review = validate_final_clip(
             final_video, title,
+            description=(viral.get("description")
+                         or viral.get("description_first_2_lines")
+                         or ""),
             transcript_text=transcript_text_for_srt(
                 sub.get("srt") or ""),
             srt_path=sub.get("srt") or "",
@@ -1034,18 +1075,27 @@ def burn_and_enqueue(bridge, streamer, vod_id, out_dir, clip, cfg=None,
         final_review, final_video = _rerender_vod_clip(
             final_review, final_video, video, sub, out_dir, clip,
             cfg, lang, title, plantilla=plantilla,
-            avatar=clip.get("avatar", False))
+            avatar=clip.get("avatar", False),
+            description=(viral.get("description")
+                         or viral.get("description_first_2_lines")
+                         or ""))
         # §4.4: la plantilla y el avatar del re-render son los que
         # valen (el POST VOD usa clip["plantilla"]).
         plantilla = final_review.get("plantilla", plantilla)
         clip["plantilla"] = plantilla
         clip["avatar"] = final_review.get(
             "avatar", clip.get("avatar", False))
-    if final_review.get("decision") == "rechazado":
+    # Gate duro fail-closed (2026-12-03): pendiente/desactivada/
+    # inconclusa ya NO encola sin marcar. Solo aprobado/observado
+    # con contenido gameplay y caption verificados pasa.
+    if (final_review.get("decision") not in ("aprobado", "observado")
+            or final_review.get("hard_gate_fallos")):
         human = bool(final_review.get("needs_human_review"))
-        return None, (f"validación final: "
+        return None, (f"gate duro: "
+                      f"{final_review.get('decision')}: "
                       f"{final_review.get('motivo') or ''}: "
-                      f"{'revisión humana' if human else 'no se encola'}")
+                      f"retenido, no publicable"
+                      f"{' (revisión humana)' if human else ''}")
     # Clasificador de tipos (2026-11-30, "sabías que"): con la
     # transcripción del segmento (SRT) + la plantilla (rubius =
     # hay webcam; rubius_sin_webcam = gameplay solo). La
@@ -1115,6 +1165,16 @@ def burn_and_enqueue(bridge, streamer, vod_id, out_dir, clip, cfg=None,
     # viral (el Worker la guarda; sin ella la píldora no ve nada).
     if plantilla:
         viral_payload["plantilla"] = plantilla
+    # Paquete por plataforma (caption/hashtags/tags/title/
+    # thumbnail_text de viral.platforms): sin él el Worker
+    # publica el caption genérico y los hashtags/tags generados
+    # se pierden antes de publicar.
+    from .panel_bridge import normalize_platform_packages
+    _platform_packages = normalize_platform_packages(
+        viral.get("platforms") or viral.get("platform_packages")
+        or clip.get("platform_packages"))
+    if _platform_packages:
+        viral_payload["platform_packages"] = _platform_packages
     payload = {
         "title": title,
         "start_sec": start,
@@ -1133,7 +1193,12 @@ def burn_and_enqueue(bridge, streamer, vod_id, out_dir, clip, cfg=None,
         "subtitles_complete": 0 if no_speech else 1,
         "needs_human_transcription": 0,
         "origin": "vod",
-        "game": "GTA VI",
+        # Solo gameplay verificado visualmente se etiqueta GTA VI.
+        "game": ("GTA VI"
+                 if final_review.get("contenido_principal")
+                 == "gameplay"
+                 and final_review.get("gameplay_verificado")
+                 else (clip.get("game") or "Unknown")),
         # Idioma del clip (columna clips.language del panel,
         # migración 0019): sin él el panel asume "es" y un clip EN
         # caería en las cuentas ES al publicar.
@@ -1210,6 +1275,11 @@ def burn_and_enqueue(bridge, streamer, vod_id, out_dir, clip, cfg=None,
         if not panel_id:
             return None, f"POST /api/clips sin id: {str(created)[:200]}"
         bridge.upload_video(panel_id, final_video)
+        # Portada del payoff real (+ thumbnail_text si valida),
+        # best-effort: si falla, el clip sigue encolado sin ella.
+        from .panel_bridge import upload_cover_best_effort
+        upload_cover_best_effort(
+            bridge, panel_id, final_video, thumbnail_text, payoff_s)
         if final_review.get("decision") == "aprobado":
             try:
                 bridge.preview_seen(panel_id)

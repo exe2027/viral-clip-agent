@@ -749,6 +749,7 @@ def process_candidate(bridge, candidate, out_dir, cfg, vcfg, tenant,
             cfg=cfg, payoff_s=PAYOFF_S)
         review = validate_final_clip(
             final_video, title,
+            description=(report.get("description") or ""),
             transcript_text=_transcript_text(transcript),
             srt_path=srt_path or None, cfg=cfg, plantilla=plantilla)
     except ConfigError:
