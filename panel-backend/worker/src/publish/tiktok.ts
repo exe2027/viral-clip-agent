@@ -17,6 +17,27 @@ import type { PublishContext, PublishResult, ResumeData } from "./index";
 const API = "https://open.tiktokapis.com";
 const CHUNK = 5 * 1024 * 1024;
 
+/** post_info del init Direct Post (puro, testeable): la portada
+ *  es el frame del payoff (viral.payoff_ms vía dispatch) si el
+ *  clip lo trae; sin payoff, el 1000 ms de siempre. */
+export function tiktokPostInfo(input: {
+  caption: string;
+  privacyLevel: string;
+  payoffMs?: number | null;
+}): Record<string, unknown> {
+  const coverMs = typeof input.payoffMs === "number" && Number.isFinite(input.payoffMs) && input.payoffMs >= 0
+    ? Math.round(input.payoffMs)
+    : 1000;
+  return {
+    title: input.caption.slice(0, 150),
+    privacy_level: input.privacyLevel,
+    disable_duet: false,
+    disable_comment: false,
+    disable_stitch: false,
+    video_cover_timestamp_ms: coverMs,
+  };
+}
+
 interface TiktokResume extends ResumeData {
   step: "creator" | "init" | "upload" | "status";
   publishId?: string;
@@ -87,7 +108,7 @@ export async function tiktokStep(ctx: PublishContext, env: Env): Promise<Publish
       `${API}/v2/post/publish/video/init/`,
       auth,
       {
-        post_info: { title: ctx.job.caption.slice(0, 150), privacy_level: resume.privacyLevel ?? "SELF_ONLY", disable_duet: false, disable_comment: false, disable_stitch: false, video_cover_timestamp_ms: 1000 },
+        post_info: tiktokPostInfo({ caption: ctx.job.caption, privacyLevel: resume.privacyLevel ?? "SELF_ONLY", payoffMs: ctx.payoffMs }),
         source_info: { source: "FILE_UPLOAD", video_size: total, chunk_size: chunkSize, total_chunk_count: Math.ceil(total / chunkSize) },
       },
     );

@@ -30,6 +30,20 @@ async function igPermalink(host: string, mediaId: string, token: string): Promis
   return fallback;
 }
 
+/** Parámetros del contenedor REELS (puro, testeable): cover_url
+ *  solo si hay portada firmada (2026-12-03); sin portada, el
+ *  contenedor va como siempre y Meta elige el frame. */
+export function instagramContainerParams(input: {
+  videoUrl: string;
+  caption: string;
+  coverUrl?: string | null;
+  token: string;
+}): URLSearchParams {
+  const params = new URLSearchParams({ media_type: "REELS", video_url: input.videoUrl, caption: input.caption, access_token: input.token });
+  if (input.coverUrl) params.set("cover_url", input.coverUrl);
+  return params;
+}
+
 interface IgResume extends ResumeData {
   step: "container" | "status";
   containerId?: string;
@@ -49,7 +63,12 @@ export async function instagramStep(ctx: PublishContext, env: Env): Promise<Publ
   const resume = (ctx.job.resumeData ?? {}) as IgResume;
 
   if (!resume.step || resume.step === "container") {
-    const params = new URLSearchParams({ media_type: "REELS", video_url: videoUrl, caption: ctx.job.caption, access_token: token });
+    // Portada (2026-12-03): cover_url firmada igual que el vídeo
+    // (mismo /api/public-video, key clips/<tenant>/<id>/cover.jpg).
+    // Si no se puede firmar, se publica sin portada: nunca draft
+    // por la mejora.
+    const coverUrl = ctx.coverR2Key ? await signVideoUrl(env, ctx.coverR2Key) : null;
+    const params = instagramContainerParams({ videoUrl, caption: ctx.job.caption, coverUrl, token });
     const r = await httpJson("POST", `${host}/${igUserId}/media?${params.toString()}`);
     if (r.status === 200 && typeof r.json.id === "string") {
       return { mode: "processing", resumeData: { step: "status", containerId: r.json.id }, reason: "contenedor creado, esperando a Meta" };
