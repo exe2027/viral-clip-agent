@@ -117,11 +117,11 @@ function insertClip(raw: Database, id: number, influencerId: number, viral: stri
 const VIRAL_OK = JSON.stringify({
   viral_score: 70,
   seo_scores: { tiktok: 90, youtube_shorts: 88 },
-  quality_gate: { decision: "aprobado", pasa: true, fallos: [] },
+  quality_gate: { decision: "aprobado", pasa: true, fallos: [], gate_version: 2, contenido_principal: "gameplay", influencer_visible: true, gameplay_verificado: true, caption_verificado: true },
 });
 const VIRAL_NO_SCORE = JSON.stringify({
   seo_scores: { tiktok: 90 },
-  quality_gate: { decision: "aprobado", pasa: true, fallos: [] },
+  quality_gate: { decision: "aprobado", pasa: true, fallos: [], gate_version: 2, contenido_principal: "gameplay", influencer_visible: true, gameplay_verificado: true, caption_verificado: true },
 });
 
 function makeTestEnv(d1: D1Database): Env {
