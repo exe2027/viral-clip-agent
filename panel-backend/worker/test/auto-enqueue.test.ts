@@ -463,6 +463,7 @@ const ALL_SEO = JSON.stringify({
     instagram_reels: { score: 95 },
     facebook_reels: { score: 95 },
   },
+  quality_gate: { decision: "aprobado", pasa: true, fallos: [], motivo: "", gate_version: 2, contenido_principal: "gameplay", influencer_visible: true, gameplay_verificado: true, caption_verificado: true },
 });
 
 function clipRow(over: Row = {}): Row {
