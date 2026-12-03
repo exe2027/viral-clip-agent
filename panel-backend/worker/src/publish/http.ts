@@ -32,8 +32,8 @@ export async function httpJson(
     // String bodies (p. ej. URLSearchParams.toString() para el refresh
     // OAuth de YouTube) van tal cual: JSON.stringify las envolvería
     // en comillas y Google rechazaría el grant_type.
-    init.body = body instanceof Uint8Array ? (body as unknown as BodyInit) : typeof body === "string" ? (body as unknown as BodyInit) : JSON.stringify(body);
-    if (!(body instanceof Uint8Array) && typeof body !== "string" && !headers["Content-Type"]) {
+    init.body = body instanceof Uint8Array || body instanceof FormData ? (body as unknown as BodyInit) : typeof body === "string" ? (body as unknown as BodyInit) : JSON.stringify(body);
+    if (!(body instanceof Uint8Array) && !(body instanceof FormData) && typeof body !== "string" && !headers["Content-Type"]) {
       (init.headers as Record<string, string>)["Content-Type"] = "application/json";
     }
   }

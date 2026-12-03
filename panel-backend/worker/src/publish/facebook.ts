@@ -71,6 +71,36 @@ async function getServerOffset(token: string, videoId: string, host: string): Pr
   }
 }
 
+/** Portada del reel publicado (2026-12-03): Graph API permite
+ *  crear un VideoThumbnail sobre un vídeo asociado a una Página:
+ *  POST /{video-id}/thumbnails con source=@cover.jpg (multipart,
+ *  máx. 10 MB) e is_preferred=true (docs Meta, referencia
+ *  graph-api/reference/video/thumbnails). Requiere Page token con
+ *  pages_manage_engagement (+ pages_read_user_content,
+ *  pages_show_list); si el token guardado no los trae, Meta
+ *  rechaza y se registra: la publicación ya hecha NO se toca
+ *  (best-effort, igual que YouTube thumbnails.set). Nunca lanza. */
+export async function setFacebookThumbnail(ctx: PublishContext, env: Env, host: string, token: string, videoId: string): Promise<boolean> {
+  try {
+    if (!ctx.coverR2Key) return false;
+    const obj = await env.CLIPS_BUCKET.get(ctx.coverR2Key);
+    if (!obj) return false;
+    const bytes = new Uint8Array(await obj.arrayBuffer());
+    if (bytes.length === 0 || bytes.length > 10 * 1024 * 1024) return false;
+    const contentType = obj.httpMetadata?.contentType === "image/png" ? "image/png" : "image/jpeg";
+    const form = new FormData();
+    form.set("source", new Blob([bytes as unknown as BlobPart], { type: contentType }), "cover.jpg");
+    form.set("is_preferred", "true");
+    form.set("access_token", token);
+    const r = await httpJson("POST", `${host}/${videoId}/thumbnails`, {}, form, 60_000);
+    const ok = r.status === 200 && !r.json.error;
+    await logWorkerEvent(env.DB, ok ? "aviso" : "error", `FB clip #${ctx.job.clip_id}: portada ${ok ? "aplicada" : `rechazada (${errorMessage(r.json, `HTTP ${r.status}`)})`} en el reel ${videoId}`, ctx.job.tenant_id).catch(() => {});
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 export async function facebookStep(ctx: PublishContext, env: Env): Promise<PublishResult> {
   const token = ctx.creds.facebook;
   if (!token) return { mode: "draft", reason: "sin Page access token en Cuentas." };
@@ -184,6 +214,8 @@ export async function facebookStep(ctx: PublishContext, env: Env): Promise<Publi
   // de la fase start YA es el id del reel publicado.
   if (r.status === 200 && !r.json.error) {
     const id = (typeof r.json.id === "string" && r.json.id) || (resume.videoId as string);
+    // Portada best-effort tras publicar: nunca bloquea el posted.
+    await setFacebookThumbnail(ctx, env, host, token, id);
     return { mode: "posted", platformId: id, evidenceUrl: `https://www.facebook.com/reel/${id}/` };
   }
   return { mode: "error", reason: `Facebook no publicó: ${errorMessage(r.json, `HTTP ${r.status}`)}`, retryable: isRetryableStatus(r.status) };
