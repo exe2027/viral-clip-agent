@@ -16,7 +16,7 @@ function clip(over: Partial<ClipRow> = {}): ClipRow {
     score: 80, status: "aprobado", subtitle_style: "tiktok", seo_title: "", seo_description: "",
     seo_tags: "", platforms: '["youtube_shorts"]', scheduled_for: null, published_at: null,
     file_deleted: 0, created_at: Date.now(), updated_at: Date.now(), captions: "{}",
-    viral: '{"platforms":{"youtube_shorts":{"score":95}}}', seo_overrides: "[]",
+    viral: '{"platforms":{"youtube_shorts":{"score":95}},"quality_gate":{"decision":"aprobado","pasa":true,"fallos":[],"motivo":"","gate_version":2,"contenido_principal":"gameplay","influencer_visible":true,"gameplay_verificado":true,"caption_verificado":true}}', seo_overrides: "[]",
     preview_seen: 1, archived: 0, origin: "vod", publish_states: "{}", game: "GTA VI",
     publish_blocked: 0, needs_human_transcription: 0, subtitles_complete: 0,
     ...over,
@@ -135,7 +135,7 @@ describe("gates de publicación", () => {
     // Por defecto (require_preview false): el preview no visto no frena.
     // B4: el clip lleva veredicto de calidad aprobado, así que lo
     // que se prueba aquí es solo el preview, no la puerta de calidad.
-    const validated = '{"platforms":{"youtube_shorts":{"score":95}},"quality_gate":{"decision":"aprobado","pasa":true,"fallos":[],"motivo":""}}';
+    const validated = '{"platforms":{"youtube_shorts":{"score":95}},"quality_gate":{"decision":"aprobado","pasa":true,"fallos":[],"motivo":"","gate_version":2,"contenido_principal":"gameplay","influencer_visible":true,"gameplay_verificado":true,"caption_verificado":true}}';
     expect(publishGate("youtube_shorts", gateCtx({ clip: clip({ preview_seen: 0, viral: validated }) }))).toBe(null);
     // Con la casilla activada en Ajustes: vuelve el comportamiento viejo.
     const reason = publishGate("youtube_shorts", gateCtx({ clip: clip({ preview_seen: 0, viral: validated }), settings: { require_preview: true } }));
