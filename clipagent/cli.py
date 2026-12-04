@@ -320,6 +320,14 @@ def main(argv=None):
                           + json.dumps(summary, ensure_ascii=False))
             except Exception as exc:  # noqa: BLE001
                 print(f"revalidación (piggyback) falló: {exc}")
+            # Generación «sabías que» ES/EN si el verificador ve
+            # una cola bajo el piso sin material (2026-12-04).
+            try:
+                from .sabias_que_gen import run_piggyback as _gen
+                print("sabías que gen (piggyback): "
+                      + json.dumps(_gen(), ensure_ascii=False))
+            except Exception as exc:  # noqa: BLE001
+                print(f"sabías que gen (piggyback) falló: {exc}")
         return rc
     if args.command == "watch":
         import watcher as _watcher

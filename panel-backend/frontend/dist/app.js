@@ -289,7 +289,7 @@ function switchTab(name, fromHash) {
 async function loadTab(name) {
   try {
     if (name !== "editor") stopEditorVideo();
-    if (name === "worker") { await loadWorker(); await loadCounters(); await checkOnboardingBanner(); }
+    if (name === "worker") { await loadWorker(); await loadCounters(); await loadPublishHealth(); await checkOnboardingBanner(); }
     if (name === "onboarding") await loadOnboarding();
     if (name === "cola") await loadClips();
     if (name === "sabiasque") await loadSabiasQue();
@@ -424,7 +424,7 @@ async function loadWorker() {
     await loadJobs();
     // Contador "Hoy": se actualiza con cada refresco del inicio
     // (carga, botón Actualizar y refresco de 60 s).
-    await loadCounters();
+    await loadCounters(); await loadPublishHealth();
   } catch (e) {
     list.setAttribute("aria-busy", "false");
     renderWorkerState("offline", null, $("wNote").textContent);
@@ -460,7 +460,7 @@ async function loadJobs() {
 async function workerAction(path, okText, btn, loadingText) {
   if (workerBusy) return;
   workerBusy = true;
-  const btns = [$("btnStart"), $("btnStop"), $("btnRunOnce"), $("btnRefreshW"), $("btnRunYoutube"), $("btnRunFacebook"), $("btnRunSabias"), $("btnRunCompilation"), $("btnStartCfg"), $("btnStopCfg"), $("btnStartHero"), $("btnStopHero")].filter(Boolean);
+  const btns = [$("btnStart"), $("btnStop"), $("btnRunOnce"), $("btnRefreshW"), $("btnRunYoutube"), $("btnRunFacebook"), $("btnRunCompilation"), $("btnStartCfg"), $("btnStopCfg"), $("btnStartHero"), $("btnStopHero")].filter(Boolean);
   const labels = btns.map((b) => b.innerHTML);
   btns.forEach((b) => { b.disabled = true; });
   if (btn) btn.innerHTML = esc(loadingText);
@@ -3561,6 +3561,30 @@ async function loadCounters() {
     box.setAttribute("aria-busy", "false");
   }
 }
+
+// --- Verificador de subidas (2026-12-04, GET /api/publish-health) ---
+// Estado por plataforma + idioma y cola: publicados 24 h, último
+// vídeo, piso 3/tope 5, cola publicable y causa si está en cero.
+// Solo lectura: el destrabado lo hace el Worker en su ciclo.
+async function loadPublishHealth() {
+  const box = $("publishHealthBox");
+  if (!box) return;
+  box.setAttribute("aria-busy", "true");
+  try {
+    const d = await api("/api/publish-health");
+    const channels = d.channels || [];
+    const ago = (ms) => ms == null ? "nunca" : ms >= 86400000 ? `hace ${Math.floor(ms/86400000)} d` : ms >= 3600000 ? `hace ${Math.floor(ms/3600000)} h` : `hace ${Math.max(1, Math.floor(ms/60000))} min`;
+    box.innerHTML = channels.length ? channels.map((c) => {
+      const row = (q, name) => {
+        const x = (c.queues || {})[q] || {};
+        return `<p class="dim user-meta">${esc(name)}: ${esc(String(x.published ?? 0))} en 24 h (piso ${esc(String(x.floor ?? 3))} / tope ${esc(String(x.cap ?? 5))}) · cola publicable ${esc(String(x.publishable_queue ?? 0))} · programados ${esc(String(x.scheduled_jobs ?? 0))}${x.zero_reason ? ` · <b>${esc(x.zero_reason)}</b>` : ""}</p>`;
+      };
+      return `<div class="user-row"><div class="user-text"><p class="user-name">${esc(c.label || "")} — ${esc(c.status || "")}</p><p class="dim user-meta">Último vídeo: ${esc(ago(c.last_published_ago_ms))} · total 24 h: ${esc(String((c.total || {}).published ?? 0))}</p>${row("clips","Clips")}${row("sabias_que","“Sabías que”")}</div></div>`;
+    }).join("") : `<p class="dim">Sin canales conectados.</p>`;
+  } catch (e) {
+    box.innerHTML = `<p><b>No se pudo cargar el verificador.</b></p><p class="dim">${esc(e.message)}</p>`;
+  } finally { box.setAttribute("aria-busy", "false"); }
+}
 // --- Plan de hoy (reglas 2026-11-19, GET /api/daily-plan) ---
 // Qué se publica hoy, en qué cuenta y a qué hora (hora Chile),
 // con topes, calentamiento, espaciamiento y franjas ya
@@ -3867,41 +3891,6 @@ $("btnRunFacebook").addEventListener("click", async () => {
   } catch (e) { showMsg(e.message, "err"); }
   finally { workerBusy = false; setLoading(btn, false); }
 });
-// Formato ¿Sabías que...? (SPEC-sabias-que v2 §2, §7): el usuario
-// rellena el dato, el juego, la URL de YouTube (B-roll), la URL de
-// inspiración (opcional, nunca se descarga), el guion, el inicio y
-// la duración; despacha POST /api/worker/run-sabias-que. El tenant
-// viene de la sesión, nunca del cuerpo. El programa lo corta solo
-// y lo deja en la Cola: nunca se publica solo.
-$("btnToggleSabias").addEventListener("click", () => {
-  $("sabiasForm").classList.toggle("hidden");
-  if (!$("sabiasForm").classList.contains("hidden")) $("sabiasClaim").focus();
-});
-$("btnRunSabias").addEventListener("click", async () => {
-  const claim = ($("sabiasClaim").value || "").trim();
-  const game = $("sabiasGame").value;
-  const evidence = ($("sabiasEvidence").value || "").trim();
-  const inspiration = ($("sabiasInspiration").value || "").trim();
-  const script = ($("sabiasScript").value || "").trim();
-  const start = Number($("sabiasStart").value);
-  const duration = Number($("sabiasDuration").value);
-  if (!claim) { showMsg("Escribe primero el dato en una frase.", "err"); $("sabiasClaim").focus(); return; }
-  if (!evidence) { showMsg("Pega primero la URL de YouTube del video (el B-roll).", "err"); $("sabiasEvidence").focus(); return; }
-  if (!script) { showMsg("Escribe primero el guion en español (60-90 palabras).", "err"); $("sabiasScript").focus(); return; }
-  if (workerBusy) return;
-  workerBusy = true;
-  const btn = $("btnRunSabias");
-  setLoading(btn, true, "Despachando…");
-  try {
-    const body = { fact_claim: claim, fact_game: game, fact_evidence_url: evidence, script_es: script, start_sec: start, duration_s: duration, language: "es" };
-    if (inspiration) body.inspiration_url = inspiration;
-    const r = await api("/api/worker/run-sabias-que", { method: "POST", body: JSON.stringify(body) });
-    if (r && r.ok === false) showMsg("No se pudo despachar: " + (r.reason || r.error || "motivo desconocido"), "err");
-    else { showMsg("¿Sabías que...? despachado: el programa lo corta solo y lo deja en la Cola para que lo apruebes.", "info"); $("sabiasClaim").value = ""; $("sabiasEvidence").value = ""; $("sabiasInspiration").value = ""; $("sabiasScript").value = ""; }
-    await loadWorker();
-  } catch (e) { showMsg(e.message, "err"); }
-  finally { workerBusy = false; setLoading(btn, false); }
-});
 // Crear la recopilación larga en CircleCI (spec 2026-11-26, §5.6):
 // espejo de btnRunFacebook; despacha POST /api/worker/run-compilation
 // (sin parámetros: un disparo construye y sube los dos vídeos de
@@ -3928,6 +3917,7 @@ $("btnUpload").addEventListener("click", uploadSelected);
 $("dailyPlanDate").value = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Santiago", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
 $("btnDailyPlan").addEventListener("click", loadDailyPlan);
 $("btnCounters").addEventListener("click", loadCounters);
+$("btnPublishHealth")?.addEventListener("click", loadPublishHealth);
 // Crear clip a mano (Cola): el formulario se carga (influencers +
 // cuentas) la primera vez que se abre; el idioma re-filtra las
 // plataformas por cuenta conectada.

@@ -105,6 +105,12 @@
         </div>
         <div id="countersBox" aria-live="polite"><p class="dim">Cargando contador…</p></div>
       </div>
+      <div class="card" id="publishHealthCard">
+        <h2>Verificador de subidas</h2>
+        <p class="dim">Si se está subiendo o no, por plataforma e idioma: publicados en 24 h, último vídeo, piso 3 / tope 5, cola publicable y causa si está en cero. El verificador corre solo cada hora dentro del Worker, intenta destrabar y deja alerta con la causa exacta.</p>
+        <div class="row"><button id="btnPublishHealth" type="button" class="ghost">Actualizar verificador</button></div>
+        <div id="publishHealthBox" aria-live="polite"><p class="dim">Cargando verificador…</p></div>
+      </div>
       <div class="card" id="dailyPlanCard">
         <h2>Plan de hoy</h2>
         <p class="dim">Qué se publica hoy, en qué cuenta y a qué hora (hora de Chile), según las reglas 2026-11-19: topes por plataforma, calentamiento, espaciamiento y franjas 12:00–14:00, 18:00–20:00 y 21:00–23:00. Lo que no cabe queda en cola.</p>
@@ -138,33 +144,6 @@
         <div class="row row-fill">
           <input id="facebookUrl" type="url" inputmode="url" placeholder="URL de Facebook (opcional) — pega un reel para cortarlo solo" aria-label="URL de Facebook para cortar">
           <button id="btnRunFacebook" type="button" class="ghost">Cortar de Facebook</button>
-        </div>
-        <div class="row row-fill">
-          <button id="btnToggleSabias" type="button" class="ghost">¿Sabías que...? — crear un corto con un dato</button>
-        </div>
-        <div id="sabiasForm" class="hidden">
-          <div class="row row-fill">
-            <input id="sabiasClaim" type="text" placeholder="El dato en una frase (p. ej. Ese clip viral que circula como GTA 6 es en realidad GTA 5 en Fort Zancudo)" aria-label="Dato en una frase">
-          </div>
-          <div class="row row-fill">
-            <select id="sabiasGame" aria-label="Juego real">
-              <option value="GTA V">GTA V</option>
-              <option value="GTA 6">GTA 6</option>
-            </select>
-            <input id="sabiasEvidence" type="url" inputmode="url" placeholder="URL de YouTube del video (el B-roll)" aria-label="URL de YouTube del video">
-          </div>
-          <div class="row row-fill">
-            <input id="sabiasInspiration" type="url" inputmode="url" placeholder="URL de inspiración (opcional, nunca se descarga)" aria-label="URL de inspiración opcional">
-          </div>
-          <div class="row row-fill">
-            <textarea id="sabiasScript" rows="3" placeholder="Guion en español (60-90 palabras)" aria-label="Guion en español"></textarea>
-          </div>
-          <div class="row row-fill">
-            <input id="sabiasStart" type="number" min="0" value="0" aria-label="Segundo de inicio del segmento">
-            <input id="sabiasDuration" type="number" min="30" max="45" value="40" aria-label="Duración en segundos (30-45)">
-            <button id="btnRunSabias" type="button" class="ghost">Crear ¿Sabías que...?</button>
-          </div>
-          <p class="dim">El programa corta el corto solo y lo deja en la Cola para que lo apruebes: nunca se publica solo.</p>
         </div>
         <div class="row row-fill">
           <button id="btnRunCompilation" type="button" class="ghost">Crear recopilación larga</button>

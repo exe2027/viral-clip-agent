@@ -507,6 +507,25 @@ class PanelBridge:
             f"/api/clips?status=publicado&limit={int(limit)}"
             ).get("clips") or []
 
+    def publish_health(self):
+        """GET /api/publish-health (verificador de subidas)."""
+        self._ensure_login()
+        return self._request("GET", "/api/publish-health")
+
+    def upload_sabias_que_video(self, item_id, video_path):
+        """PUT /api/sabias-que/:id/video con el MP4 generado."""
+        self._ensure_login()
+        with open(video_path, "rb") as f:
+            data = f.read()
+        return self._request(
+            "PUT", f"/api/sabias-que/{item_id}/video", raw=data,
+            content_type="video/mp4")
+
+    def approve_sabias_que(self, item_id):
+        """POST /api/sabias-que/:id/aprobar (borrador->en_revision->listo)."""
+        self._ensure_login()
+        return self._request("POST", f"/api/sabias-que/{item_id}/aprobar", body={})
+
     def list_sabias_que(self):
         """GET /api/sabias-que (lista del tenant, para el dedup
         entre tenants: la misma fuente no puede ser "sabías que"

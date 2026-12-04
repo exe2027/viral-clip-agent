@@ -491,9 +491,10 @@ export interface SabiasJobPayload {
   fact_evidence_url: string;
   inspiration_url?: string;
   script_es: string;
+  script_en?: string;
   start_sec: number;
   duration_s: number;
-  language: "es";
+  language: "es" | "en";
 }
 
 async function dispatchCerebro(env: Env, eventType: string, tenant: Tenant, youtubeUrl?: string, facebookUrl?: string, sabiasJob?: SabiasJobPayload): Promise<boolean> {
@@ -603,6 +604,7 @@ async function dispatchCerebro(env: Env, eventType: string, tenant: Tenant, yout
           sabias_fact_evidence_url: sabiasJob.fact_evidence_url,
           ...(sabiasJob.inspiration_url ? { sabias_inspiration_url: sabiasJob.inspiration_url } : {}),
           sabias_script_es: sabiasJob.script_es,
+          ...(sabiasJob.script_en ? { sabias_script_en: sabiasJob.script_en } : {}),
           sabias_start_sec: sabiasJob.start_sec,
           sabias_duration_s: sabiasJob.duration_s,
           sabias_language: sabiasJob.language,
@@ -2856,9 +2858,13 @@ async function handleFetch(req: Request, env: Env, _ctx: ExecutionContext): Prom
       const evidenceUrl = typeof body.fact_evidence_url === "string" ? body.fact_evidence_url.trim() : "";
       const inspirationUrl = typeof body.inspiration_url === "string" ? body.inspiration_url.trim() : "";
       const scriptEs = typeof body.script_es === "string" ? body.script_es.trim() : "";
+      const scriptEn = typeof body.script_en === "string" ? body.script_en.trim() : "";
       const startSec = body.start_sec;
       const durationS = body.duration_s;
       const language = typeof body.language === "string" ? body.language.trim() : "es";
+      // EN (2026-12-04): mismo formato, guion en inglés y voz
+      // Adrian; el cerebro genera sin login manual del panel.
+      const script = language === "en" ? (scriptEn || scriptEs) : scriptEs;
       if (!factClaim) return err("fact_claim es obligatorio (una frase con el dato).", 400);
       if (factGame !== "GTA V" && factGame !== "GTA 6") {
         return err("fact_game debe ser canónico: \"GTA V\" o \"GTA 6\".", 400);
@@ -2869,10 +2875,10 @@ async function handleFetch(req: Request, env: Env, _ctx: ExecutionContext): Prom
       if (inspirationUrl && !/^https?:\/\//i.test(inspirationUrl)) {
         return err("inspiration_url debe ser una URL válida.", 400);
       }
-      if (!scriptEs) return err("script_es es obligatorio (el guion en español, 60-90 palabras).", 400);
-      const words = scriptEs.split(/\s+/).filter(Boolean).length;
+      if (!script) return err(language === "en" ? "script_en es obligatorio (el guion en inglés, 60-90 palabras)." : "script_es es obligatorio (el guion en español, 60-90 palabras).", 400);
+      const words = script.split(/\s+/).filter(Boolean).length;
       if (words < 60 || words > 90) {
-        return err(`script_es debe tener entre 60 y 90 palabras (tiene ${words}).`, 400);
+        return err(`${language === "en" ? "script_en" : "script_es"} debe tener entre 60 y 90 palabras (tiene ${words}).`, 400);
       }
       if (typeof startSec !== "number" || !Number.isInteger(startSec) || startSec < 0) {
         return err("start_sec debe ser un número entero mayor o igual a 0.", 400);
@@ -2880,16 +2886,17 @@ async function handleFetch(req: Request, env: Env, _ctx: ExecutionContext): Prom
       if (typeof durationS !== "number" || !Number.isInteger(durationS) || durationS < 30 || durationS > 45) {
         return err("duration_s debe ser un número entero entre 30 y 45.", 400);
       }
-      if (language !== "es") return err("language debe ser \"es\" en v1.", 400);
+      if (language !== "es" && language !== "en") return err("language debe ser \"es\" o \"en\".", 400);
       const ok = await dispatchCerebro(env, "sabias-que", tenant, undefined, undefined, {
         fact_claim: factClaim,
         fact_game: factGame as "GTA V" | "GTA 6",
         fact_evidence_url: evidenceUrl,
         ...(inspirationUrl ? { inspiration_url: inspirationUrl } : {}),
         script_es: scriptEs,
+        ...(language === "en" ? { script_en: script } : {}),
         start_sec: startSec,
         duration_s: durationS,
-        language: "es",
+        language: language as "es" | "en",
       });
       if (!ok) {
         return json(
@@ -5049,11 +5056,13 @@ export default {
             if (anyPublishable) {
               await autoEnqueueTopClips(env, tenant).catch(() => {});
               await autoEnqueueSabiasQue(env, tenant).catch(() => {});
-            } else if (dispatchBudget.allow("revalidate")) {
-              // Sin material que pase el gate: revalidar la cola
-              // retenida / rellenar SEO por el dispatch de siempre
-              // (throttle propio de 6 h dentro de maybe*).
-              await maybeDispatchRevalidate(env, tenant, event.scheduledTime).catch(() => {});
+            } else {
+              // Sin material publicable: generación dentro del
+              // proyecto. panel-live corre el cerebro (clips
+              // ES/EN + piggyback «sabías que» EN/ES de
+              // clipagent.sabias_que_gen) sin login manual.
+              await maybeDispatchLive(env, tenant).catch(() => {});
+              if (dispatchBudget.allow("revalidate")) await maybeDispatchRevalidate(env, tenant, event.scheduledTime).catch(() => {});
             }
           }).catch(() => {});
         }
