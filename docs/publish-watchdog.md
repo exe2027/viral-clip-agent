@@ -1,5 +1,7 @@
 # Vigilante de publicación
 
+> **Histórico en lo que contradiga el estado vigente 2026-12-04** (README §2026-12-04): cuotas 3–5/día por plataforma/cuenta, espaciado 90–180 min sin franjas fijas, gate v2 fail-closed, verificador de subidas en el panel. Las filas fechadas se conservan como registro.
+
 > 2026-11-21, orden del usuario: hace automáticamente lo que hoy
 > hace Muse por el chat cuando el Worker o las subidas fallan —
 > revisa D1, reintenta lo atascado, verifica las URLs publicadas

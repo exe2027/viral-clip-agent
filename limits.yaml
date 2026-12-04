@@ -1,55 +1,27 @@
-# limits.yaml — TOPES DIARIOS COMO REGLAS (reglas de publicación 2026-11-19).
+# limits.yaml — CUOTAS VIGENTES 2026-12-04 (decisión 2026-11-30).
 #
-# Los topes los pone el agente como regla, porque conoce los topes
-# de subida de cada plataforma. El usuario NO tiene que adivinarlos:
-# en Ajustes del panel se muestran ya puestos con estos valores.
-# Cada tope = límite interno del proyecto con margen de seguridad
-# para cuentas nuevas. Los valores DEBEN coincidir con los del
-# panel (panel-backend/worker/src/db.ts, DEFAULT_PANEL_SETTINGS):
-# el panel es el que aplica los topes al publicar; este archivo es
-# la regla que usa el publisher del repo.
-# Si falta este archivo, publisher.py usa los mismos valores como
-# fallback en el código (ver load_limits).
+# 3–5 vídeos/día por plataforma y cuenta: piso 3 (plan_per_day),
+# tope 5 (max_per_day y rolling_24h_max) en 24 h móviles, por
+# plataforma × idioma × cola en el panel. Espaciado 90–180 min
+# (configurado 2 h; YouTube 3 h), sin franjas horarias fijas:
+# time_slots queda solo como referencia histórica de planificación
+# y NO es puerta de publicación. Días activos: 7/semana.
+# El panel (Worker + D1 settings) es quien aplica las cuotas al
+# publicar; este archivo es la misma regla para el publisher del
+# repo. Ver README §2026-12-04 y docs/VERIFICADOR-SUBIDAS.md.
 #
-# REGLAS 2026-11-19 (reemplazan las del 2026-11-18):
-# - Ritmo normal: TikTok 2/día, Instagram 1/día, YouTube 1/día,
-#   Facebook 1/día. Máximo duro: TikTok 3, resto 2. Al máximo solo
-#   si la cuenta tiene >30 días sin restricción + cola viral alta
-#   + últimas 7 mantienen/suben alcance (regla 6).
-# - Nunca más de 3 publicaciones por cuenta en 24 h móviles
-#   (rolling_24h_max).
-# - Calentamiento: cuenta NUEVA si <14 días o <20 publicaciones.
-#   Semana 1: máx 1/día. Semana 2: máx 1/día diario. Semana 3+:
-#   ritmo normal. Subir solo sin avisos/restricciones/caída de
-#   alcance. (Antes: nueva hasta 30 días + 10 publicaciones.)
-# - Espaciamiento: misma cuenta mismo día mín 3 h (4 h YouTube),
-#   mín absoluto 5 min; mismo clip en distintas plataformas 15-30
-#   min mín (ideal 12-24 h); nunca el mismo clip en 2 cuentas de
-#   la misma plataforma el mismo día.
-# - Franjas (hora Chile, REVOCA la decisión 2026-11-18 "sin
-#   franja"): mañana 12:00-14:00, tarde 18:00-20:00, noche
-#   21:00-23:00. 1/día: tarde o noche. 2+: mediodía + noche. Hora
-#   exacta varía ±10 min cada día (jitter determinista).
-# - Días activos por semana: TikTok 5-6, resto 4-5; 1 día libre
-#   por semana por cuenta (rotativo, determinista por
-#   cuenta+semana).
-# - Errores: temporal (red, 429) reintento 5, 15, 45 min, máx 3.
-#   Spam/límite: detener esa cuenta, pausa 48 h, reprogramar al
-#   día siguiente, NO reintentar el mismo día. Nunca esquivar
-#   cambiando de cuenta, IP o método.
-
 # YouTube: la cuota de la Data API v3 ya no limita (videos.insert
-# cuesta 1 unidad, ~100 llamadas/día; el plan 1/día queda muy por
+# cuesta 1 unidad, ~100 llamadas/día; el plan 3/día queda muy por
 # debajo). El tope real es de prudencia anti-ban para cuentas
-# nuevas: plan 1/día, máximo 2/día. Fuente cuota:
+# nuevas: piso 3/día, máximo 5/día. Fuente cuota:
 # https://developers.google.com/youtube/data/revision_history
 # (revisado 2026-11-17; historial: 4 dic 2025 baja a ~100 u.,
 # 1 jun 2026 bucket propio, 2 nov 2026 1 unidad por llamada).
 youtube_shorts:
-  plan_per_day: 1
-  max_per_day: 2
-  days_per_week_min: 4
-  days_per_week_max: 5
+  plan_per_day: 3
+  max_per_day: 5
+  days_per_week_min: 7
+  days_per_week_max: 7
   quota_upload_cost_units: 1
   quota_upload_calls_per_day: 100
   quota_other_daily_units: 10000
@@ -70,10 +42,10 @@ youtube_shorts:
 # por debajo. zernio_* son los topes DE LA PLATAFORMA (no se
 # superan nunca); plan/max son los topes del proyecto.
 tiktok:
-  plan_per_day: 2
-  max_per_day: 3
-  days_per_week_min: 5
-  days_per_week_max: 6
+  plan_per_day: 3
+  max_per_day: 5
+  days_per_week_min: 7
+  days_per_week_max: 7
   zernio_per_day: 15
   zernio_pending_drafts_max: 5
   zernio_source_url: "https://docs.zernio.com"
@@ -84,37 +56,37 @@ tiktok:
 
 # Instagram Reels (Meta): la doc oficial devolvió 403 al verificarla
 # 2026-11-17; las guías citan 50 Reels/día por cuenta (sin verificar
-# en la fuente oficial). Plan 1/día = margen grande sobre ese valor.
+# en la fuente oficial). Piso 3/día = margen grande sobre ese valor.
 instagram_reels:
-  plan_per_day: 1
-  max_per_day: 2
-  days_per_week_min: 4
-  days_per_week_max: 5
+  plan_per_day: 3
+  max_per_day: 5
+  days_per_week_min: 7
+  days_per_week_max: 7
   platform_daily_limit_claimed: 50
   source_url: "https://developers.facebook.com/docs/instagram-platform/instagram-api-with-instagram-login/"
   reviewed: null
   note: "TODO: la doc oficial de Meta devolvió 403 al verificarla 2026-11-17; el flujo (contenedor -> FINISHED -> publicar, URL HTTPS pública obligatoria) está corroborado por varias guías que citan esa doc. Sin verificar: límite diario (50 vs 100 según la fuente) y duración máxima por API (90 s vs 15 min). plan/max son topes internos del proyecto."
 
 # Facebook Reels (Meta): las guías citan 30 Reels/día por Página
-# (sin verificar en la fuente oficial). Plan 1/día = margen grande.
+# (sin verificar en la fuente oficial). Piso 3/día = margen grande.
 facebook_reels:
-  plan_per_day: 1
-  max_per_day: 2
-  days_per_week_min: 4
-  days_per_week_max: 5
+  plan_per_day: 3
+  max_per_day: 5
+  days_per_week_min: 7
+  days_per_week_max: 7
   platform_daily_limit_claimed: 30
   source_url: "https://developers.facebook.com/docs/video-api/guides/reels-publishing"
   reviewed: null
   note: "TODO: la doc oficial de Meta devolvió 403 al verificarla 2026-11-17; el flujo en 3 fases (start -> rupload.facebook.com -> finish) está corroborado por varias guías que citan esa doc. Requisitos del video (MP4 9:16, 3-90 s) y límite de 30 Reels/día por Página según esas guías, sin verificar en la fuente oficial. plan/max son topes internos del proyecto."
 
 # Frenos internos del proyecto (no son límites de plataforma).
-min_spacing_hours: 3
-youtube_spacing_hours: 4
+min_spacing_hours: 2
+youtube_spacing_hours: 3
 min_spacing_minutes: 5
 cross_platform_min_minutes: 15
 cross_platform_ideal_hours_min: 12
-rolling_24h_max: 3
-rest_day_per_week: 1
+rolling_24h_max: 5
+rest_day_per_week: 0
 slot_jitter_minutes: 10
 # Franjas de publicación (hora Chile, America/Santiago).
 # REVOCA la decisión 2026-11-18 ("sin franja horaria").

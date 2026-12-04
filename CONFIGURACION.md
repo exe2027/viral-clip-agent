@@ -1,5 +1,7 @@
 # Configuración inicial — preguntas para Muse (una sola vez)
 
+> **Estado vigente 2026-12-04:** panel https://avc-em9.pages.dev; formatos clip / «sabías que» ES (Nandez) y EN (Adrian) con subtítulos bajo el vídeo / meme / clip de noticia del influencer (su voz, sin narración, idioma del influencer); cuotas 3–5/día por plataforma/cuenta, espaciado 90–180 min; duración variable tope 60 s; gate v2 fail-closed; verificador de subidas en el panel (`GET /api/publish-health`). Si algo de abajo contradice esto o el README §2026-12-04, manda lo vigente.
+
 Cuando alguien le entrega este repo a Muse, Muse tiene que hacer **todas** las preguntas de este archivo **en un solo mensaje**, no una por una. La persona responde todo junto, en un solo mensaje, y recién ahí Muse configura el repo.
 
 ## Instrucciones para Muse
@@ -9,7 +11,7 @@ Cuando alguien le entrega este repo a Muse, Muse tiene que hacer **todas** las p
 3. Si una respuesta dice "por defecto" o "no sé", usa el valor por defecto y márcalo como pendiente de confirmar.
 4. Las claves y secretos **nunca** van en el chat, en el README ni en el repo. Van en un archivo `.env` en la raíz (ya está en el `.gitignore`) o por el flujo seguro de Muse. Nunca pidas una tarjeta de crédito: la API de Gemini gratis no la necesita (ver abajo).
 5. Al terminar, escribe los valores en su lugar (`config.yaml`, `streamers.yaml`, `.env`, y las Cuentas e Influencers del panel web) y devuelve un resumen de qué quedó configurado y qué quedó pendiente.
-6. **El panel web es la vía principal** (https://TU_PANEL.pages.dev, login `tu-usuario`): las cuentas de publicación y los streamers se configuran y se verifican ahí, en Cuentas e Influencers. Lo de este archivo es para que una sesión nueva sepa qué preguntar y dónde va cada respuesta; **todo cambio tiene que terminar desplegado y verificado en la web, nada local**.
+6. **El panel web es la vía principal** (https://avc-em9.pages.dev, login `tu-usuario`): las cuentas de publicación y los streamers se configuran y se verifican ahí, en Cuentas e Influencers. Lo de este archivo es para que una sesión nueva sepa qué preguntar y dónde va cada respuesta; **todo cambio tiene que terminar desplegado y verificado en la web, nada local**.
 
 ## Cómo responder
 
@@ -26,7 +28,7 @@ Copia la plantilla del final, rellénala y mándala en un solo mensaje. Puedes e
 | ¿De qué juego son los clips? | Ej: GTA 6, GTA V RP, Counter-Strike 2 | GTA 6 | `config.yaml > channel.game` y `layout.game` |
 | ¿En qué idioma es el canal? | es / en / both | es | `config.yaml > channel.language` |
 | ¿Cuál es el nicho, en una frase? | Ej: clips de directos | clips de directos | `config.yaml > channel.niche` |
-| ¿Dónde está el panel web? ¿Con qué login se entra? | Ej: TU_PANEL.pages.dev, usuario tu-usuario | https://TU_PANEL.pages.dev, usuario `tu-usuario` (tenant `tu-usuario`) | Panel web (Cuentas, Cola, Influencers) |
+| ¿Dónde está el panel web? ¿Con qué login se entra? | Ej: avc-em9.pages.dev, usuario tu-usuario | https://avc-em9.pages.dev, usuario `tu-usuario` (tenant `tu-usuario`) | Panel web (Cuentas, Cola, Influencers) |
 
 ## 2. Streamers con permiso (lista blanca)
 
@@ -53,7 +55,7 @@ Solo se cortan y se publican clips de streamers que están en esta lista. Estar 
 | ¿Cuál es el page_id de la Página de Facebook (para publicar Reels por API)? | El número de la Página en Meta | Por configurar en el panel (Cuentas > Meta, extra) | Panel web > Cuentas > Meta (extra) |
 | ¿Dónde están servidos los clips con HTTPS (para que Instagram los descargue)? | La base de tu hosting estático, ej: https://clips.tudominio.com/ | R2 del panel (dominio público de Cloudflare, configurado en el Worker) | `wrangler.toml > PUBLIC_BASE_URL` / Worker |
 | Al publicar en YouTube, ¿se publica también en TikTok, Instagram y Facebook automáticamente (fan-out)? | sí / no | Sí (cada plataforma con sus propias puertas; el fallo de una no bloquea a las otras) | `config.yaml > fanout.enabled` |
-| ¿Cuántos clips al día se pueden publicar por plataforma? | Números por plataforma | YouTube plan 3 / máx 5; TikTok, Instagram y Facebook plan 2 / máx 3; cuentas nuevas 1/día; mínimo 2 h entre publicaciones | `limits.yaml` |
+| ¿Cuántos clips al día se pueden publicar por plataforma? | Números por plataforma | 3–5 vídeos/día por plataforma y cuenta (piso 3, tope 5 en 24 h, por plataforma × idioma × cola); espaciado 90–180 min, sin franjas fijas | `limits.yaml` |
 | ¿En qué horario se publica? | Ej: 18:00-23:59 hora de Chile | **Sin franja horaria** (decisión 2026-11-18: se publica a cualquier hora; los topes diarios se respetan igual) | Sin franja (eliminada 2026-11-18) |
 
 ## 4. Clips
@@ -61,7 +63,7 @@ Solo se cortan y se publican clips de streamers que están en esta lista. Estar 
 | Pregunta | Opciones / ejemplo | Por defecto | Dónde va |
 |---|---|---|---|
 | ¿Cuántos clips por VOD? | Número, ej: 5 | 5 | `--top-n` / `config.yaml` |
-| ¿Cuánto tiene que durar cada clip? | Objetivo y rango, ej: 40 s, entre 40 y 60 s | **Objetivo 40 s, entre 40 y 60 s, tope duro 60 s; 25-35 s prohibido, nunca 30 s** | `config.yaml > clips.target_duration_s / min_duration_s / max_duration_s` |
+| ¿Cuánto tiene que durar cada clip? | Ventana variable alrededor del pico, tope 60 s | **Duración variable [pico − 20 s, pico + hasta 40 s], tope duro 60 s; nunca duración fija** | `config.yaml > clips.target_duration_s / min_duration_s / max_duration_s` |
 | ¿Cuántos segundos antes del pico empieza el corte? | Número, ej: 20 | 20 | `config.yaml > clips.pre_roll` |
 | ¿Ventana de chat para detectar picos? | Número en segundos, ej: 10 | 10 | `config.yaml > clips.window` |
 | ¿Separación mínima entre picos? | Número en segundos, ej: 60 | 60 | `config.yaml > clips.min_separation` |
@@ -112,7 +114,7 @@ Estilos exactos (`clipagent/config.py > subtitle_styles`):
 
 | Pregunta | Opciones / ejemplo | Por defecto | Dónde va |
 |---|---|---|---|
-| ¿Dónde va a correr? | Tu computador / un servidor / otro | **Panel web en Cloudflare** (https://TU_PANEL.pages.dev) + cerebro en GitHub Actions; el repo local es solo para desarrollar | — |
+| ¿Dónde va a correr? | Tu computador / un servidor / otro | **Panel web en Cloudflare** (https://avc-em9.pages.dev) + cerebro en GitHub Actions; el repo local es solo para desarrollar | — |
 | ¿Qué sistema operativo? | Ej: Linux, macOS, Windows | Linux | — |
 | ¿Ya tienes Python 3.10+, FFmpeg y TwitchDownloaderCLI instalados? | sí / no | Ver tutorial del README | — |
 | ¿Quieres que revise VODs nuevos solo, en algún horario? | Ej: todos los días a las 09:00 | Worker con cron cada 5 min en el panel; cortador en vivo en construcción (Fase 0 sombra → Fase 1 semi-manual 19 nov) | Panel web > Worker |
@@ -184,11 +186,10 @@ live hype v2 (ver §4): múltiplo ≥ 3,0 O `hype_ratio ≥ 1,3 + score ≥ 14
   (`clipagent/audio.py::shout_spikes`, ≥ +8 dB sobre la mediana de
   10 s y ≥ -30 dBFS) se registran pero NO tocan las fórmulas.
 
-### 9.4 Corte (40–60 s, solo el segmento)
+### 9.4 Corte (duración variable, tope 60 s, solo el segmento)
 
 ```bash
-# El corte es 40–60 s, nunca menos de 40 ni más de 60, nunca 30 exacto.
-# Objetivo 40 s (20 s antes del pico + 20 s después).
+# Ventana [pico − 20 s, pico + hasta 40 s], tope duro 60 s.
 # Solo se baja el trozo del clip, nunca el VOD entero.
 ```
 
@@ -246,10 +247,9 @@ ffprobe -v error -show_entries format=duration,size \
 PANEL_SESSION_TOKEN=... python3 runs/live/rubius_2026-11-18/enqueue_clip.py \
   runs/2932415021-p3220 \
   runs/2932415021-p3220/clips/clip_01_t53m20s_s14.3_r7h4_rdjavi_subs_C_v3_karaoke.mp4
-# Verificar EN EL PANEL (TU_PANEL.pages.dev, Cola) que el clip aparece
+# Verificar EN EL PANEL (avc-em9.pages.dev, Cola) que el clip aparece
 # con su MP4 subido. La publicación pasa por publishGate y el fan-out a las
-# 4 plataformas; topes: YT plan 3/máx 5 al día, TikTok/IG/FB plan 2/máx 3,
-# cuentas nuevas 1/día, mínimo 2 h entre publicaciones, sin franja horaria.
+# 4 plataformas; topes: 3–5/día por plataforma/cuenta, espaciado 90–180 min, sin franjas fijas.
 ```
 
 El token/sesión del panel NUNCA se pide por chat ni se escribe en el
@@ -352,7 +352,7 @@ CANAL
 - Juego: GTA 6
 - Idioma (es / en / both): es
 - Nicho: clips de directos
-- Panel web: https://TU_PANEL.pages.dev, usuario tu-usuario (tenant tu-usuario)
+- Panel web: https://avc-em9.pages.dev, usuario tu-usuario (tenant tu-usuario)
 
 STREAMERS CON PERMISO
 - tu-streamer, twitch, GTA 6, es, TU_FECHA_PERMISO (activo)
@@ -363,12 +363,12 @@ CUENTAS
 - TikTok (@tu-cuenta, creada, app sin auditar; por Zernio, draft-first)
 - Instagram (@tu-cuenta, profesional, vinculada a la Página TuCanal, Meta por verificar en el panel)
 - Facebook (TuCanal, creada, Meta por verificar en el panel)
-- Clips por día: YouTube plan 3 / máx 5; TikTok, Instagram y Facebook plan 2 / máx 3; cuentas nuevas 1/día; mínimo 2 h entre publicaciones
+- Clips por día: 3–5 vídeos/día por plataforma y cuenta (piso 3, tope 5 en 24 h, por plataforma × idioma × cola); espaciado 90–180 min, sin franjas fijas
 - Horario: sin franja horaria (se publica a cualquier hora)
 
 CLIPS
 - Clips por VOD: 5
-- Duración: objetivo 40 s, entre 40 y 60 s, tope 60 s; 25-35 s prohibido, nunca 30 s
+- Duración: variable [pico − 20 s, pico + hasta 40 s], tope 60 s
 - Segundos antes del pico: 20
 - Ventana de chat: 10 s
 - Separación mínima: 60 s
@@ -386,7 +386,7 @@ SUBTÍTULOS
 TÍTULOS Y HASHTAGS
 - Hashtags ES: #GTA6 #GTA6Clips #TuCanal #GTA #RockstarGames #gaming
 - Hashtags EN: #GTA6 #GTA6Clips #GTA #RockstarGames #gaming #clips
-- ¿Publicar sin mi aprobación? Sí, automática con puertas (viralidad ≥ 50, SEO ≥ 90, subtítulos completos, lista blanca, topes diarios, preview visto)
+- ¿Publicar sin mi aprobación? Sí, automática con gate v2 fail-closed, SEO por plataforma, subtítulos y cuotas 3–5
 
 APIS Y CLAVES
 - Gemini API key: por crear en AI Studio, gratis y sin tarjeta; se guarda en secreto de GitHub y en .env, nunca en el repo; visión para miniaturas implementada, veto de títulos todavía sin cablear en auto_clips.py
@@ -394,14 +394,14 @@ APIS Y CLAVES
 - Otras APIs: Zernio (TikTok, draft-first)
 
 ENTORNO
-- Dónde corre: panel web en Cloudflare (TU_PANEL.pages.dev) + cerebro en GitHub Actions; repo local solo para desarrollar
+- Dónde corre: panel web en Cloudflare (avc-em9.pages.dev) + cerebro en GitHub Actions; repo local solo para desarrollar
 - Sistema operativo: Linux
 - Python, FFmpeg y TwitchDownloaderCLI: sí
 - Revisión automática: Worker con cron cada 5 min; cortador en vivo en construcción (Fase 0 sombra → Fase 1 semi-manual)
 
 PENDIENTE
 - Crear las cuentas API de YouTube y TikTok en Cuentas (tu-usuario) y verificarlas
-- Clip fuerte (viralidad ≥ 50, 40-60 s, subtítulos verificados) en la Cola de la web: el 3220 de Rubius ya está listo (v3 karaoke, 48,02 s, viralidad 53,8, SEO 92/94/94/94) pero el encolado está bloqueado por falta de PANEL_SESSION_TOKEN
+- Clip fuerte (gate v2, tope 60 s, subtítulos verificados) en la Cola de la web: el 3220 de Rubius ya está listo (v3 karaoke, 48,02 s, viralidad 53,8, SEO 92/94/94/94) pero el encolado está bloqueado por falta de PANEL_SESSION_TOKEN
 - Re-render del 7775 con la plantilla estilo Willyrex (rdjavi C en el código) + karaoke (pasa scores: viralidad 52,5, SEO 100/100/100/100)
 - Primera publicación real desde la web
 - Cortador en vivo y TikTok en público automático (auditoría en curso)

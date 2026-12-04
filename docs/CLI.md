@@ -68,3 +68,15 @@ Base URL: `--base-url` > `AVC_<TENANT>_BASE_URL` >
 nueva se añade como dato en `tenants.yaml` (`id` + `base_url`), sin
 tocar código. Ningún secreto se imprime: la salida sanea claves de
 token/password/secret/credential venga lo que venga de la API.
+
+## Verificador de subidas
+
+El verificador vive en el proyecto (tarjeta en el panel
+https://avc-em9.pages.dev y endpoint autenticado
+`GET /api/publish-health` por tenant): publicados 24 h, último
+vídeo, piso 3/tope 5 por plataforma × idioma × cola, cola
+publicable y causa si está en cero; revisión horaria con
+auto-destrabe y alerta. Todavía no es un comando `avc`: para
+revisarlo por CLI se usan `avc counters` + `avc jobs` de todas las
+cuentas (`--tenant all`). Reglas vigentes y formatos: README
+§2026-12-04 y `docs/VERIFICADOR-SUBIDAS.md`.

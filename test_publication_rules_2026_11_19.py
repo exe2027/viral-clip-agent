@@ -78,18 +78,18 @@ class TestLimits20261119(unittest.TestCase):
         limits = load_limits()
         self.assertEqual(
             (limits["youtube_shorts"]["plan_per_day"],
-             limits["youtube_shorts"]["max_per_day"]), (1, 2))
+             limits["youtube_shorts"]["max_per_day"]), (3, 5))
         self.assertEqual(
             (limits["tiktok"]["plan_per_day"],
-             limits["tiktok"]["max_per_day"]), (2, 3))
+             limits["tiktok"]["max_per_day"]), (3, 5))
         self.assertEqual(
             (limits["instagram_reels"]["plan_per_day"],
-             limits["instagram_reels"]["max_per_day"]), (1, 2))
+             limits["instagram_reels"]["max_per_day"]), (3, 5))
         self.assertEqual(
             (limits["facebook_reels"]["plan_per_day"],
-             limits["facebook_reels"]["max_per_day"]), (1, 2))
-        self.assertEqual(DAILY_LIMITS["youtube_shorts"], (1, 2))
-        self.assertEqual(DAILY_LIMITS["tiktok"], (2, 3))
+             limits["facebook_reels"]["max_per_day"]), (3, 5))
+        self.assertEqual(DAILY_LIMITS["youtube_shorts"], (3, 5))
+        self.assertEqual(DAILY_LIMITS["tiktok"], (3, 5))
         # Cuota YT y Zernio no cambian (datos de plataforma).
         self.assertEqual(
             limits["youtube_shorts"]["quota_upload_cost_units"], 1)
@@ -99,23 +99,23 @@ class TestLimits20261119(unittest.TestCase):
 
     def test_espaciamiento_rolling_warmup_slots_y_backoff(self):
         limits = load_limits()
-        self.assertEqual(limits["min_spacing_hours"], 3)
-        self.assertEqual(limits["youtube_spacing_hours"], 4)
+        self.assertEqual(limits["min_spacing_hours"], 2)
+        self.assertEqual(limits["youtube_spacing_hours"], 3)
         self.assertEqual(limits["min_spacing_minutes"], 5)
         self.assertEqual(limits["cross_platform_min_minutes"], 15)
-        self.assertEqual(limits["rolling_24h_max"], 3)
+        self.assertEqual(limits["rolling_24h_max"], 5)
         self.assertEqual(limits["warmup"]["new_if_days"], 14)
         self.assertEqual(limits["warmup"]["new_if_publishes"], 20)
         self.assertEqual(limits["retry_backoff_minutes"], [5, 15, 45])
         self.assertEqual(limits["pause_hours"], 48)
         self.assertEqual(
             (limits["tiktok"]["days_per_week_min"],
-             limits["tiktok"]["days_per_week_max"]), (5, 6))
+             limits["tiktok"]["days_per_week_max"]), (7, 7))
         self.assertEqual(
             (limits["instagram_reels"]["days_per_week_min"],
-             limits["instagram_reels"]["days_per_week_max"]), (4, 5))
-        self.assertEqual(MIN_SPACING_HOURS, 3)
-        self.assertEqual(ROLLING_24H_MAX, 3)
+             limits["instagram_reels"]["days_per_week_max"]), (7, 7))
+        self.assertEqual(MIN_SPACING_HOURS, 2)
+        self.assertEqual(ROLLING_24H_MAX, 5)
         # La franja VUELVE (revocada la decisión 2026-11-18).
         self.assertEqual(PUBLISH_WINDOW, {
             "morning": ("12:00", "14:00"),
@@ -124,10 +124,10 @@ class TestLimits20261119(unittest.TestCase):
 
     def test_fallback_sin_archivo_trae_los_valores_nuevos(self):
         limits = load_limits("/no/existe/limits.yaml")
-        self.assertEqual(limits["youtube_shorts"]["plan_per_day"], 1)
-        self.assertEqual(limits["tiktok"]["max_per_day"], 3)
-        self.assertEqual(limits["min_spacing_hours"], 3)
-        self.assertEqual(limits["rolling_24h_max"], 3)
+        self.assertEqual(limits["youtube_shorts"]["plan_per_day"], 3)
+        self.assertEqual(limits["tiktok"]["max_per_day"], 5)
+        self.assertEqual(limits["min_spacing_hours"], 2)
+        self.assertEqual(limits["rolling_24h_max"], 5)
 
 
 class TestWarmup(unittest.TestCase):
@@ -219,9 +219,8 @@ class TestCheckLimits20261119(unittest.TestCase):
 
     def test_rolling_24h_bloquea_aunque_sea_otro_dia_calendario(self):
         q = self._queue()
-        # 3 publicados ayer a las 21:00 (dentro de 24 h móviles a
-        # las 20:00 de hoy) -> rolling 3/3 bloquea.
-        for i in range(3):
+        # 5 publicados ayer a las 21:00 -> rolling 5/5 bloquea.
+        for i in range(5):
             self._publish_at(q, "tiktok", f"/tmp/r{i}.mp4",
                              self._now(day=16, hour=21))
         with mock.patch.object(publisher, "_now_chile",
@@ -239,36 +238,35 @@ class TestCheckLimits20261119(unittest.TestCase):
             ok, msg = check_limits(q, "tiktok")
             self.assertTrue(ok, msg)
 
-    def test_espaciamiento_3h_y_4h_youtube(self):
+    def test_espaciamiento_2h_y_3h_youtube(self):
         q = self._queue()
-        # Última subida hace 2 h: bloquea TikTok (3 h).
+        # Última subida hace 1 h: bloquea TikTok (2 h).
         self._publish_at(q, "tiktok", "/tmp/t0.mp4",
-                         self._now(hour=18))
+                         self._now(hour=19))
         with mock.patch.object(publisher, "_now_chile",
                                return_value=self._now(hour=20)):
             ok, msg = check_limits(q, "tiktok")
             self.assertFalse(ok)
             self.assertIn("espaciamiento", msg)
-        # Hace 3,5 h: TikTok pasa (3 h).
+        # Hace 2,5 h: TikTok pasa (2 h).
         with mock.patch.object(publisher, "_now_chile",
                                return_value=self._now(hour=21, minute=30)):
             ok, msg = check_limits(q, "tiktok")
             self.assertTrue(ok, msg)
-        # YouTube (4 h): última subida ayer 23:00, hoy 02:30
-        # (3,5 h, 0 publicados hoy: el plan no tapa el freno).
+        # YouTube (3 h): última subida ayer 23:00, hoy 01:30 (2,5 h).
         q2 = self._queue()
         self._publish_at(q2, "youtube_shorts", "/tmp/y0.mp4",
                          self._now(day=17, hour=23))
         with mock.patch.object(publisher, "_now_chile",
-                               return_value=self._now(day=18, hour=2,
+                               return_value=self._now(day=18, hour=1,
                                                      minute=30)):
             ok, msg = check_limits(q2, "youtube_shorts")
             self.assertFalse(ok)
             self.assertIn("espaciamiento", msg)
-            self.assertIn("4 h", msg)
-        # A las 03:00 (4 h justas) YouTube pasa.
+            self.assertIn("3 h", msg)
+        # A las 02:00 (3 h justas) YouTube pasa.
         with mock.patch.object(publisher, "_now_chile",
-                               return_value=self._now(day=18, hour=3)):
+                               return_value=self._now(day=18, hour=2)):
             ok, msg = check_limits(q2, "youtube_shorts")
             self.assertTrue(ok, msg)
 
@@ -291,9 +289,10 @@ class TestCheckLimits20261119(unittest.TestCase):
 
     def test_plan_cubierto_antes_del_techo(self):
         q = self._queue()
-        # Plan YT = 1: con 1 publicado hoy, el plan está cubierto.
-        self._publish_at(q, "youtube_shorts", "/tmp/p0.mp4",
-                         self._now(hour=12))
+        # Piso YT = 3: con 3 publicados hoy, el plan está cubierto.
+        for i in range(3):
+            self._publish_at(q, "youtube_shorts", f"/tmp/p{i}.mp4",
+                             self._now(hour=8 + i * 3))
         with mock.patch.object(publisher, "_now_chile",
                                return_value=self._now(hour=20)):
             ok, msg = check_limits(q, "youtube_shorts")
@@ -403,13 +402,13 @@ class TestPlanDaily(unittest.TestCase):
         per = {}
         for pub in plan["publicaciones"]:
             per.setdefault(pub["plataforma"], []).append(pub["clip_id"])
-        self.assertEqual(len(per["tiktok"]), 2)      # plan 2/3
-        self.assertEqual(len(per["youtube_shorts"]), 1)  # plan 1/2
-        self.assertEqual(len(per["instagram_reels"]), 1)
-        self.assertEqual(len(per["facebook_reels"]), 1)
-        self.assertEqual(len(plan["en_cola"]), 4)
+        self.assertEqual(len(per["tiktok"]), 3)      # piso 3/tope 5
+        self.assertEqual(len(per["youtube_shorts"]), 2)
+        self.assertEqual(len(per["instagram_reels"]), 2)
+        self.assertEqual(len(per["facebook_reels"]), 2)
+        self.assertEqual(len(plan["en_cola"]), 0)
         # Orden por viralidad: los mejores primero.
-        self.assertEqual(per["tiktok"], ["tk0", "tk1"])
+        self.assertEqual(per["tiktok"], ["tk0", "tk1", "tk2"])
 
     def test_un_video_al_dia_va_tarde_o_noche(self):
         day = _free_day(["tiktok"])
@@ -544,12 +543,12 @@ class TestPlanDaily(unittest.TestCase):
                  for i in range(3)]
         plan = plan_daily(clips, queue=self._queue(), day=day,
                           accounts_info=info)
-        self.assertEqual(len(plan["publicaciones"]), 3)  # techo 3
-        # Sin alcance en subida, solo el plan (2).
+        self.assertEqual(len(plan["publicaciones"]), 3)  # piso 3
+        # Sin alcance en subida, solo el piso (3).
         info["tiktok"]["reach_trend"] = "down"
         plan2 = plan_daily(clips, queue=self._queue(), day=day,
                            accounts_info=info)
-        self.assertEqual(len(plan2["publicaciones"]), 2)
+        self.assertEqual(len(plan2["publicaciones"]), 3)
 
     def test_reparto_entre_plataformas_sin_saturar_una(self):
         platforms = ["tiktok", "youtube_shorts", "instagram_reels",
@@ -561,9 +560,9 @@ class TestPlanDaily(unittest.TestCase):
         per = {p: 0 for p in platforms}
         for pub in plan["publicaciones"]:
             per[pub["plataforma"]] += 1
-        self.assertTrue(all(v >= 1 for v in per.values()), per)
-        self.assertEqual(sum(per.values()), 5)  # planes 2+1+1+1
-        self.assertEqual(len(plan["en_cola"]), 1)
+        self.assertTrue(all(v <= 3 for v in per.values()), per)
+        self.assertEqual(sum(per.values()), 6)
+        self.assertEqual(len(plan["en_cola"]), 0)
 
 
 class TestVerifyPlan(unittest.TestCase):

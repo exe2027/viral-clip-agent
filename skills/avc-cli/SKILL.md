@@ -55,3 +55,18 @@ falló, 2 uso/configuración.
 `AVC_<TENANT>_PANEL_SESSION_TOKEN`). Base URL:
 `AVC_<TENANT>_BASE_URL` o `base_url` en `tenants.yaml`.
 Detalle completo en `docs/CLI.md`.
+
+## Estado vigente (2026-12-04)
+
+- Formatos: clip, «sabías que» ES/EN (Nandez/Adrian, subtítulos
+  bajo el vídeo), meme y clip de noticia del influencer (su voz,
+  sin narración, idioma del influencer; Rubius solo ES).
+- Cuotas 3–5/día por plataforma/cuenta, espaciado 90–180 min;
+  mismo vídeo en todas las redes del tenant, solo difiere idioma;
+  seba y kaez nunca comparten; gate v2 fail-closed; duración
+  variable [pico − 20, pico + hasta 40] tope 60 s; 24 influencers
+  activos (12 ES, 12 EN).
+- Verificador de subidas dentro del proyecto: tarjeta en el panel
+  https://avc-em9.pages.dev y `GET /api/publish-health` (revisión
+  horaria, piso 3/tope 5, auto-destrabe, alerta con causa). No es
+  comando `avc` todavía: usa `counters` + `jobs --tenant all`.

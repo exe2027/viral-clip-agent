@@ -6,10 +6,10 @@ del proyecto; el código y sus tests son la fuente de verdad ejecutable.
 
 ## Precedencia
 
-**El MÁSTER PROMPT FINAL manda en cualquier contradicción.** Si un
-documento de `docs/` o una decisión antigua contradice
-`MASTER-PROMPT-FINAL.md`, se aplica el MÁSTER PROMPT y se corrige el
-documento. En particular:
+**El estado vigente manda:** README §«Estado y reglas vigentes
+(2026-12-04)» y las decisiones fechadas más recientes mandan sobre
+documentos históricos (incluido el MÁSTER PROMPT de noviembre) que
+los contradigan; el documento viejo se marca histórico o se corrige. En particular:
 
 - Ya NO hay aprobación humana obligatoria por clip: la publicación es
   automática, con red de seguridad (Fase 6 del MÁSTER PROMPT).
@@ -20,6 +20,9 @@ documento. En particular:
 
 | Archivo | Contenido | Origen |
 |---|---|---|
+| `VERIFICADOR-SUBIDAS.md` | Verificador de subidas dentro del proyecto: tarjeta en panel, `GET /api/publish-health`, revisión horaria, piso 3/tope 5, auto-destrabe y alerta con causa; generación «sabías que» ES/EN automática. | 2026-12-04 |
+| `FORMATO-CLIP-NOTICIA.md` | Clip de noticia del influencer: su voz sin narración, decorado arriba/abajo, idioma del influencer. | 2026-12-04 |
+| `CLI.md` | CLI unificada `avc` de solo lectura para todas las cuentas. | 2026-12-03 |
 | `MASTER-PROMPT-FINAL.md` | **Manda sobre todo lo demás.** Objetivo ("pegar links y presionar Iniciar"), reglas inamovibles R1–R9 y fases 1–9 del agente: bugs, APIs/credenciales, lista única de streamers, refactor, automatización total con red de seguridad, sistema de puntaje como cerebro (Fase 6 bis), calidad de clips, métricas y directos. | Copia fiel de `~/workspace/user/files/MASTER-PROMPT-FINAL-viral-clip-agent.md` (17 nov 2026) |
 | `decisiones-2026-11-16-17.md` | Decisiones tomadas por Sebastián el 16–17 nov 2026: canal ES primero, fórmula de prioridad intocable, trazabilidad + prioridad LIVE (+15), borrado por plataforma, reglas de publicación (1/día TikTok, $0), estado de cuentas y panel, plan de independencia. | Resumen redactado a partir de los tres documentos siguientes y de las decisiones en chat |
 | `trazabilidad-live-prioridad.md` | Diseño aprobado de trazabilidad paso a paso (11 pasos) + prioridad LIVE: Cola en 2 segmentos (LIVE arriba, VOD abajo), impulso +15 (opción B, elegida 17 nov 12:59), score live provisional con re-puntuación al cerrar el VOD, y §9 no borrar el clip hasta que todas sus plataformas terminen. | Copia fiel de `~/workspace/gta6-clips/trazabilidad-live-prioridad.md` |

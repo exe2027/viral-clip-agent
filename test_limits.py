@@ -32,11 +32,11 @@ class TestLimits(unittest.TestCase):
         self.assertEqual(publisher.YOUTUBE_UPLOAD_COST_UNITS, 1)
         self.assertEqual(publisher.YOUTUBE_MAX_UPLOADS_BY_QUOTA, 100)
         # Topes 2026-11-19: YT 1/2, TikTok 2/3, resto 1/2.
-        self.assertEqual(publisher.DAILY_LIMITS["youtube_shorts"], (1, 2))
-        self.assertEqual(publisher.DAILY_LIMITS["tiktok"], (2, 3))
-        self.assertEqual(publisher.DAILY_LIMITS["instagram_reels"], (1, 2))
-        self.assertEqual(publisher.DAILY_LIMITS["facebook_reels"], (1, 2))
-        self.assertEqual(publisher.MIN_SPACING_HOURS, 3)
+        self.assertEqual(publisher.DAILY_LIMITS["youtube_shorts"], (3, 5))
+        self.assertEqual(publisher.DAILY_LIMITS["tiktok"], (3, 5))
+        self.assertEqual(publisher.DAILY_LIMITS["instagram_reels"], (3, 5))
+        self.assertEqual(publisher.DAILY_LIMITS["facebook_reels"], (3, 5))
+        self.assertEqual(publisher.MIN_SPACING_HOURS, 2)
         # Franja VUELVE 2026-11-19 (revocada la decisión 2026-11-18
         # "sin franja"): PUBLISH_WINDOW es el dict de franjas.
         self.assertEqual(publisher.PUBLISH_WINDOW, {
@@ -67,7 +67,7 @@ class TestLimits(unittest.TestCase):
                  limits["tiktok"]["max_per_day"]), (1, 1))
             self.assertEqual(limits["min_spacing_hours"], 4)
             # Lo no tocado sigue en el valor por defecto.
-            self.assertEqual(limits["youtube_shorts"]["plan_per_day"], 1)
+            self.assertEqual(limits["youtube_shorts"]["plan_per_day"], 3)
 
     def test_sin_archivo_fallback(self):
         limits = load_limits("/no/existe/limits.yaml")
@@ -75,7 +75,7 @@ class TestLimits(unittest.TestCase):
                          1)
         self.assertEqual(
             limits["youtube_shorts"]["quota_upload_calls_per_day"], 100)
-        self.assertEqual(limits["tiktok"]["max_per_day"], 3)
+        self.assertEqual(limits["tiktok"]["max_per_day"], 5)
 
 
 if __name__ == "__main__":

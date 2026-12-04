@@ -4,7 +4,7 @@
 
 <h1 align="center">Viral Clip Agent — Twitch + Kick</h1>
 
-<p align="center"><strong>El cerebro que convierte directos de GTA 6 en clips verticales de 40–60 s, listos para publicar.</strong></p>
+<p align="center"><strong>El cerebro que convierte directos de GTA 6 en clips verticales de duración variable (tope 60 s), listos para publicar.</strong></p>
 
 <p align="center">Automático, con panel web y publicación por API en TikTok, Instagram, Facebook y YouTube.</p>
 
@@ -19,7 +19,7 @@
   <a href="#tutorial-cómo-usarlo-paso-a-paso">Inicio rápido</a> ·
   <a href="#cómo-se-usa--panel-web-plantilla-para-un-usuario-nuevo">Panel web</a> ·
   <a href="#meta--instagram-vincular-la-página-y-sacar-el-token-largo-procedimiento-verificado-2026-11-19">Meta / Instagram</a> ·
-  <a href="#reglas-vigentes-2026-11-19">Reglas vigentes</a> ·
+  <a href="#estado-y-reglas-vigentes-2026-12-04">Estado y reglas vigentes</a> ·
   <a href="#formato-del-clip-estilo-willyrex-gta-6">Formato del clip</a> ·
   <a href="#5-configuración">Configuración</a>
 </p>
@@ -30,11 +30,75 @@ Herramienta en Python para detectar automáticamente los mejores momentos de un 
 
 **Automático:** `auto_clips.py` hace todo en un solo comando — descarga chat, detecta, corta y empaqueta cada clip para viral. Ver [Automatización](#automatización-un-solo-comando). En Twitch baja el VOD; en Kick baja solo el segmento de 60 s de cada pico, nunca el VOD entero.
 
-## Cómo se usa — Panel web (plantilla para un usuario nuevo)
+## Estado y reglas vigentes (2026-12-04)
+
+Esta sección manda sobre cualquier regla anterior de este README,
+`CONFIGURACION.md`, `PUBLISHING.md`, `AUTOPUBLISH.md` o `docs/`
+históricos que la contradiga. Panel real:
+https://avc-em9.pages.dev (cada tenant entra con su login y ve solo
+su cuenta). Mismo código para todas las cuentas; solo difieren los
+datos por tenant. Seba y kaez nunca comparten vídeos.
+
+### Formatos
+
+| Formato | Qué es | Idioma/voz |
+|---|---|---|
+| Clip | Momento de influencer/gameplay, hook honesto del propio clip en 1–3 s, sin clickbait falso | Idioma del influencer |
+| «Sabías que» | Vídeo explicado (glitch, easter egg, dato, secreto, truco, tutorial), sin webcam, gameplay real, subtítulos **bajo el vídeo** | ES con Nandez; EN con Adrian |
+| Meme | Chiste sin hecho verificable; no es «sabías que» | Según el momento |
+| Clip de noticia del influencer | El influencer cuenta la noticia con **su voz, sin narración**, decorado arriba, su vídeo al medio sin recortar y decorado abajo | Idioma del influencer (Rubius: solo ES) |
+
+Detalle: [docs/FORMATO-CLIP-NOTICIA.md](docs/FORMATO-CLIP-NOTICIA.md).
+
+### Reglas de publicación
+
+- **Mismo vídeo en todas las redes del tenant**; solo difiere el
+  idioma (ES igual en redes ES, EN igual en redes EN).
+- **Cuotas: 3–5 vídeos/día por plataforma y cuenta** (piso 3,
+  tope 5 en 24 h móviles, por plataforma × idioma × cola; clips y
+  «sabías que» no compiten entre sí). Espaciado 90–180 min, sin
+  subidas en bloque y sin franjas horarias fijas.
+- **Duración variable**: ventana `[pico − 20 s, pico + hasta 40 s]`,
+  tope duro 60 s; nunca duración fija.
+- **Gate v2 fail-closed**: sin influencer visible o gameplay real
+  verificado visualmente, o con navegador/escritorio/tráiler como
+  contenido principal, o título/descripción que no calzan con
+  fotogramas y transcripción, el clip queda retenido con motivo.
+  La cola vieja sin gate v2 queda retenida hasta revalidarse.
+- **Influencers: 24 activos** en `streamers.yaml` (12 ES, 12 EN),
+  con rotación y cupo por influencer para que no domine uno solo.
+- SEO por plataforma con hashtags en el caption y tags reales en
+  YouTube; portada del momento fuerte donde la API lo permite.
+
+### Verificador de subidas (dentro del proyecto)
+
+Tarjeta «Verificador de subidas» en el inicio del panel y endpoint
+autenticado `GET /api/publish-health`: por plataforma × idioma,
+publicados en 24 h, último vídeo, piso 3/tope 5 por cola, cola
+publicable, programados y causa exacta si está en cero. Corre solo
+cada hora en el `scheduled` de cada Worker, intenta destrabar
+dentro de las reglas (encolar lo publicable, generar/revalidar si
+falta material) y deja alerta con causa si no puede. Detalle:
+[docs/VERIFICADOR-SUBIDAS.md](docs/VERIFICADOR-SUBIDAS.md).
+
+### Generación «sabías que» automática ES/EN
+
+Sin login manual: `clipagent/sabias_que_gen.py` corre como
+piggyback de `clipagent worker --once`, lee `/api/publish-health`
+con la sesión del cerebro y, si una cola «sabías que» cierra bajo
+el piso sin material, genera el vídeo del idioma (B-roll real,
+Adrian EN / Nandez ES, subtítulos bajo el gameplay) y lo deja
+listo para que el Worker lo auto-encole con gate y cuota.
+`POST /api/worker/run-sabias-que` acepta `language: "es"|"en"`
+(`script_es`/`script_en`). Sin tema verificado con B-roll o sin
+clave de voz en el entorno del cerebro, se abstiene y dice el
+motivo: nunca inventa footage ni audio.
+
+## Cómo se usa — Panel web
 
 El cerebro es este repo, pero **todo se usa y se verifica desde la web, nada local**: el panel vive en Cloudflare y la publicación sale desde ahí.
 
-- **Panel:** https://TU_PANEL.pages.dev — login al entrar, **usuario `tu-usuario`** (tenant `tu-usuario`); cada persona entra con su propio login y ve solo su panel, sus cuentas, su cola y sus sesiones. 12 pestañas: Worker, Cola, Cuentas, Editor, Canales, Tracking, Analíticas, Usuarios, Influencers, Fuentes, Avisos, Ajustes. Worker en marcha (cron cada 5 min), D1 + R2 en Cloudflare.
+- **Panel:** https://avc-em9.pages.dev — login al entrar, **usuario `tu-usuario`** (tenant `tu-usuario`); cada persona entra con su propio login y ve solo su panel, sus cuentas, su cola y sus sesiones. 12 pestañas: Worker, Cola, Cuentas, Editor, Canales, Tracking, Analíticas, Usuarios, Influencers, Fuentes, Avisos, Ajustes. Worker en marcha (cron cada 5 min), D1 + R2 en Cloudflare.
 - **Cuentas en Cuentas:** conecta y verifica ahí tus cuentas de publicación (Meta para Instagram + Facebook, YouTube por OAuth, TikTok por Zernio). Cada cuenta muestra su estado real (conectada solo si está verificada de verdad).
 - **Cuentas del canal:** Twitch `tu-cuenta`, YouTube "Tu canal de clips" (@tu-cuenta), TikTok @tu-cuenta, Instagram @tu-cuenta, Facebook TuCanal. Correo del canal: TU_EMAIL. Las claves y tokens **nunca** van en este repo: van en secretos de GitHub (entorno `tu-entorno`) y cifrados en el panel (D1).
 - **Streamers:** los configuras tú en `streamers.yaml` (lista única; estar en la lista = permiso ya dado) y en Influencers del panel. Ejemplo: `tu-streamer, twitch, GTA 6, es, TU_FECHA_PERMISO (activo)`.
@@ -51,7 +115,7 @@ La cuenta Meta del panel publica en la Página del canal y en la cuenta de Insta
 6. **Verificación:** `me/accounts?fields=id,name,instagram_business_account` debe devolver el campo con el `ig_user_id`; el panel debe mostrar "Meta aceptó el token. Instagram @... accesible" y la tarjeta en verde.
 7. **Errores y qué significan:** "Meta no aceptó la clave" = token corto o vencido → sacar el LARGO. "Aceptó el token pero la cuenta de Instagram no es accesible" = falta el Extra o el vínculo no está en Graph → revisar el Extra y re-vincular + regenerar el token.
 
-### Reglas vigentes (2026-11-19)
+### Reglas históricas (2026-11-19, reemplazadas por la sección 2026-12-04)
 
 - **Duración: solo tope de 60 s**: la regla 40–60 s (mínimo 40, rango 25–35 prohibido) fue ELIMINADA por el usuario el 2026-11-21 08:47, para siempre y en todo el canal (P0 #2). Solo queda el tope duro de 60 s. `config.yaml > clips.max_duration_s: 60`.
 - **Subtítulos SIEMPRE y COMPLETOS**, quemados, de TODO lo que dice el influencer, no solo del pico; nunca inventar texto. Sin voz verificable el clip queda BLOQUEADO (`needs_human_transcription` + `publish_blocked`) hasta transcribirlo de oído.
@@ -68,12 +132,12 @@ La cuenta Meta del panel publica en la Página del canal y en la cuenta de Insta
 - **Filtros duros**: viralidad ≥ 45 y SEO ≥ 80 por plataforma, si no no se publica (salvo override del usuario). Prioridad **LIVE sobre VOD** en la Cola. Fórmula intocable: `viralidad^0,5 × SEO^0,3 × chat_norm^0,2`. Clip de más de 7 días: −10 pts/día.
 - **Puerta de render PRE-CORTE (2026-11-18)**: el clip SOLO se corta/renderiza si ya pasa las puertas con el paquete provisional (viralidad estimada ≥ 45 pre-corte — calibrado, ver abajo — y SEO ≥ 80 en al menos una plataforma). Si no pasa, se descarta SIN descargar el segmento ni renderizar. Calibración medida: p3220 estima 46,3 (real 53,8) y su SEO pre-corte es 89/91/92/92; p2010 estima 44,5. Con el 50 literal pre-corte, p3220 se descartaría; por eso el umbral pre-corte es 45 y el 45 real sigue vigente en publicación.
 - **Revisión automática de los mejores picos (2026-11-18, aprobado)**: en el loop en vivo, los top 3 picos por directo con viralidad auto 40–44,9 pasan por revisión automática (3 fotogramas + transcripción Whisper + juez Gemini con los 5 componentes humanos) y se re-calcula su viralidad; si tras la revisión pasan ≥ 45 y SEO ≥ 80, se renderizan y se encolan en LIVE; si no, se descartan SIN render. ≥ 45 va directo a render; < 40 se descarta sin revisión. Si Gemini no está disponible, fallback a la puerta pre-corte (≥ 45), registrado como tal. La puerta de publicación sigue en 45, no se baja.
-- **Frenos por plataforma — vigentes en el panel (en vivo hoy)**: YouTube ~6/día por cuenta; TikTok, Instagram y Facebook 1/día en cuentas nuevas; 2–3 h entre publicaciones; por plataforma. Los topes suben solos cuando la cuenta deja de ser nueva (lo aplica el Worker del panel cada día, se ve en Ajustes). Verificado en vivo 2026-11-19: 9 publicaciones en YouTube en un día (5 ES + 4 EN, cada cuenta bajo su tope).
-- **Nuevas reglas de publicación 2026-11-19 (en `limits.yaml`, PENDIENTES de despliegue en el panel)**: TikTok 2/día (máx 3), Instagram 1/día (máx 2), YouTube 1/día (máx 2), Facebook 1/día (máx 2); máx 3 publicaciones por cuenta en 24 h móviles; cuenta nueva si <14 días o <20 publicaciones (semanas 1–2 a 1/día); espaciamiento 3 h (4 h en YouTube), mín 5 min; franjas hora Chile 12–14 / 18–20 / 21–23 (revoca el "sin franja" del 2026-11-18); 1 día libre/semana por cuenta; reintentos 5/15/45 min máx 3; spam/límite = pausa 48 h sin reintentar el mismo día. Hasta que el panel se despliegue con estas reglas, mandan los frenos vigentes de arriba.
-- **"Publicar ahora" (manual) respeta los frenos igual que el automático (orden 2026-11-21 09:25, P0 #4)**: franja, espaciamiento, tope diario, calentamiento y 1 por plataforma por franja se aplican TAMBIÉN en manual; nunca se publica fuera de franja ni se amontonan dos clips de la misma plataforma en la misma franja. NUNCA pasa por encima de las puertas de calidad (viralidad/SEO/subtítulos/permiso). Implementado en el panel (`worker/src/jobs.ts` publishGate + `tryEnqueueClipPublish`).
-- **Preview de la Cola con marco por plataforma**: "Ver preview" despliega un marco que imita la app — pestañas por plataforma asignada al clip, cabecera con la plataforma y el handle de la cuenta, vídeo 9:16 reproducible con botones Me gusta/Comentar/Compartir, pie con título, descripción y hashtags, y línea de datos (duración, SEO por plataforma, caracteres de título/descripción, nº de tags, subtítulos, texto de miniatura). Honestidad: el panel guarda UN solo juego de título/descripción/tags por clip, así que los textos son los mismos en las 4 pestañas; lo que cambia es el marco, el handle y el SEO — y el marco lo dice. Estado: implementado en el frontend del panel, pendiente de despliegue.
+- **Frenos por plataforma**: reemplazados el 2026-11-30 por cuotas 3–5/día por plataforma/cuenta (ver sección 2026-12-04).
+- **Reglas de publicación 2026-11-19**: históricas; mandan las cuotas 3–5 y el espaciado 90–180 min de la sección 2026-12-04.
+- **"Publicar ahora" (manual) respeta los frenos igual que el automático (orden 2026-11-21 09:25, P0 #4)**: espaciamiento, tope diario y calentamiento se aplican TAMBIÉN en manual; no hay franjas horarias fijas. NUNCA pasa por encima de las puertas de calidad (viralidad/SEO/subtítulos/permiso). Implementado en el panel (`worker/src/jobs.ts` publishGate + `tryEnqueueClipPublish`).
+- **Preview de la Cola con marco por plataforma**: "Ver preview" despliega un marco que imita la app — pestañas por plataforma asignada al clip, cabecera con la plataforma y el handle de la cuenta, vídeo 9:16 reproducible con botones Me gusta/Comentar/Compartir, pie con título, descripción y hashtags, y línea de datos (duración, SEO por plataforma, caracteres de título/descripción, nº de tags, subtítulos, texto de miniatura). Honestidad: el panel guarda UN solo juego de título/descripción/tags por clip, así que los textos son los mismos en las 4 pestañas; lo que cambia es el marco, el handle y el SEO — y el marco lo dice. 
 - **El camino VOD usa el mismo render y el mismo validador que el vivo**: el fallback VOD (cuando nadie está en directo) carga `config.yaml` igual que el vivo, usa la plantilla estilo Willyrex (rdjavi v2 en el código) y el mismo validador final de Gemini; los subtítulos por defecto son estilo Willyrex (amarillos fijos, sin karaoke). Commit `344a715`.
-- **Validador final en modo observación (2026-11-19)**: un "rechazado" de Gemini queda como "observado" — se registra con sus scores, no bloquea. El bloqueo se reactiva con `FINAL_REVIEW_OBSERVE_ONLY=0`.
+- **Gate v2 fail-closed (2026-12-03)**: lo no verificado queda retenido con motivo; el antiguo modo observación ya no manda.
 - **Publicación automática con puertas**: sin aprobación humana por clip, pero solo si pasa todas las puertas (viralidad, SEO, subtítulos completos, permiso del streamer, lista blanca, topes, preview visto). Lo que no pasa queda en borrador con el motivo visible, nunca se finge una publicación.
 
 ### Formato del clip (estilo Willyrex, GTA 6)
@@ -166,7 +230,7 @@ desloguearse: el trabajo vive en GitHub Actions (Cerebro) + Worker
 cron */5 en Cloudflare. Nada depende de su sesión, su navegador
 ni su teléfono; al volver a entrar ve el estado y la Cola avanzando.
 
-### Estado actual (2026-11-18 19:27) y lo que falta
+### Estado histórico (2026-11-18 19:27)
 
 - **Clip 3220 de Rubius LISTO (v3 karaoke)**: `runs/2932415021-p3220/clips/clip_01_t53m20s_s14.3_r7h4_rdjavi_subs_C_v3_karaoke.mp4` — 48,02 s, 1080×1920, 60 fps, 27 MB, moov al frente, viralidad 53,8, SEO 92/94/94/94, hype 134 msgs/10 s (ráfaga 1,31x), título `GTA 6: El chat: "Cinema"`. v1 (ref) y v2 (tiktok) intactas. **Nada publicado todavía**: la orden vigente es encolar sin publicar en público hasta que el usuario dé el visto bueno.
 - **Clip 7775 de Rubius pendiente de re-render**: pasa scores (viralidad 52,5, SEO 100/100/100/100, ráfaga 1,92x, cromos coleccionables) pero su MP4 actual tiene el layout center roto y sin subtítulos quemados. Falta re-renderizarlo con la plantilla RDJavi C + karaoke al pie de la cámara y medir ahí el tiempo real de C en solitario.
@@ -295,7 +359,7 @@ del run y crea el clip con `POST /api/clips` + sube el MP4 con
 `PUT /api/clips/:id/video`. **NO publica** (no llama a
 `POST /api/clips/:id/publish`). Aborta solo si faltan credenciales o
 si el clip no pasa las puertas (viralidad < 45, SEO < 80 en las 4
-plataformas). Panel: https://TU_PANEL.pages.dev.
+plataformas). Panel: https://avc-em9.pages.dev.
 
 ```bash
 PANEL_SESSION_TOKEN=... python3 runs/live/rubius_2026-11-18/enqueue_clip.py \

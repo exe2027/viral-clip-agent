@@ -111,25 +111,26 @@ DRAFTS_DIR = os.path.join(BASE_DIR, "drafts")
 PLATFORMS = ("youtube_shorts", "tiktok", "instagram_reels", "facebook_reels")
 
 _DEFAULT_LIMITS = {
-    "youtube_shorts": {"plan_per_day": 1, "max_per_day": 2,
-                       "days_per_week_min": 4, "days_per_week_max": 5,
+    # Cuotas vigentes 2026-12-04: piso 3 / tope 5 por plataforma.
+    "youtube_shorts": {"plan_per_day": 3, "max_per_day": 5,
+                       "days_per_week_min": 7, "days_per_week_max": 7,
                        "quota_upload_cost_units": 1,
                        "quota_upload_calls_per_day": 100,
                        "quota_other_daily_units": 10000},
-    "tiktok": {"plan_per_day": 2, "max_per_day": 3,
-               "days_per_week_min": 5, "days_per_week_max": 6,
+    "tiktok": {"plan_per_day": 3, "max_per_day": 5,
+               "days_per_week_min": 7, "days_per_week_max": 7,
                "zernio_per_day": 15, "zernio_pending_drafts_max": 5},
-    "instagram_reels": {"plan_per_day": 1, "max_per_day": 2,
-                        "days_per_week_min": 4, "days_per_week_max": 5},
-    "facebook_reels": {"plan_per_day": 1, "max_per_day": 2,
-                       "days_per_week_min": 4, "days_per_week_max": 5},
-    "min_spacing_hours": 3,
-    "youtube_spacing_hours": 4,
+    "instagram_reels": {"plan_per_day": 3, "max_per_day": 5,
+                        "days_per_week_min": 7, "days_per_week_max": 7},
+    "facebook_reels": {"plan_per_day": 3, "max_per_day": 5,
+                       "days_per_week_min": 7, "days_per_week_max": 7},
+    "min_spacing_hours": 2,
+    "youtube_spacing_hours": 3,
     "min_spacing_minutes": 5,
     "cross_platform_min_minutes": 15,
     "cross_platform_ideal_hours_min": 12,
-    "rolling_24h_max": 3,
-    "rest_day_per_week": 1,
+    "rolling_24h_max": 5,
+    "rest_day_per_week": 0,
     "hashtag_max": {"instagram_reels": 5, "default": 5},
     "warmup": {"new_if_days": 14, "new_if_publishes": 20,
                "week1_max_per_day": 1, "week2_max_per_day": 1},
@@ -138,6 +139,7 @@ _DEFAULT_LIMITS = {
     "pause_hours": 48,
     "retry_backoff_minutes": [5, 15, 45],
     "max_transient_retries": 3,
+    # Referencia histórica de planificación; no es puerta (sin franjas).
     "time_slots": {"morning": ["12:00", "14:00"],
                    "afternoon": ["18:00", "20:00"],
                    "night": ["21:00", "23:00"]},
@@ -780,13 +782,13 @@ def check_limits(queue, platform, now=None, warmup_stage=None,
                  rest_day=False, enforce_window=False):
     """Topes antes de publicar: (ok, motivo).
 
-    Reglas de publicación 2026-11-19:
+    Reglas de publicación vigentes 2026-12-04:
     - Tope diario (plan) y techo (máx) por plataforma; YT además
       el bucket de videos.insert (100 llamadas/día).
-    - Rolling 24 h: nunca más de ROLLING_24H_MAX (3) por cuenta
+    - Rolling 24 h: nunca más de ROLLING_24H_MAX (5) por cuenta
       en 24 h móviles, no día calendario.
-    - Espaciamiento mínimo 3 h desde la última subida (4 h en
-      YouTube), con mínimo absoluto de 5 min.
+    - Espaciado 90–180 min (configurado 2 h; YouTube 3 h),
+      con mínimo absoluto de 5 min. Sin franjas fijas.
     - Calentamiento: si warmup_stage es "week1"/"week2", máx
       1/día (el llamador lo calcula con accounts.warmup_stage).
     - Día libre: si rest_day, la cuenta no publica hoy.
