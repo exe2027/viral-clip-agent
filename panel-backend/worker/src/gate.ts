@@ -776,10 +776,17 @@ export async function recheckPublishGate(env: Env, job: GateJob): Promise<Rechec
   // un hermano en `processing` cuenta como "última subida del
   // clip en otra plataforma" a su `updated_at`, o dos plataformas
   // del mismo clip publicarían a la vez violando los 15 min.
+  // Desempate anti-deadlock (2026-12-04, clip noticia Rubius):
+  // si los 4 hermanos nacen vencidos a la vez (manual inmediato,
+  // next_run_at NULL) y el ciclo los reclama en paralelo, cada
+  // uno veía a otro en processing y TODOS reprogramaban +15 min
+  // al mismo instante, en bucle para siempre. Solo frena un
+  // hermano processing de MENOR id: el menor procede y publica,
+  // los demás esperan sus 15 min y luego procede el siguiente.
   const clipOtherRow = await db.prepare(
-    "SELECT updated_at FROM jobs WHERE tenant_id = ? AND " + ownerColumn + " = ? AND platform <> ? AND state IN ('posted','processing') ORDER BY updated_at DESC LIMIT 1",
+    "SELECT updated_at FROM jobs WHERE tenant_id = ? AND " + ownerColumn + " = ? AND platform <> ? AND state IN ('posted','processing') AND (state = 'posted' OR id < ?) ORDER BY updated_at DESC LIMIT 1",
   )
-    .bind(job.tenant_id, ownerId, job.platform)
+    .bind(job.tenant_id, ownerId, job.platform, job.id)
     .first<{ updated_at: number }>();
   // POSTED-EVER (F1, spec 2026-11-24): el mismo clip ya salió en
   // ESTA plataforma otro día. Sin filtro de día: el `posted_day`

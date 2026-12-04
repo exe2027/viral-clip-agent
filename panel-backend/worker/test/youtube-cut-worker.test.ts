@@ -65,7 +65,14 @@ function parseWhere(where: string, params: unknown[]): (r: Row) => boolean {
     const isNotNull = /^(\w+)\s+IS\s+NOT\s+NULL$/i.exec(c);
     const like = /^(\w+)\s+LIKE\s+\?$/.exec(c);
     const inList = /^(\w+)\s+IN\s*\(([^)]+)\)$/i.exec(c);
-    if (eq) {
+    const postedOrLt = /^\(?(\w+)\s*=\s*'([^']*)'\s+OR\s+(\w+)\s*<\s*\?\)?$/i.exec(c);
+    if (postedOrLt) {
+      const col = postedOrLt[1] as string;
+      const lit = postedOrLt[2] as string;
+      const col2 = postedOrLt[3] as string;
+      const val = params[pi++];
+      tests.push((r) => r[col] === lit || (r[col2] as number) < (val as number));
+    } else if (eq) {
       const col = eq[1] as string;
       const val = params[pi++];
       tests.push((r) => r[col] === val);

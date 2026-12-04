@@ -56,6 +56,7 @@ function parseWhere(where: string, params: unknown[]): (r: Row) => boolean {
     // (next_run_at IS NULL OR next_run_at <= ?) del SELECT de
     // /api/jobs/next: consume un parámetro.
     const nextRunOr = /^\(?(\w+)\s+IS\s+NULL\s+OR\s+\1\s*<=\s*\?\)?$/i.exec(c);
+    const postedOrLt = /^\(?(\w+)\s*=\s*'([^']*)'\s+OR\s+(\w+)\s*<\s*\?\)?$/i.exec(c);
     const lt = /^(\w+)\s*<=?\s*\?$/.exec(c);
     const gt = /^(\w+)\s*>=?\s*\?$/.exec(c);
     const eqNum = /^(\w+)\s*=\s*(\d+)$/.exec(c);
@@ -87,6 +88,12 @@ function parseWhere(where: string, params: unknown[]): (r: Row) => boolean {
     } else if (isNotNull) {
       const col = isNotNull[1] as string;
       tests.push((r) => r[col] !== null && r[col] !== undefined);
+    } else if (postedOrLt) {
+      const col = postedOrLt[1] as string;
+      const lit = postedOrLt[2] as string;
+      const col2 = postedOrLt[3] as string;
+      const val = params[pi++];
+      tests.push((r) => r[col] === lit || (r[col2] as number) < (val as number));
     } else if (nextRunOr) {
       const col = nextRunOr[1] as string;
       const val = params[pi++];

@@ -74,6 +74,8 @@ function parseWhere(where: string, params: unknown[]): (r: Row) => boolean {
     // cuenta: el ciclo lo toma en el próximo minuto).
     const rollingOr = /^\(?(\w+)\s+IS\s+NULL\s+OR\s+\1\s+NOT\s+LIKE\s+\?\)?$/i.exec(c);
     const dueOr = /^\(?(\w+)\s*>\s*\?\s+OR\s+(\w+)\s+IS\s+NULL\)?$/i.exec(c);
+    // Anti-deadlock cross15 (2026-12-04): (state = 'posted' OR id < ?)
+    const postedOrLt = /^\(?(\w+)\s*=\s*'([^']*)'\s+OR\s+(\w+)\s*<\s*\?\)?$/i.exec(c);
     const lt = /^(\w+)\s*(<=?)\s*\?$/.exec(c);
     const gt = /^(\w+)\s*(>=?)\s*\?$/.exec(c);
     const eqNum = /^(\w+)\s*=\s*(\d+)$/.exec(c);
@@ -117,6 +119,12 @@ function parseWhere(where: string, params: unknown[]): (r: Row) => boolean {
       // ambos extremos (contiene).
       const pat = String(params[pi++]).replace(/^%|%$/g, "");
       tests.push((r) => r[col] === null || r[col] === undefined || !String(r[col]).includes(pat));
+    } else if (postedOrLt) {
+      const col = postedOrLt[1] as string;
+      const lit = postedOrLt[2] as string;
+      const col2 = postedOrLt[3] as string;
+      const val = params[pi++];
+      tests.push((r) => r[col] === lit || (r[col2] as number) < (val as number));
     } else if (dueOr) {
       const col = dueOr[1] as string;
       const col2 = dueOr[2] as string;
@@ -928,6 +936,34 @@ describe("F2b: el 15 min también ve a los hermanos en processing", () => {
     expect(String(j?.last_error ?? "")).toContain("mismo clip en otra plataforma hace 0 min");
     // El hermano sigue en processing, sin tocar.
     expect(jobRow(db, 1)?.state).toBe("processing");
+  });
+
+  test("anti-deadlock: hermano en processing de MAYOR id no frena al job debido de menor id", async () => {
+    const db = new FakeD1();
+    await seedAccount(db, "youtube", 11);
+    await seedAccount(db, "meta", 12);
+    seedRunning(db);
+    db.seed("clips", clipRow({ id: 1, platforms: JSON.stringify(["youtube_shorts", "instagram_reels"]) }));
+    // Hermano YT en processing con id MAYOR que el job debido:
+    // si también frenara, los 4 hermanos vencidos a la vez se
+    // reprogramarían +15 min al mismo instante para siempre.
+    seedJob(db, {
+      id: 2, clip_id: 1, platform: "youtube_shorts", api_account_id: 11, state: "processing",
+      next_run_at: FROZEN_MS + 300_000, updated_at: FROZEN_MS, created_at: FROZEN_MS,
+      r2_key: "clips/sebastian/1/aaa_x.mp4", idempotency_key: "k-yt2",
+    });
+    seedJob(db, {
+      id: 1, clip_id: 1, platform: "instagram_reels", api_account_id: 12, state: "scheduled",
+      next_run_at: null, updated_at: FROZEN_MS - 5 * 60_000, created_at: FROZEN_MS - 5 * 60_000,
+      r2_key: "clips/sebastian/1/aaa_x.mp4", idempotency_key: "k-ig1",
+    });
+    const bucket = new FakeR2();
+    bucket.store.set("clips/sebastian/1/aaa_x.mp4", MP4_FAKE);
+    const env = makeEnv(db, bucket);
+    const r = await withFrozenDate(FROZEN_ISO, () => runWorkerCycle(env, "sebastian"));
+    expect(r.ran).toBe(true);
+    const j = jobRow(db, 1);
+    expect(String(j?.last_error ?? "")).not.toContain("mismo clip en otra plataforma");
   });
 });
 
