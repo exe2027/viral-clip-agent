@@ -1193,7 +1193,7 @@ export async function autoEnqueueTopClips(env: Env, tenant: Tenant): Promise<Aut
         if (!(row.verify_ok === 1 && !!(row.credential_enc || row.credential))) continue;
         const pausedUntil = accountPausedUntilMs(settings, row.id);
         if (pausedUntil !== null && nowMs < pausedUntil) continue;
-        if (isRestDayEffective(`acc-${row.id}`, nowMs, settings, row.id)) continue;
+        if (isRestDayEffective(`acc-${row.id}`, nowMs, settings, row.id, row.platform)) continue;
         for (const panel of panels) {
           const mat = maturityOut(row, eff, nowMs, toApiPlatform(panel));
           const floor = Math.min(DAILY_FLOOR_PER_PLATFORM, mat.effective_daily_plan);

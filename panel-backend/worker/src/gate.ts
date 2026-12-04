@@ -803,7 +803,7 @@ export async function recheckPublishGate(env: Env, job: GateJob): Promise<Rechec
   // publishGate), para que dos jobs vencidos no publiquen con
   // menos de 90 min entre sí.
   const pausedUntilMs = acc ? accountPausedUntilMs(settings, acc.id) : null;
-  const restDay = acc ? isRestDayEffective(`acc-${acc.id}`, now, settings, acc.id) : false;
+  const restDay = acc ? isRestDayEffective(`acc-${acc.id}`, now, settings, acc.id, job.platform) : false;
   return {
     reason: publishGate(job.platform, {
       clip,

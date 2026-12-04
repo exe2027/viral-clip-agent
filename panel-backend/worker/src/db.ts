@@ -40,7 +40,7 @@ export {
 // local (re-export no es import): refreshAccountMaturity lo usa
 // como tipo, así que hace falta este import local (fix tsc
 // TS2304 preexistente del merge v5.8.2).
-import type { EffectiveSettings } from "./settings";
+import { effectiveSettings, type EffectiveSettings } from "./settings";
 export {
   DAILY_FLOOR_PER_PLATFORM,
   DEFAULT_PANEL_SETTINGS,
@@ -1256,13 +1256,33 @@ export function restWeekdayEffective(
   return restWeekday(seed, weekKey);
 }
 
-/** ¿Es hoy el día libre vigente de esta cuenta (con override)? */
+/** ¿Es hoy el día libre vigente de esta cuenta (con override)?
+ *  BUG 2026-12-04: el día libre se aplicaba SIEMPRE, ignorando
+ *  `*_days_per_week`. Con la regla vigente del usuario (3–5/día
+ *  por plataforma, 7 días/semana) no hay día libre: TikTok/IG/FB
+ *  ES quedaron frenados hoy pese a publicar solo 1/24 h. El día
+ *  libre solo existe si la plataforma publica <7 días/semana. */
 export function isRestDayEffective(
   seed: string,
   nowMs: number,
   settings?: Record<string, unknown>,
   accountId?: number | string,
+  platform?: string,
 ): boolean {
+  const base = platform === "youtube_shorts" ? "youtube"
+    : platform === "instagram_reels" ? "instagram"
+    : platform === "facebook_reels" ? "facebook"
+    : platform;
+  const keys = base
+    ? [`${base}_days_per_week`]
+    : ["tiktok_days_per_week", "instagram_days_per_week", "youtube_days_per_week", "facebook_days_per_week"];
+  // Sin valor guardado manda el default vigente: 7 días/semana.
+  const eff = effectiveSettings(settings ?? {}) as unknown as Record<string, unknown>;
+  const days = keys.map((k) => {
+    const v = eff[k];
+    return typeof v === "number" ? v : 7;
+  });
+  if (days.every((d) => d >= 7)) return false;
   const weekday = new Date(santiagoDayKeyMs(nowMs) + "T12:00:00Z").getUTCDay();
   return weekday === restWeekdayEffective(seed, santiagoWeekKey(nowMs), settings, accountId);
 }

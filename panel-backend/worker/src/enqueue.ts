@@ -656,7 +656,7 @@ export async function tryEnqueueClipPublish(
       // programar a futuro, el día libre es el del instante
       // programado.
       pausedUntilMs: accRow ? accountPausedUntilMs(settings, accRow.id) : null,
-      isRestDay: accRow ? isRestDayEffective(`acc-${accRow.id}`, refMs, settings, accRow.id) : false,
+      isRestDay: accRow ? isRestDayEffective(`acc-${accRow.id}`, refMs, settings, accRow.id, platform) : false,
       nowMs: refMs,
       accountLanguage: accountLanguageByPlatform[platform],
       accountReady: accountReadyByPlatform[platform],
@@ -973,7 +973,7 @@ export async function tryEnqueueSabiasQuePublish(
       clipLastPublishedOnPlatformDay: sqEver?.posted_day ?? null,
       clipLastPublishedOtherPlatformMs: sqOther?.updated_at ?? null,
       pausedUntilMs: accRow ? accountPausedUntilMs(settings, accRow.id) : null,
-      isRestDay: accRow ? isRestDayEffective(`acc-${accRow.id}`, now, settings, accRow.id) : false,
+      isRestDay: accRow ? isRestDayEffective(`acc-${accRow.id}`, now, settings, accRow.id, platform) : false,
       nowMs: now,
       accountLanguage: accountLanguageByPlatform[platform],
       accountReady: accountReadyByPlatform[platform],

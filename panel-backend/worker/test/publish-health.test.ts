@@ -300,19 +300,19 @@ describe("computePublishHealth", () => {
     expect(h.alerts).toEqual([]);
   });
 
-  test("día libre semanal: motivo visible pero sin alerta", async () => {
+  test("regresión 2026-12-04: 7 días/semana, el día libre ya no frena", async () => {
     const db = new FakeD1();
     const dow = new Date(`${santiagoDayKeyMs(NOW)}T12:00:00Z`).getUTCDay();
     db.seed("settings", {
       tenant_id: "sebastian",
-      data: JSON.stringify({ rest_day_overrides: { "1": { week: santiagoWeekKey(NOW), weekday: dow } } }),
+      data: JSON.stringify({ tiktok_days_per_week: 6, rest_day_overrides: { "1": { week: santiagoWeekKey(NOW), weekday: dow } } }),
     });
     seedAccount(db, 1, "tiktok", "es");
     const h = await computePublishHealth(db as never, "sebastian", NOW);
     const tt = h.channels[0];
-    expect(tt.bloqueo).toContain("día libre");
-    expect(tt.status).toBe("ok");
-    expect(h.alerts).toEqual([]);
+    expect(tt.bloqueo ?? "").not.toContain("día libre");
+    expect(tt.status).toBe("alerta"); // sin material: alerta, no día libre
+    expect(h.alerts.length).toBeGreaterThan(0);
   });
 
   test("Meta expande a Instagram+Facebook y el otro tenant no cuenta", async () => {

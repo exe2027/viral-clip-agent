@@ -101,6 +101,7 @@ export interface Migration0046Status {
   settings_rolling_24h_max: number | null;
   settings_rolling_24h_max_youtube: number | null;
   settings_auto_publish_top: boolean | null;
+  settings_days_per_week: Record<string, number>;
   /** true solo si ESTA llamada aplicó algún cambio (DDL o settings). */
   applied: boolean;
   error?: string;
@@ -137,6 +138,12 @@ export async function readMigration0046Status(
     settings_rolling_24h_max: eff.rolling_24h_max,
     settings_rolling_24h_max_youtube: eff.rolling_24h_max_youtube,
     settings_auto_publish_top: eff.auto_publish_top,
+    settings_days_per_week: {
+      tiktok: eff.tiktok_days_per_week,
+      instagram: eff.instagram_days_per_week,
+      youtube: eff.youtube_days_per_week,
+      facebook: eff.facebook_days_per_week,
+    },
   };
 }
 

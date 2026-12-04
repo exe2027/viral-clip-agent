@@ -4028,7 +4028,7 @@ async function handleFetch(req: Request, env: Env, _ctx: ExecutionContext): Prom
             // 48 h, en settings account_pauses).
             rest_day_weekday: restDay,
             rest_day_name: WEEKDAY_NAMES_ES[restDay] ?? "",
-            is_rest_day_today: isRestDayEffective(seed, now, rawSettings, a.id),
+            is_rest_day_today: isRestDayEffective(seed, now, rawSettings, a.id, a.platform),
             paused_until_ms: accountPausedUntilMs(rawSettings, a.id),
           };
         }),

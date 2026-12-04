@@ -177,13 +177,13 @@ export const DEFAULT_PANEL_SETTINGS = {
   // 2026-11-23, reemplazada).
   rolling_24h_max: 5,
   rolling_24h_max_youtube: 5,
-  // Días activos por semana por cuenta (reglas 2026-11-19):
-  // TikTok 5-6, resto 4-5. Se guarda el mínimo del rango (el
-  // plan diario rota el día libre para llegar a esos días).
-  tiktok_days_per_week: 5,
-  instagram_days_per_week: 4,
-  youtube_days_per_week: 4,
-  facebook_days_per_week: 4,
+  // Días activos por semana (regla vigente 2026-11-30/12-04:
+  // 3–5/día por plataforma, todos los días = 7; con 7 no hay
+  // día libre, ver isRestDayEffective).
+  tiktok_days_per_week: 7,
+  instagram_days_per_week: 7,
+  youtube_days_per_week: 7,
+  facebook_days_per_week: 7,
   // Hashtags: máx 5 en Instagram, 3-5 en el resto (techo 5).
   hashtag_max_instagram: 5,
   hashtag_max: 5,
@@ -372,10 +372,10 @@ export function effectiveSettings(raw: Record<string, unknown>): EffectiveSettin
     cross_platform_spacing_minutes: clampInt(raw.cross_platform_spacing_minutes, 15, 0, 1440),
     rolling_24h_max: clampInt(raw.rolling_24h_max, 5, 0, 10),
     rolling_24h_max_youtube: clampInt(raw.rolling_24h_max_youtube, 5, 0, 10),
-    tiktok_days_per_week: clampInt(raw.tiktok_days_per_week, 5, 0, 7),
-    instagram_days_per_week: clampInt(raw.instagram_days_per_week, 4, 0, 7),
-    youtube_days_per_week: clampInt(raw.youtube_days_per_week, 4, 0, 7),
-    facebook_days_per_week: clampInt(raw.facebook_days_per_week, 4, 0, 7),
+    tiktok_days_per_week: 7, // fijo: regla 3–5/día todos los días (2026-12-04); valores viejos guardados (5/4) ya no frenan
+    instagram_days_per_week: 7, // fijo: regla 3–5/día todos los días (2026-12-04); valores viejos guardados (5/4) ya no frenan
+    youtube_days_per_week: 7, // fijo: regla 3–5/día todos los días (2026-12-04); valores viejos guardados (5/4) ya no frenan
+    facebook_days_per_week: 7, // fijo: regla 3–5/día todos los días (2026-12-04); valores viejos guardados (5/4) ya no frenan
     hashtag_max_instagram: clampInt(raw.hashtag_max_instagram, 5, 0, 30),
     hashtag_max: clampInt(raw.hashtag_max, 5, 0, 30),
     hype_burst: raw.hype_burst === false ? false : true,

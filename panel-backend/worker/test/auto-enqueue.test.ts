@@ -1330,21 +1330,20 @@ describe("Piso 3/día: pase del piso en autoEnqueueTopClips (§2)", () => {
     expect(events).toHaveLength(3);
   });
 
-  test("salta el canal en día libre: sin jobs y sin evento de piso para él", async () => {
+  test("regresión 2026-12-04: el día libre ya no salta el canal (7 días/semana)", async () => {
     const db = new FakeD1();
     await seedAllAccounts(db);
     seedRunning(db);
     const weekKey = santiagoWeekKey(FROZEN_MS);
     const weekday = new Date("2026-11-19T12:00:00Z").getUTCDay(); // jueves = 4
-    seedSettings(db, { auto_publish_top: true, rest_day_overrides: { "10": { week: weekKey, weekday } } });
+    seedSettings(db, { auto_publish_top: true, tiktok_days_per_week: 6, rest_day_overrides: { "10": { week: weekKey, weekday } } });
     db.seed("clips", clipRow({ id: 1 }));
     const env = makeEnv(db, new FakeR2());
     const r = await withFrozenDate(FROZEN_ISO, () => autoEnqueueTopClips(env, "sebastian"));
     expect(r.enabled).toBe(true);
-    expect(scheduledJobs(db, "tiktok")).toHaveLength(0);
+    expect(scheduledJobs(db, "tiktok").length).toBeGreaterThan(0);
     const events = floorEvents(db);
-    expect(events.some((e) => (e.message as string).includes("tiktok es:"))).toBe(false);
-    expect(events).toHaveLength(3);
+    expect(events.some((e) => (e.message as string).includes("tiktok es:"))).toBe(true);
   });
 
   test("salta el canal sin credencial verificada: sin jobs y sin evento de piso para él", async () => {

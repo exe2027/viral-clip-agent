@@ -241,11 +241,16 @@ describe("día libre determinista", () => {
     const domingo = santiagoWallToUtcMs("2026-11-22", "13:00");
     expect(isRestDay("acc-2", viernes)).toBe(true);
     expect(isRestDay("acc-2", domingo)).toBe(false);
-    const settings = withRestDayOverride({}, 2, "2026-W47", 0);
+    const settings = withRestDayOverride({ youtube_days_per_week: 6 }, 2, "2026-W47", 0);
     expect(getRestDayOverrides(settings)).toEqual({ "2": { week: "2026-W47", weekday: 0 } });
     expect(restWeekdayEffective("acc-2", "2026-W47", settings, 2)).toBe(0);
-    expect(isRestDayEffective("acc-2", viernes, settings, 2)).toBe(false);
-    expect(isRestDayEffective("acc-2", domingo, settings, 2)).toBe(true);
+    expect(isRestDayEffective("acc-2", viernes, settings, 2, "youtube_shorts")).toBe(false);
+    expect(isRestDayEffective("acc-2", domingo, settings, 2, "youtube_shorts")).toBe(false); // 7 días/semana fijo: sin día libre
+    // Regresión 2026-12-04: con 7 días/semana (regla vigente
+    // 3–5/día) NO hay día libre; sin valor guardado tampoco.
+    expect(isRestDayEffective("acc-2", viernes, { youtube_days_per_week: 7 }, 2, "youtube_shorts")).toBe(false);
+    expect(isRestDayEffective("acc-2", viernes, {}, 2, "youtube_shorts")).toBe(false);
+    expect(isRestDayEffective("acc-2", viernes, { tiktok_days_per_week: 7 }, 2, "tiktok")).toBe(false);
     // Sin override, o en otra semana, el hash manda (W48 acc-2 = viernes).
     expect(restWeekdayEffective("acc-2", "2026-W47", {}, 2)).toBe(5);
     expect(restWeekdayEffective("acc-2", "2026-W48", settings, 2)).toBe(5);

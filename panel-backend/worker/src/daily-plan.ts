@@ -413,7 +413,7 @@ export async function buildDailyPlanForTenant(
         lastPublishedAtMs: lastPublishedRow?.updated_at ?? null,
         hasCredential: acc.verify_ok === 1 && !!(acc.credential_enc || acc.credential),
         pausedUntilMs: accountPausedUntilMs(settings, acc.id),
-        restDay: isRestDayEffective(seed, nowMs, settings, acc.id),
+        restDay: isRestDayEffective(seed, nowMs, settings, acc.id, panel),
         restWeekday: restWeekdayEffective(seed, santiagoWeekKey(nowMs), settings, acc.id),
         // Regla 6 (aproximación medible en D1): >30 días sin
         // restricción + cola con viral alto (>=80). La tercera

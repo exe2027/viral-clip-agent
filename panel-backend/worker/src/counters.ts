@@ -195,7 +195,7 @@ export async function computeDailyCounters(
     const acc = ch.account;
     const verified = !!acc && acc.verify_ok === 1 && !!(acc.credential_enc || acc.credential);
     const mat = acc ? maturityOut(acc, eff, nowMs, toApiPlatform(ch.platform)) : null;
-    const restDay = acc ? isRestDayEffective(`acc-${acc.id}`, nowMs, settings, acc.id) : false;
+    const restDay = acc ? isRestDayEffective(`acc-${acc.id}`, nowMs, settings, acc.id, ch.platform) : false;
     // Tope efectivo: 0 si el canal no puede publicar hoy; si no,
     // min(tope de plataforma, tope de calentamiento de la cuenta).
     const hardBlocked = !acc || !verified || restDay;
