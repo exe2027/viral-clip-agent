@@ -158,6 +158,8 @@ import {
   type PlatformKey,
 } from "./db";
 import {
+  autoEnqueueSabiasQue,
+  autoEnqueueTopClips,
   claimJob,
   enqueuePublishJobs,
   alertQuotaExhausted,
@@ -203,6 +205,7 @@ import {
 import { HeavyDispatchBudget } from "./subrequest-budget";
 import { buildDailyPlanForTenant } from "./daily-plan";
 import { computeDailyCounters } from "./counters";
+import { computePublishHealth, maybeRunPublishHealthCheck } from "./publish-health";
 import {
   r2KeyForClip,
   r2KeyForSabiasQue,
@@ -3349,6 +3352,17 @@ async function handleFetch(req: Request, env: Env, _ctx: ExecutionContext): Prom
       const counters = await computeDailyCounters(env.DB, tenant);
       return json({ ok: true, ...counters });
     }
+    // --- Verificador de subidas (2026-12-04): salud de publicación
+    // por plataforma + idioma — publicados 24 h (misma fuente que
+    // el gate), última publicación y hace cuánto, piso 3 / tope 5
+    // por cola, cola publicable y motivo exacto si un canal está
+    // en cero. Misma sesión que /api/counters; el tenant sale de
+    // la sesión. El mismo verificador corre solo en el scheduled
+    // (maybeRunPublishHealthCheck) y deja alertas en worker_events.
+    if (path === "/api/publish-health" && method === "GET") {
+      const health = await computePublishHealth(env.DB, tenant);
+      return json({ ok: true, ...health });
+    }
     // --- Telegram v2 (2026-11-18): resumen diario de analíticas
     // DESDE LA WEB, multi-tenant. El Worker envía; Muse no
     // interviene. TELEGRAM_BOT_TOKEN va con `wrangler secret put`,
@@ -5015,6 +5029,34 @@ export default {
         // dice que toca (r.gate.revalidateDue); con su propio
         // catch: nunca bloquea el ciclo.
         if ((r.ran || r.gate.revalidateDue) && dispatchBudget.allow("revalidate")) await maybeDispatchRevalidate(env, tenant, event.scheduledTime).catch(() => {});
+        // Verificador de subidas (2026-12-04): cada hora, sin que
+        // nadie mire el panel, revisa por plataforma + idioma si
+        // se está subiendo (publicados 24 h con la misma fuente
+        // del gate, última publicación, piso 3/tope 5, cola
+        // publicable). Si un canal lleva demasiado sin publicar o
+        // va a cerrar bajo el mínimo, primero intenta destrabar
+        // dentro de las reglas — encolar lo publicable por el
+        // auto-enqueue de siempre y disparar revalidación por su
+        // camino con throttle — y la alerta que siga viva queda
+        // en worker_events con la causa exacta. Solo con el Worker
+        // en marcha: parado a propósito no es un atasco. Nunca
+        // tumba el ciclo.
+        if (await isWorkerRunning(env.DB, tenant).catch(() => false)) {
+          await maybeRunPublishHealthCheck(env.DB, tenant, event.scheduledTime, async (health) => {
+            const anyPublishable = health.channels.some(
+              (c) => c.queues.clips.publishable_queue > 0 || c.queues.sabias_que.publishable_queue > 0,
+            );
+            if (anyPublishable) {
+              await autoEnqueueTopClips(env, tenant).catch(() => {});
+              await autoEnqueueSabiasQue(env, tenant).catch(() => {});
+            } else if (dispatchBudget.allow("revalidate")) {
+              // Sin material que pase el gate: revalidar la cola
+              // retenida / rellenar SEO por el dispatch de siempre
+              // (throttle propio de 6 h dentro de maybe*).
+              await maybeDispatchRevalidate(env, tenant, event.scheduledTime).catch(() => {});
+            }
+          }).catch(() => {});
+        }
         // Descubridor "SABÍAS QUE" (0046, 2026-11-30): búsqueda
         // continua de temas (glitches, tutoriales, easter eggs,
         // datos curiosos, secretos, trucos, actualizaciones) con
