@@ -123,13 +123,21 @@ El título, el hook y el texto en pantalla son los mismos en las 4;
 lo que cambia es el caption, los hashtags, la portada y el modo de
 subida. Nunca se copia el mismo texto literal en las 4.
 
-TÍTULOS VERDAD (spec 2026-11-25, enmienda 2026-11-26) — Gemini o
-retención: TODO el relleno del paquete (título, descripción,
-hashtags, texto de miniatura) lo genera Gemini desde el video
-(transcripción + momento). NO hay fallback de reglas ni lista fija
-de hashtags: si Gemini no produce un paquete válido y verificado
-tras ``gemini_retries`` reintentos, ``best_title`` es None y
-``needs_human_review`` es True. Las listas (clichés ES/EN,
+TÍTULOS VERDAD (spec 2026-11-25, enmienda 2026-11-26) — Gemini
+primero: el relleno del paquete (título, descripción, hashtags,
+texto de miniatura) lo genera Gemini desde el video
+(transcripción + momento). Si Gemini no está disponible, falla o
+no valida tras ``gemini_retries`` reintentos, entra el fallback
+determinista honesto (``pkg_source="fallback"``): título candidato
+de ``generate_titles`` + descripción/hashtags/miniatura construidos
+solo desde la ficha real (what/transcripción/citas), sin lista fija
+de hashtags. El fallback solo se acepta si pasa los mismos checks
+que Gemini (validate_title_final, dedupe/patrón, afirmaciones de
+la descripción, humanize/detect, caption lint) y
+``score_package_seo`` >= 80 en las plataformas del idioma (EN:
+TikTok/YouTube; ES: las 4); si no alcanza, o falta
+evidencia/transcripción, retención como antes (``best_title``
+None, ``needs_human_review`` True). Las listas (clichés ES/EN,
 superlativos, evidencia, tokens de risa) viven en la sección
 ``titles:`` de config.yaml / DEFAULT_CONFIG (R9.1) y se cargan con
 ``load_titles_config``; si falta un valor requerido, ConfigError
@@ -1423,6 +1431,10 @@ def _fit_what(what, prefix_len, target_min=40, target_max=55):
         if len(trial) > budget:
             break
         kept.append(word)
+    # Un recorte que termina en preposición/artículo ("...momento
+    # inesperado en") es un título roto: se poda la cola de relleno.
+    while kept and _norm_title(kept[-1]) in _SKELETON_DROP:
+        kept.pop()
     text = " ".join(kept)
     if len(text) + prefix_len < target_min:
         return None
@@ -1509,6 +1521,19 @@ def generate_titles(moment_card, lang="es", n=10, seen=None, seen_path=None,
             quoted_streamer = _title_quote(quote_streamer, 30)
             if quoted_streamer:
                 candidates.append(f"{streamer + ': ' if streamer else ''}\"{quoted_streamer}\"")
+            # Cita con prefijo de juego (solo si se ve gameplay:
+            # game_prefix ya es "" en cams-only o sin juego).
+            if game_prefix and streamer:
+                quoted_short = _title_quote(quote_streamer, 24)
+                if quoted_short:
+                    candidates.append(
+                        f"{game_prefix}{_cap_first(streamer)}: \"{quoted_short}\"")
+        if what_en and streamer:
+            candidates.append(
+                f"{game_prefix}{_cap_first(streamer)}: {what_en}")
+        if what_en:
+            candidates.append(
+                f"{game_prefix}{_cap_first(what_en)} on stream")
     else:
         # Cita del chat: se comprueba DESPUÉS de _title_quote (R5.2).
         quoted_chat = _title_quote(quote_chat, 28) if quote_chat else ""
@@ -1531,6 +1556,19 @@ def generate_titles(moment_card, lang="es", n=10, seen=None, seen_path=None,
             quoted_streamer = _title_quote(quote_streamer, 30)
             if quoted_streamer:
                 candidates.append(f"{streamer + ': ' if streamer else ''}\"{quoted_streamer}\"")
+            # Cita con prefijo de juego (solo si se ve gameplay:
+            # game_prefix ya es "" en cams-only o sin juego).
+            if game_prefix and streamer:
+                quoted_short = _title_quote(quote_streamer, 24)
+                if quoted_short:
+                    candidates.append(
+                        f"{game_prefix}{_cap_first(streamer)}: \"{quoted_short}\"")
+        if what and streamer:
+            candidates.append(
+                f"{game_prefix}{_cap_first(streamer)}: {what}")
+        if what:
+            candidates.append(
+                f"{game_prefix}{_cap_first(what)} en directo")
 
     # Con evidencia baja no se promete nada concreto: solo reacción/volumen.
     if evidence_low:
@@ -2447,7 +2485,8 @@ def _normalize_gemini_hashtags(hashtags):
 
 def _gemini_first_package(check_card, visible, lang, llm_client=None,
                           recent_titles=None, pattern_pack=None,
-                          guard_state=None, hook_texts=None):
+                          guard_state=None, hook_texts=None,
+                          reason_state=None):
     """Primer paquete SEO con Gemini (título, descripción, hashtags,
     miniatura) desde la ficha. Devuelve el dict validado o None.
 
@@ -2466,8 +2505,8 @@ def _gemini_first_package(check_card, visible, lang, llm_client=None,
     plataforma se mide DESPUÉS, sobre el paquete armado
     (``gemini_seo``): si no llega a 90, el reintento existente lo
     mejora o el clip queda retenido como hoy — aquí no es motivo
-    de fallback. Sin LLM, o si algo falla, None: retención, nunca
-    reglas. Nunca levanta.
+    de fallback. Sin LLM, o si algo falla, None y package_clip
+    intenta el fallback determinista honesto. Nunca levanta.
 
     ``pattern_pack`` (spec v3 §3.2): guía de estilo para el
     prompt; ``hook_texts`` es el corpus de la guardia cuando no
@@ -2475,36 +2514,44 @@ def _gemini_first_package(check_card, visible, lang, llm_client=None,
     validate_title_final, si el título copia una hook_text, UN
     reintento sin pack; si también se rechaza, None y
     ``guard_state["anticopy_rejected"] = True`` (para que
-    package_clip no reintente el bucle).
+    package_clip no reintente el bucle). ``reason_state`` (dict
+    opcional) recibe en ``["reason"]`` el motivo categórico del
+    último rechazo (sin texto crudo del modelo ni secretos), para
+    la trazabilidad del fallback determinista.
     """
+    def _fail(reason):
+        if reason_state is not None:
+            reason_state["reason"] = reason
+        return None
+
     try:
         from .llm import get_llm_client, make_seo_package
     except Exception:
-        return None
+        return _fail("cliente Gemini no importable")
     try:
         client = llm_client if llm_client is not None else get_llm_client()
         if client is None or not client.available():
-            return None
+            return _fail("Gemini no disponible (sin cliente/clave)")
         if hook_texts is None:
             hook_texts = (pattern_pack or {}).get("hook_texts") or []
         raw = make_seo_package(client, lang=lang,
                                pattern_pack=pattern_pack)(
             check_card, visible=visible)
         if not isinstance(raw, dict):
-            return None
+            return _fail("Gemini no devolvió un paquete JSON válido")
         title = (raw.get("title") or "").strip()
         desc = (raw.get("description") or "").strip()
         hashtags = raw.get("hashtags") or []
         thumb = (raw.get("thumbnail_text") or "").strip()
         if not title or not desc or not hashtags or not thumb:
-            return None
+            return _fail("paquete Gemini con campos vacíos")
         # R5.1: cita vacía = título inválido (clip 191).
         if re.search(r'["\']\s*["\']', title):
-            return None
+            return _fail("título Gemini con cita vacía")
         validation = validate_title_final(title, check_card,
                                           visible=visible, lang=lang)
         if not validation["ok"]:
-            return None
+            return _fail("título Gemini no pasa validate_title_final")
         # Gate 2026-12-03: la descripción completa pasa el mismo
         # check de afirmaciones que el título. Si afirma algo sin
         # evidencia, el paquete no vale: package_clip reintenta
@@ -2512,41 +2559,41 @@ def _gemini_first_package(check_card, visible, lang, llm_client=None,
         desc_check = check_description_claims(desc, check_card,
                                               title=title)
         if not desc_check["ok"]:
-            return None
+            return _fail("descripción Gemini afirma cosas sin evidencia")
         # R4.1/R4.2: duplicado exacto (30 días) y patrón (10).
         dedupe_lang = lang if lang in ("es", "en") else None
         dedupe_verified = recent_titles is not None
         if recent_titles is not None:
             if is_duplicate_title(title, recent_titles=recent_titles,
                                   language=dedupe_lang):
-                return None
+                return _fail("título Gemini duplicado en recientes (R4.1)")
             streamer = (check_card or {}).get("streamer") or ""
             game_label = (check_card or {}).get("game_label") or \
                 (check_card or {}).get("game") or "GTA 6"
             if is_pattern_repeat(title, recent_titles,
                                  streamer=streamer, game=game_label,
                                  window=PATTERN_WINDOW):
-                return None
+                return _fail("título Gemini repite patrón reciente (R4.2)")
             # R4.4: variedad en descripción (2 primeras líneas) y
             # miniatura: mismo esqueleto que un paquete reciente
             # = mismo patrón que el título (reintento o retención).
             if is_package_repeat(desc, thumb, recent_titles,
                                  streamer=streamer, game=game_label,
                                  window=PATTERN_WINDOW):
-                return None
+                return _fail("paquete Gemini repite descripción/miniatura reciente (R4.4)")
         game = (check_card or {}).get("game")
         if game and visible != VISIBLE_CAMS_ONLY:
             if _norm_title(game) not in _norm_title(title):
-                return None
+                return _fail("título Gemini no nombra el juego verificado")
             if _norm_title(game) not in _norm_title(desc):
-                return None
+                return _fail("descripción Gemini no nombra el juego verificado")
         tags = _normalize_gemini_hashtags(hashtags)
         if tags is None:
-            return None
+            return _fail("hashtags Gemini insuficientes (hacen falta 4 de contenido)")
         if not 1 <= len(thumb.split()) <= 4:
-            return None
+            return _fail("miniatura Gemini fuera de 1-4 palabras")
         if _norm_title(thumb) and _norm_title(thumb) in _norm_title(title):
-            return None
+            return _fail("miniatura Gemini repite el título")
         # Sin exclamaciones genéricas (2026-11-18, regla endurecida):
         # el texto de miniatura nombra el momento concreto. Manda la
         # lista del trabajo paralelo de miniaturas si está definida;
@@ -2554,7 +2601,7 @@ def _gemini_first_package(check_card, visible, lang, llm_client=None,
         _generic = (globals().get("_GENERIC_THUMBNAIL_NORM")
                     or _GEMINI_GENERIC_THUMBNAIL_NORM)
         if _norm_title(thumb).upper() in _generic:
-            return None
+            return _fail("miniatura Gemini genérica")
         # R6.4: miniatura sin sentido -> se regenera desde la
         # transcripción; si tampoco sale una con sentido, no vale.
         if not _thumb_sense_ok(thumb):
@@ -2563,7 +2610,7 @@ def _gemini_first_package(check_card, visible, lang, llm_client=None,
                 streamer=(check_card or {}).get("streamer"),
                 game_label=(check_card or {}).get("game_label"))
             if not repaired or not _thumb_sense_ok(repaired):
-                return None
+                return _fail("miniatura Gemini sin sentido y sin regeneración posible")
             thumb = repaired
         # Guardia anti-copia (spec v3 §3.3): último filtro, tras
         # validate_title_final y el resto de validaciones. El
@@ -2576,10 +2623,11 @@ def _gemini_first_package(check_card, visible, lang, llm_client=None,
                 return _gemini_first_package(
                     check_card, visible, lang, llm_client=llm_client,
                     recent_titles=recent_titles, pattern_pack=None,
-                    guard_state=guard_state, hook_texts=hook_texts)
+                    guard_state=guard_state, hook_texts=hook_texts,
+                    reason_state=reason_state)
             if guard_state is not None:
                 guard_state["anticopy_rejected"] = True
-            return None
+            return _fail("título Gemini rechazado por la guardia anti-copia")
         return {"title": title, "description": desc,
                 "hashtags": tags, "thumbnail_text": thumb,
                 "dedupe_verified": dedupe_verified,
@@ -2588,8 +2636,602 @@ def _gemini_first_package(check_card, visible, lang, llm_client=None,
                     t.get("hook_type")
                     for t in (pattern_pack or {}).get("top_hook_types")
                     or [] if t.get("hook_type")]}
-    except Exception:
-        return None
+    except Exception as exc:  # noqa: BLE001 - nunca levanta
+        return _fail(f"error llamando a Gemini ({type(exc).__name__})")
+
+
+# ---------------------------------------------------------------------------
+# Fallback determinista honesto (orden del usuario: vídeos hoy sin
+# bajar el gate). Solo entra cuando Gemini no está disponible,
+# falla o no valida tras los reintentos. Todo el relleno sale de
+# la ficha real: título candidato de generate_titles, descripción
+# desde what/transcripción/cita, hashtags de juego/streamer/
+# objeto-acción evidenciados y miniatura del momento. Se acepta
+# solo si pasa los mismos checks que el paquete Gemini y
+# score_package_seo >= 80 en las plataformas del idioma; si no,
+# retención honesta con el motivo trazado.
+# ---------------------------------------------------------------------------
+
+_FALLBACK_SEO_MIN = 80
+_FALLBACK_PLATFORMS = {
+    "es": ("youtube_shorts", "tiktok", "instagram_reels",
+           "facebook_reels"),
+    "en": ("tiktok", "youtube_shorts"),
+}
+# Hashtags de relleno prohibidos (caption_lint.FILLER_TAGS + los
+# genéricos de seo_score): nunca salen del fallback.
+_FALLBACK_FILLER_TAGS = frozenset({
+    "viral", "fyp", "explore", "explorepage", "foryou",
+    "foryoupage", "trending", "instagood", "love", "follow",
+    "like4like", "reels", "reelsinstagram", "viralreels",
+    "instadaily", "parati", "para-ti", "explora", "tendencia",
+})
+# Palabras que no nombran el momento (relleno, medio, exclamación
+# genérica): no sirven como hashtag/miniatura/objeto de pregunta.
+_FALLBACK_WORD_DROP = frozenset("""
+algo alguien cosa cosas esto eso aqui ahi alli bueno vale chicos
+hombre tio contra junto sobre bajo entre hacia desde hasta
+durante mediante segun directo stream clip video juego chat
+increible increíble locura wow loco brutal epico épico insano
+way right there here just really actually literally bro guys
+dude man thing stuff something someone live game moment
+insane crazy unreal epic best worst haha jajaja jaja jeje lol
+kekw lmao puedo puedes puede creer creo mira mirar acaba acabar
+pasa pasar dice decir digo quiero quiere sabes sabe vamos venga
+cannot believe look watch says said know think going gonna
+wanna yeah okay
+""".split())
+# Palabras de medio/momento: evidencia real pero genérica; solo
+# rellenan hashtags si no hay objeto/acción concreto suficiente.
+_FALLBACK_GENERIC_WORDS = frozenset({
+    "momento", "moment", "reaccion", "reacción", "reaction",
+    "streamer", "directo", "live",
+})
+# Tokens que nombran un juego: sin juego verificado no pueden
+# salir como hashtag de evidencia (sería inventar el juego).
+_FALLBACK_GAME_TOKENS = frozenset({
+    "gta", "fortnite", "valorant", "minecraft", "roblox",
+    "warzone", "cs2", "counter", "strike", "league", "legends",
+    "rockstar",
+})
+
+
+def _fallback_streamer_name(streamer):
+    name = str(streamer or "").strip().lstrip("@")
+    return "" if name.lower() in ("", "desconocido", "unknown") else name
+
+
+def _fallback_hashtag(word, preserve_case=False):
+    """Palabra evidenciada -> hashtag legible (#Mision, #GTA6).
+    Con ``preserve_case`` (juego/streamer) se conserva la caja del
+    nombre: GTA 6 -> #GTA6, no #Gta6."""
+    if preserve_case:
+        text = unicodedata.normalize("NFKD", str(word or ""))
+        text = "".join(c for c in text
+                       if not unicodedata.combining(c))
+        norm = re.sub(r"[^A-Za-z0-9]", "", text)
+        if len(norm) < 3 or norm.lower() in _FALLBACK_FILLER_TAGS:
+            return ""
+        return "#" + norm[:1].upper() + norm[1:]
+    norm = _norm_title(word).replace(" ", "")
+    if len(norm) < 3 or norm in _FALLBACK_FILLER_TAGS:
+        return ""
+    return "#" + norm[:1].upper() + norm[1:]
+
+
+def _fallback_evidence_words(card, lang, drop_words=()):
+    """Palabras con contenido de la evidencia, en orden de valor:
+    what (objeto/acción) > cita del streamer > transcripción >
+    cita del chat > chat. Dentro de cada fuente, frecuencia y
+    orden de aparición. Las genéricas (momento/reacción) van al
+    final: solo rellenan si falta objeto concreto. En EN el
+    ``what`` de la ficha (español) no se usa: manda what_en en el
+    título/descripción y la evidencia EN en los hashtags."""
+    drop = set(_FALLBACK_WORD_DROP) | set(drop_words)
+    sources = []
+    if lang != "en" and card.get("what"):
+        sources.append(str(card["what"]))
+    quote = (card.get("quote_streamer") or {}).get("text") or ""
+    if quote:
+        sources.append(str(quote))
+    if card.get("transcript_text"):
+        sources.append(str(card["transcript_text"]))
+    quote_chat = (card.get("quote_chat") or {}).get("text") or ""
+    if quote_chat:
+        sources.append(str(quote_chat))
+    for msg in card.get("chat_top") or []:
+        if isinstance(msg, dict) and msg.get("text"):
+            sources.append(str(msg["text"]))
+    concrete, generic = [], []
+    for source in sources:
+        words = [w for w in _norm_title(source).split()
+                 if len(w) >= 3 and not w.isdigit()
+                 and w not in _SKELETON_DROP and w not in drop
+                 and not w.startswith(("jaja", "jeje"))]
+        counts = {}
+        for w in words:
+            counts[w] = counts.get(w, 0) + 1
+        ranked = sorted(set(words),
+                        key=lambda w: (-counts[w], words.index(w)))
+        for w in ranked:
+            bucket = generic if w in _FALLBACK_GENERIC_WORDS \
+                else concrete
+            if w not in concrete and w not in generic:
+                bucket.append(w)
+    return concrete + generic
+
+
+def _fallback_clean_quote(text, max_len=100):
+    """Cita real lista para la descripción: palabras literales,
+    caja normalizada si el chat/streamer grita, recorte por
+    palabras sin cola de relleno. "" si no hay cita con sustancia."""
+    raw = re.sub(r"\[emote:[^\]]+\]", " ", str(text or ""))
+    raw = re.sub(r"\s+", " ", raw).strip().strip("\"'«»“”")
+    if len(raw.split()) < 3:
+        return ""
+    quote = _title_quote(raw, max_len)
+    words = quote.split()
+    while words and _norm_title(words[-1]) in _SKELETON_DROP:
+        words.pop()
+    quote = " ".join(words).strip(" ,;:")
+    return quote if len(quote.split()) >= 3 else ""
+
+
+def _fallback_transcript_quote(card):
+    """Frase real de la transcripción para citar en la descripción
+    cuando no hay cita del streamer: la primera con sustancia que
+    nombra el objeto/acción de la ficha, o la más larga acotada."""
+    text = re.sub(r"\s+", " ",
+                  str(card.get("transcript_text") or "")).strip()
+    if not text:
+        return ""
+    sentences = [s.strip() for s in
+                 re.split(r"(?<=[.!?])\s+", text) if s.strip()]
+    if not sentences:
+        sentences = [text]
+    what_words = set(_norm_title(card.get("what") or "").split())
+    best = ""
+    for sentence in sentences:
+        quote = _fallback_clean_quote(sentence)
+        if not quote:
+            continue
+        if what_words & set(_norm_title(quote).split()):
+            return quote
+        if len(quote) > len(best):
+            best = quote
+    return best
+
+
+def _fallback_descriptions(card, lang, game_label, streamer,
+                           credit_streamer, evidence_words):
+    """Descripciones candidatas (2-3 frases + pregunta ligada al
+    momento + crédito): cita-led y what-led, solo con texto de la
+    ficha. El juego solo se nombra si está verificado en la ficha
+    y se ve gameplay (game_label llega "" en cams-only/sin juego).
+    """
+    en = lang == "en"
+    what = ""
+    if en:
+        what = WHAT_EN.get(card.get("what_key")) or ""
+    elif card.get("what"):
+        what = re.sub(r"\s+", " ", str(card["what"])).strip(" .")
+        if len(what) > 160:
+            what = _short(what, 160).strip(" ,;:")
+    quote = _fallback_clean_quote(
+        (card.get("quote_streamer") or {}).get("text") or "")
+    if not quote:
+        quote = _fallback_transcript_quote(card)
+    chat_quote = ""
+    quote_chat = card.get("quote_chat") or {}
+    if (quote_chat.get("count") or 0) >= 2:
+        chat_quote = _fallback_clean_quote(quote_chat.get("text") or "",
+                                           max_len=70)
+    what_words = [w for w in _norm_title(what).split()
+                  if len(w) >= 3 and w not in _SKELETON_DROP
+                  and w not in _FALLBACK_WORD_DROP
+                  and w not in _FALLBACK_GENERIC_WORDS
+                  and w not in _FALLBACK_GAME_TOKENS
+                  and w not in set(_norm_title(game_label).split())]
+    obj = what_words[-1] if what_words else (
+        evidence_words[0] if evidence_words
+        and evidence_words[0] not in _FALLBACK_GENERIC_WORDS else "")
+    # Pregunta ligada al momento: tras el what si es corto
+    # (verbo+objeto), si no sobre el objeto evidenciado.
+    if what and len(what.split()) <= 5:
+        question = (f"What do you think happens after {what}?"
+                    if en else
+                    f"¿Qué crees que pasa después de {what}?")
+    elif obj:
+        question = (f"What do you think happens with the {obj}?"
+                    if en else
+                    f"¿Qué crees que pasa con «{obj}»? ")
+        question = question.strip()
+    elif streamer:
+        question = (f"What do you think {streamer} meant by that?"
+                    if en else
+                    f"¿Qué crees que quiso decir {streamer}?")
+    else:
+        question = ("What do you think happens next?" if en
+                    else "¿Qué crees que pasa después?")
+    streamer_cap = _cap_first(streamer) if streamer else ""
+    credit = ""
+    if credit_streamer and streamer:
+        credit = (f"\n\n🎬 Clip by {streamer}, live." if en
+                  else f"\n\n🎬 Clip de {streamer} en directo.")
+    variants = []
+    if quote:
+        if en:
+            first = (f"{game_label}: {streamer_cap} says \"{quote}\"."
+                     if game_label and streamer else
+                     f"{game_label}: \"{quote}\"." if game_label else
+                     f"{streamer_cap} says \"{quote}\" live."
+                     if streamer else f"\"{quote}\", live.")
+            second = (f"What happens: {what}." if what else
+                      f"Chat said \"{chat_quote}\"." if chat_quote
+                      else "")
+        else:
+            first = (f"{game_label}: {streamer_cap} dice «{quote}»."
+                     if game_label and streamer else
+                     f"{game_label}: «{quote}»." if game_label else
+                     f"{streamer_cap} dice «{quote}» en directo."
+                     if streamer else f"«{quote}», en directo.")
+            second = (f"Qué pasa: {what}." if what else
+                      f"El chat dice «{chat_quote}»." if chat_quote
+                      else "")
+        variants.append(" ".join(
+            p for p in (first, second, question) if p) + credit)
+        if second:
+            # Variante corta (cita + pregunta): a veces la larga
+            # cae en FLAGGED por ritmo uniforme y esta no.
+            variants.append(first + " " + question + credit)
+    if what:
+        if en:
+            first = (f"{game_label}: {_cap_first(what)}."
+                     if game_label else
+                     f"{_cap_first(what)}, live.")
+            second = (f"{streamer_cap} says \"{quote}\"."
+                      if quote and streamer else
+                      f"\"{quote}\"." if quote else
+                      f"Chat said \"{chat_quote}\"." if chat_quote
+                      else "")
+        else:
+            first = (f"{game_label}: {_cap_first(what)}."
+                     if game_label else
+                     f"{_cap_first(what)}, en directo.")
+            second = (f"{streamer_cap} dice «{quote}»."
+                      if quote and streamer else
+                      f"«{quote}»." if quote else
+                      f"El chat dice «{chat_quote}»." if chat_quote
+                      else "")
+        desc = " ".join(p for p in (first, second, question) if p)
+        desc += credit
+        if desc not in variants:
+            variants.append(desc)
+        if second:
+            short = first + " " + question + credit
+            if short not in variants:
+                variants.append(short)
+    return variants
+
+
+def _fallback_hashtags(card, lang, game, streamer, evidence_words):
+    """4 hashtags de contenido + #Shorts: juego verificado,
+    streamer y objeto/acción de la evidencia, en ese orden. Sin
+    lista fija: si la evidencia no da 4, [] y el fallback se
+    retiene. El juego solo entra si está verificado en la ficha
+    (en cams-only vive en los hashtags, como el paquete Gemini;
+    sin juego verificado nunca se inventa)."""
+    tags = []
+
+    def add(tag):
+        if tag and tag.lower() not in {t.lower() for t in tags}:
+            tags.append(tag)
+
+    if game:
+        # GTA VI y GTA 6 son el mismo juego (alias veraz): el
+        # hashtag canónico es el que busca la gente y el que
+        # puntúa la keyword SEO.
+        add(_fallback_hashtag("GTA 6" if _norm_title(game) == "gta vi"
+                              else game, preserve_case=True))
+    if streamer:
+        add(_fallback_hashtag(streamer, preserve_case=True))
+    # Reacción evidenciada por conteos del pico, tras el objeto.
+    reaction_tag = ""
+    if (card.get("risas") or 0) >= 5:
+        reaction_tag = "#Laughs" if lang == "en" else "#Risas"
+    elif (card.get("hype") or 0) >= 5:
+        reaction_tag = "#Hype"
+    for word in evidence_words:
+        if len(tags) >= 4:
+            break
+        if not game and word in _FALLBACK_GAME_TOKENS:
+            continue
+        add(_fallback_hashtag(word))
+    if len(tags) < 4:
+        add(reaction_tag)
+    if len(tags) < 4:
+        return []
+    return tags[:4] + ["#Shorts"]
+
+
+def _fallback_thumbnails(card, title, streamer, game_label,
+                         lang="es"):
+    """Textos de miniatura candidatos: el del momento
+    (_moment_thumbnail_text) limpio de stopwords/genéricos y
+    objeto/acción de la evidencia que no repita el título.
+    2-3 palabras con sentido, nunca genéricos ni stopwords
+    ("MISSED THAT" no nombra el momento; "MISSED CAR" sí)."""
+    variants = []
+
+    def add(text):
+        text = (text or "").strip()
+        if text and text not in variants:
+            variants.append(text)
+
+    def clean_pair(words):
+        """Par limpio de una lista de palabras: fuera stopwords y
+        relleno; los genéricos (momento) solo si falta concreto.
+        Orden original de las elegidas."""
+        kept = [w for w in words
+                if _norm_title(w) not in _SKELETON_DROP
+                and _norm_title(w) not in _FALLBACK_WORD_DROP]
+        concrete = [w for w in kept
+                    if _norm_title(w) not in _FALLBACK_GENERIC_WORDS]
+        selected = concrete[:2]
+        if len(selected) < 2:
+            # Genéricos de relleno por valor: momento/reacción
+            # antes que streamer/directo.
+            generic_rank = {"momento": 0, "moment": 0,
+                            "reaccion": 1, "reacción": 1,
+                            "reaction": 1, "streamer": 2,
+                            "directo": 3, "live": 3}
+            fillers = sorted(
+                (w for w in kept if w not in selected),
+                key=lambda w: generic_rank.get(_norm_title(w), 4))
+            selected = (selected + fillers)[:2]
+        if len(selected) < 2:
+            return ""
+        selected.sort(key=kept.index)
+        return "¡" + " ".join(w.upper() for w in selected) + "!"
+
+    moment = _moment_thumbnail_text(card, title, streamer=streamer,
+                                    game_label=game_label)
+    moment_words = moment.replace("¡", "").replace("!", "").split()
+    add(clean_pair(moment_words))
+    # Par objeto/acción desde la evidencia (what/transcripción),
+    # sin repetir el título: "CHOCAR BANCO" nombra el momento
+    # aunque el título ya diga coche/banco por separado... si los
+    # repite, el filtro de repetición del builder lo descarta.
+    evidence = _fallback_evidence_words(
+        card, lang,
+        set(_norm_title(game_label or "").split())
+        | set(_norm_title(streamer or "").split()))
+    title_norm = set(_norm_title(title).split())
+    pair = [w for w in evidence
+            if w not in title_norm
+            and w not in _FALLBACK_GENERIC_WORDS][:2]
+    if len(pair) == 2:
+        add("¡" + " ".join(w.upper() for w in pair) + "!")
+    title_words = set(_norm_title(title).split())
+    drop = title_words | set(_norm_title(game_label or "").split()) \
+        | set(_norm_title(streamer or "").split())
+    sources = []
+    if lang != "en":
+        sources.append(card.get("what") or "")
+    sources += [card.get("transcript_text") or "",
+                (card.get("quote_streamer") or {}).get("text") or "",
+                (card.get("quote_chat") or {}).get("text") or "",
+                " ".join(str(m.get("text") or "")
+                         for m in card.get("chat_top") or []
+                         if isinstance(m, dict))]
+    for source in sources:
+        add(clean_pair(_thumb_content_words(source, drop)))
+    add(moment)
+    if len(moment_words) == 3 and not any(
+            _norm_title(w) in _SKELETON_DROP
+            or _norm_title(w) in _FALLBACK_WORD_DROP
+            for w in moment_words[:2]):
+        add("¡" + " ".join(moment_words[:2]) + "!")
+    return variants
+
+def _deterministic_fallback_package(check_card, visible, lang,
+                                    titles, recent_titles=None,
+                                    tags=None, streamer=None,
+                                    credit_streamer=True,
+                                    hook_texts=None):
+    """Paquete fallback desde la ficha real, o (None, motivo).
+
+    Prueba cada título candidato de ``generate_titles`` con las
+    descripciones/miniaturas derivadas de la evidencia y se queda
+    con el de mejor SEO mínimo entre las plataformas del idioma.
+    Aceptación (sin bajar ningún gate): validate_title_final,
+    dedupe R4.1 + patrón R4.2 + variedad R4.4 si hay recientes,
+    check_description_claims, humanize/detect sin FLAGGED,
+    caption lint sin FIX y score_package_seo >= 80 en las
+    plataformas del idioma (EN: TikTok/YouTube; ES: las 4).
+    Sin transcripción o con evidencia baja: retención honesta.
+    """
+    card = check_card or {}
+    eff_lang = "en" if lang == "en" else "es"
+    transcript = str(card.get("transcript_text") or "").strip()
+    has_moment = bool(card.get("what")
+                      or (card.get("quote_streamer") or {}).get("text")
+                      or (card.get("quote_chat") or {}).get("text"))
+    if len(transcript.split()) < 4 or not has_moment \
+            or card.get("evidence") == "low":
+        return None, ("fallback sin evidencia suficiente "
+                      "(falta transcripción, momento evidenciado o "
+                      "la evidencia de la ficha es baja)")
+    if not titles:
+        return None, "fallback sin título candidato válido de la ficha"
+    game = card.get("game")
+    game_label = card.get("game_label") or game or ""
+    if game_label == "desconocido":
+        game_label = game or ""
+    streamer = _fallback_streamer_name(
+        streamer or card.get("streamer"))
+    # El juego solo se nombra en la descripción si está verificado
+    # en la ficha y se ve gameplay (nunca en cams-only).
+    desc_game = ""
+    if game and visible != VISIBLE_CAMS_ONLY:
+        desc_game = "GTA 6" if _norm_title(game) == "gta vi" \
+            else game_label
+    drop_words = set(_norm_title(game_label).split()) \
+        | set(_norm_title(streamer).split())
+    evidence_words = _fallback_evidence_words(card, eff_lang,
+                                              drop_words)
+    hashtags = _fallback_hashtags(card, eff_lang, game, streamer,
+                                  evidence_words)
+    if not hashtags:
+        return None, ("fallback sin 4 hashtags de contenido desde "
+                      "la evidencia")
+    descriptions = _fallback_descriptions(
+        card, eff_lang, desc_game, streamer, credit_streamer,
+        evidence_words)
+    if not descriptions:
+        return None, "fallback sin descripción desde la evidencia"
+    from .caption_lint import keywords_for_game, lint_package
+    from .humanize import detect_package_texts, humanize, \
+        humanize_title
+    platforms_needed = _FALLBACK_PLATFORMS[eff_lang]
+    best = None          # (min_score, -orden, paquete)
+    best_seo_seen = None  # (min_score, plataforma) para el motivo
+    reject_reasons = []
+    for order, entry in enumerate(titles):
+        raw_title = entry.get("title") if isinstance(entry, dict) \
+            else entry
+        if not raw_title:
+            continue
+        title = humanize_title(raw_title)
+        validation = validate_title_final(title, card,
+                                          visible=visible,
+                                          lang=eff_lang)
+        if not validation["ok"]:
+            reject_reasons.append("título no pasa validate_title_final")
+            continue
+        if _title_copies_hook(title, hook_texts or []):
+            reject_reasons.append("título copia un hook del informe")
+            continue
+        if recent_titles is not None:
+            if is_duplicate_title(title, recent_titles=recent_titles,
+                                  language=eff_lang):
+                reject_reasons.append("título duplicado en recientes")
+                continue
+            if is_pattern_repeat(
+                    title, recent_titles, streamer=streamer,
+                    game=game_label or "GTA 6",
+                    window=PATTERN_WINDOW):
+                reject_reasons.append("título repite patrón reciente")
+                continue
+        thumbs = _fallback_thumbnails(card, title, streamer,
+                                      game_label, lang=eff_lang)
+        if not thumbs:
+            reject_reasons.append("sin miniatura con sentido")
+            continue
+        for raw_desc in descriptions:
+            if len(raw_desc) > MAX_DESC_LEN:
+                continue
+            desc = humanize(raw_desc)[0].strip()
+            if not check_description_claims(
+                    desc, card, title=title)["ok"]:
+                reject_reasons.append(
+                    "descripción afirma cosas sin evidencia")
+                continue
+            if visible == VISIBLE_CAMS_ONLY or not game:
+                # Sin juego visible/verificado la descripción no
+                # nombra ningún juego conocido.
+                if _title_names_game(desc):
+                    reject_reasons.append(
+                        "descripción nombra un juego no visible/"
+                        "verificado")
+                    continue
+            for raw_thumb in thumbs:
+                thumb = humanize_title(raw_thumb)
+                if not 1 <= len(thumb.split()) <= 4 \
+                        or not _thumb_sense_ok(thumb) \
+                        or _norm_title(thumb).upper() \
+                        in _GENERIC_THUMBNAIL_NORM:
+                    continue
+                thumb_words = set(_norm_title(thumb).split()) \
+                    - _SKELETON_DROP
+                if not (thumb_words - _FALLBACK_WORD_DROP
+                        - _FALLBACK_GENERIC_WORDS):
+                    # Solo relleno ("JUNTO DIGO"): no nombra el
+                    # momento aunque tenga 2 palabras con sentido
+                    # formal.
+                    reject_reasons.append(
+                        "miniatura sin palabra concreta del momento")
+                    continue
+                if thumb_words & (set(_norm_title(title).split())
+                                  - _SKELETON_DROP):
+                    reject_reasons.append(
+                        "miniatura repite palabras del título")
+                    continue
+                if recent_titles is not None and is_package_repeat(
+                        desc, thumb, recent_titles,
+                        streamer=streamer,
+                        game=game_label or "GTA 6",
+                        window=PATTERN_WINDOW):
+                    reject_reasons.append(
+                        "descripción/miniatura repite paquete reciente")
+                    continue
+                clean_tags = humanize(" ".join(hashtags))[0].split()
+                if len(clean_tags) != 5 \
+                        or clean_tags[-1].lower() != "#shorts":
+                    reject_reasons.append(
+                        "hashtags no quedan en 4 de contenido + #Shorts")
+                    continue
+                detection = detect_package_texts(title, desc,
+                                                 clean_tags)
+                if detection["verdict"] == "FLAGGED":
+                    reject_reasons.append("humanize/detect FLAGGED")
+                    continue
+                platforms = package_for_platforms(
+                    title, desc, tags or [], thumb, lang=eff_lang,
+                    hashtags=clean_tags, game=game)
+                lint = lint_package(
+                    platforms, keywords=keywords_for_game(game))
+                if lint["verdict"] == "FIX":
+                    reject_reasons.append("caption lint FIX")
+                    continue
+                seo = score_package_seo(
+                    {"best_title": title,
+                     "description_first_2_lines": desc,
+                     "tags": tags or [], "thumbnail_text": thumb,
+                     "hashtags": clean_tags, "platforms": platforms,
+                     "game": game, "visible": visible},
+                    lang=eff_lang)
+                scores = {p: (seo.get(p) or {}).get("score", 0)
+                          for p in platforms_needed}
+                min_platform = min(scores, key=scores.get)
+                min_score = scores[min_platform]
+                if best_seo_seen is None \
+                        or min_score > best_seo_seen[0]:
+                    best_seo_seen = (min_score, min_platform)
+                blocks = [b for p in platforms_needed
+                          for b in (seo.get(p) or {}).get("blocks")
+                          or []]
+                if blocks or min_score < _FALLBACK_SEO_MIN:
+                    continue
+                candidate = {
+                    "title": title, "description": desc,
+                    "hashtags": clean_tags,
+                    "thumbnail_text": thumb,
+                    "dedupe_verified": recent_titles is not None,
+                    "seo_scores": {p: (seo.get(p) or {}).get("score")
+                                   for p in seo},
+                }
+                key = (min_score, -order)
+                if best is None or key > best[0]:
+                    best = (key, candidate)
+    if best is not None:
+        return best[1], None
+    if best_seo_seen is not None:
+        return None, (f"fallback SEO mínimo {best_seo_seen[0]} < "
+                      f"{_FALLBACK_SEO_MIN} en {best_seo_seen[1]}")
+    reason = reject_reasons[0] if reject_reasons else \
+        "ningún candidato pasa los checks"
+    return None, f"fallback rechazado: {reason}"
 
 
 def _apply_caption_lint(pkg, game):
@@ -2644,16 +3286,18 @@ def package_clip(n, peak_ts, score, risas, hype, median_score, all_scores,
                  recent_titles=None, dedupe_verified=True):
     """Devuelve el paquete viral completo de un clip.
 
-    Títulos verdad (spec 2026-11-25 + enmienda 2026-11-26): TODO
-    el relleno del paquete (título, descripción, hashtags, texto
-    de miniatura) lo genera Gemini desde el video (transcripción +
-    momento). Cadena de fallback: Gemini -> retención para
-    revisión. NO hay fallback de reglas: si Gemini no produce un
-    paquete válido y verificado tras ``gemini_retries`` reintentos,
-    ``best_title`` es None y ``needs_human_review`` es True.
-    ``titles`` sigue listando los candidatos de ``generate_titles``
-    (anclados a la ficha, con check) como referencia para la
-    revisión humana, pero ninguno se publica como título.
+    Títulos verdad (spec 2026-11-25 + enmienda 2026-11-26): el
+    relleno del paquete (título, descripción, hashtags, texto de
+    miniatura) lo genera Gemini desde el video (transcripción +
+    momento). Cadena: Gemini -> fallback determinista honesto ->
+    retención para revisión. Si Gemini no produce un paquete
+    válido tras ``gemini_retries`` reintentos, el fallback se
+    construye solo desde la ficha real y solo se acepta si pasa
+    los mismos checks y SEO >= 80 en las plataformas del idioma;
+    si tampoco, ``best_title`` es None y ``needs_human_review``
+    es True. ``titles`` lista los candidatos de
+    ``generate_titles`` (anclados a la ficha, con check); el del
+    fallback es uno de ellos.
 
     ``recent_titles`` es la lista de títulos recientes del panel
     ([{title, language, created_at}] o strings) para el dedupe
@@ -2681,9 +3325,13 @@ def package_clip(n, peak_ts, score, risas, hype, median_score, all_scores,
     ``reel_study`` con plantillas y títulos sugeridos desde reels
     virales, todos validados por el check; ``best_title`` NO cambia.
     ``llm_client`` es inyección para tests; sin él se resuelve
-    solo (gemini si hay key, si no retención). El paquete expone
-    ``pkg_source`` ("gemini" o "retained") y, con Gemini,
-    ``gemini_package`` + ``gemini_seo`` (SEO medido del paquete).
+    solo (gemini si hay key, si no fallback/retención). El paquete
+    expone ``pkg_source`` ("gemini", "fallback" o "retained"),
+    ``gemini_not_used_reason`` (motivo categórico si Gemini no se
+    usó, sin secretos), ``fallback_rejected_reason`` si el
+    fallback tampoco pasó, y con cada fuente su paquete + SEO
+    medido (``gemini_package``/``gemini_seo`` o
+    ``fallback_package``/``fallback_seo``).
     """
     examples = examples or []
     multiple = viral_multiple(score, all_scores, median_score=median_score)
@@ -2737,50 +3385,89 @@ def package_clip(n, peak_ts, score, risas, hype, median_score, all_scores,
     visible_reason = (visible_info or {}).get("reason") or (
         f"visible pasado por el llamador: {visible}" if visible else
         "sin dato de lo visible")
-    # Gemini o retención (enmienda 2026-11-26): el paquete lo
-    # escribe la IA desde la ficha (con transcripción); si no está
-    # disponible o lo que devuelve no valida, se reintenta hasta
-    # ``gemini_retries`` veces y luego el clip queda retenido.
+    # Gemini primero: el paquete lo escribe la IA desde la ficha
+    # (con transcripción); si no está disponible o lo que devuelve
+    # no valida, se reintenta hasta ``gemini_retries`` veces y
+    # luego entra el fallback determinista honesto.
     # ``llm_client`` es inyección para tests; sin él se resuelve
-    # solo (gemini si hay key, si no retención).
+    # solo (gemini si hay key, si no fallback/retención).
     gemini_pkg = None
     pattern_pack = _pattern_pack_from_reel_patterns(reel_patterns, lang)
     guard_state = {}
+    reason_state = {}
     for _attempt in range(1 + GEMINI_RETRIES):
         try:
             gemini_pkg = _gemini_first_package(
                 check_card, visible, lang, llm_client=llm_client,
                 recent_titles=recent_titles, pattern_pack=pattern_pack,
-                guard_state=guard_state)
-        except Exception:
+                guard_state=guard_state, reason_state=reason_state)
+        except Exception as exc:  # noqa: BLE001 - fallback/retención
             gemini_pkg = None
+            reason_state["reason"] = (
+                f"error llamando a Gemini ({type(exc).__name__})")
         if gemini_pkg:
             break
         if guard_state.get("anticopy_rejected"):
             # La guardia agotó su único reintento: retención, sin
-            # volver a generar (spec v3 §3.3).
+            # volver a generar (spec v3 §3.3) y sin fallback que
+            # la rodee.
             break
-    # Candidatos de reglas (anclados a la ficha, con check): solo
-    # referencia para la revisión humana; ninguno se publica.
+    gemini_not_used_reason = None if gemini_pkg else (
+        reason_state.get("reason")
+        or "Gemini no produjo un paquete válido tras los reintentos")
+    # Candidatos desde la ficha (con check): referencia para la
+    # revisión humana y fuente del título del fallback.
     titles = generate_titles(check_card, lang=lang, n=10,
                              seen_path=seen_path, vod_id=vod_id, date=date,
                              visible=visible,
                              recent_titles=recent_titles)
-    # Con Gemini, manda su título (ya validado): se antepone a la
-    # lista de candidatos para que quede trazado. Sin Gemini, no
-    # hay título: retención (nunca título de reglas).
-    if gemini_pkg:
-        titles = [{"title": gemini_pkg["title"],
-                   "issues": _check_title_lint(gemini_pkg["title"]),
-                   "warnings": [],
-                   "check_ok": True,
-                   "check_reason": "Gemini: pasa check_title + lint"}] + titles
-        best = gemini_pkg["title"]
+    # Fallback determinista honesto: solo sin paquete Gemini y sin
+    # rechazo de la guardia anti-copia. Se acepta solo si pasa
+    # todos los checks y SEO >= 80 (ver
+    # _deterministic_fallback_package); si no, retención con el
+    # motivo trazado.
+    fallback_pkg = None
+    fallback_rejected_reason = None
+    if not gemini_pkg and not guard_state.get("anticopy_rejected"):
+        try:
+            fallback_pkg, fallback_rejected_reason = \
+                _deterministic_fallback_package(
+                    check_card, visible, lang, titles,
+                    recent_titles=recent_titles, tags=tags,
+                    streamer=streamer,
+                    credit_streamer=credit_streamer,
+                    hook_texts=(pattern_pack or {}).get("hook_texts")
+                    or [])
+        except Exception as exc:  # noqa: BLE001 - retención honesta
+            fallback_pkg = None
+            fallback_rejected_reason = (
+                f"fallback rechazado: error interno "
+                f"({type(exc).__name__})")
+    chosen_pkg = gemini_pkg or fallback_pkg
+    pkg_source = ("gemini" if gemini_pkg else
+                  "fallback" if fallback_pkg else "retained")
+    # Manda el título elegido (ya validado): se antepone a la
+    # lista de candidatos para que quede trazado, sin duplicarlo
+    # si ya era un candidato de generate_titles (fallback).
+    if chosen_pkg:
+        chosen_entry = {
+            "title": chosen_pkg["title"],
+            "issues": _check_title_lint(chosen_pkg["title"]),
+            "warnings": [], "check_ok": True,
+            "check_reason": ("Gemini: pasa check_title + lint"
+                             if gemini_pkg else
+                             "fallback determinista: pasa "
+                             "validate_title_final + SEO >= 80")}
+        titles = [chosen_entry] + [
+            t for t in titles
+            if _norm_title(t.get("title") or "")
+            != _norm_title(chosen_pkg["title"])]
+        best = chosen_pkg["title"]
     else:
         best = None
     # Red de seguridad: el título elegido pasa la validación final
-    # contra lo visible. Si no pasara, retención (nunca título de
-    # reglas ni degradación a reacción).
+    # contra lo visible. Si no pasara, retención (sin degradación
+    # a reacción).
     title_validation = validate_title_final(
         best, check_card, visible=visible, lang=lang) if best else None
     title_degraded = False
@@ -2797,16 +3484,19 @@ def package_clip(n, peak_ts, score, risas, hype, median_score, all_scores,
     reaction_context = extract_reaction_context(
         check_card, visible=visible, lang=lang)
 
-    # Hashtags (R6.3): solo los de Gemini (4 de contenido +
-    # #Shorts); sin Gemini no hay hashtags (retención). Los tags
-    # de búsqueda (15) siguen siendo los del juego.
-    hashtags = gemini_pkg["hashtags"] if gemini_pkg else []
-    if gemini_pkg:
-        desc = gemini_pkg["description"]
-        thumb = gemini_pkg["thumbnail_text"]
+    # Hashtags (R6.3): 4 de contenido + #Shorts, de Gemini o del
+    # fallback evidenciado; sin paquete no hay hashtags
+    # (retención). Los tags de búsqueda (15) siguen siendo los
+    # del juego.
+    hashtags = chosen_pkg["hashtags"] if chosen_pkg else []
+    if chosen_pkg:
+        desc = chosen_pkg["description"]
+        thumb = chosen_pkg["thumbnail_text"]
         # R6.1: el crédito al streamer se mantiene (es dato por
         # clip, no afirmación). La CTA fija se ELIMINA: el cierre
-        # lo genera Gemini por clip.
+        # es la pregunta del paquete (Gemini o fallback). El
+        # fallback ya trae el crédito en su descripción validada,
+        # así que aquí no se duplica.
         _credit_streamer = streamer if streamer not in (None, "", "desconocido") else ""
         if credit_streamer and _credit_streamer and _credit_streamer not in desc:
             if lang == "en":
@@ -2814,10 +3504,12 @@ def package_clip(n, peak_ts, score, risas, hype, median_score, all_scores,
             else:
                 desc += f"\n\n🎬 Clip de {_credit_streamer} en directo."
         # Arreglo 4: en un clip solo cams con contexto, la
-        # descripción lo dice (el contexto va quemado en pantalla;
-        # la descripción no lo promete como si fuera gameplay,
-        # solo lo anota).
-        if visible == VISIBLE_CAMS_ONLY and reaction_context:
+        # descripción Gemini lo dice (el contexto va quemado en
+        # pantalla; la descripción no lo promete como si fuera
+        # gameplay, solo lo anota). La del fallback ya se validó
+        # sin nombrar el juego: no se le añade contexto después.
+        if gemini_pkg and visible == VISIBLE_CAMS_ONLY \
+                and reaction_context:
             desc += (f"\nContexto en pantalla: {reaction_context['text']}."
                      if lang != "en" else
                      f"\nOn-screen context: {reaction_context['text']}.")
@@ -2825,8 +3517,8 @@ def package_clip(n, peak_ts, score, risas, hype, median_score, all_scores,
         if len(desc) > MAX_DESC_LEN:
             desc = desc[:MAX_DESC_LEN - 1] + "…"
         # Hook (R6.2): se conserva porque lo consume la validación
-        # de longitudes; es la primera línea de la descripción de
-        # Gemini (el momento), nunca una cadena fija de reacción.
+        # de longitudes; es la primera línea de la descripción del
+        # paquete (el momento), nunca una cadena fija de reacción.
         hook = _hook_from_description(desc)
     else:
         # Retención: sin título ni relleno publicable.
@@ -2853,7 +3545,7 @@ def package_clip(n, peak_ts, score, risas, hype, median_score, all_scores,
     # quemado en el vídeo es el publicado (invariante R1.3).
     detection = None
     hold_reason = None
-    if gemini_pkg and best:
+    if chosen_pkg and best:
         from .humanize import (HOLD_REASON_HUMANIZE,
                                detect_package_texts, humanize,
                                humanize_title)
@@ -2869,10 +3561,11 @@ def package_clip(n, peak_ts, score, risas, hype, median_score, all_scores,
         if detection["verdict"] == "FLAGGED":
             best = None
             hold_reason = HOLD_REASON_HUMANIZE
-    # Dedupe verificado (R4.1): solo si hubo título Gemini y el
-    # llamador verificó el dedupe (lista reciente disponible).
-    pkg_dedupe_verified = bool(gemini_pkg) and bool(dedupe_verified) \
-        and bool(gemini_pkg.get("dedupe_verified"))
+    # Dedupe verificado (R4.1): solo si hubo paquete (Gemini o
+    # fallback) y el llamador verificó el dedupe (lista reciente
+    # disponible).
+    pkg_dedupe_verified = bool(chosen_pkg) and bool(dedupe_verified) \
+        and bool(chosen_pkg.get("dedupe_verified"))
     pkg = {
         "n": n,
         "viral_multiple": multiple,  # x veces la mediana del stream
@@ -2882,15 +3575,21 @@ def package_clip(n, peak_ts, score, risas, hype, median_score, all_scores,
         "best_title": best,
         "title": best,  # alias del título elegido (= best_title)
         "description": desc,  # alias de description_first_2_lines
-        "hashtags": hashtags,  # hashtags de Gemini (o [] en retención)
-        # Gemini o retención (enmienda 2026-11-26): "gemini" si el
-        # paquete lo escribió la IA, "retained" si no hubo paquete
-        # Gemini válido y verificado tras los reintentos, o si el
+        "hashtags": hashtags,  # 4 de contenido + #Shorts (o [] en retención)
+        # "gemini" si lo escribió la IA, "fallback" si lo construyó
+        # el fallback determinista honesto desde la ficha, o
+        # "retained" si ninguno pasó los checks/SEO o el
         # humanizador lo marcó FLAGGED.
-        "pkg_source": "retained" if (not gemini_pkg or hold_reason)
-        else "gemini",
+        "pkg_source": "retained" if (not chosen_pkg or hold_reason)
+        else pkg_source,
+        # Trazabilidad sin secretos: por qué no se usó Gemini y,
+        # si el fallback tampoco pasó, por qué se rechazó.
+        "gemini_not_used_reason": gemini_not_used_reason,
+        "fallback_rejected_reason": fallback_rejected_reason,
         "title_issues": _check_title_lint(best) if best else [
-            hold_reason or "sin título Gemini válido y verificado: "
+            hold_reason or "sin paquete válido y verificado "
+            f"(Gemini: {gemini_not_used_reason}; "
+            f"{fallback_rejected_reason or 'sin fallback'}): "
             "retención para revisión"],
         "needs_human_review": best is None,
         # Humanizador: motivo de retención propio (None si no hubo
@@ -2967,6 +3666,16 @@ def package_clip(n, peak_ts, score, risas, hype, median_score, all_scores,
                 pkg, lang=lang if lang in ("es", "en") else "es")
         except Exception:
             pkg["gemini_seo"] = {}
+    if fallback_pkg:
+        # Paquete fallback: se guarda tal cual se construyó y su
+        # SEO medido sobre el paquete final (transparencia; ya
+        # pasó >= 80 en las plataformas del idioma al aceptarse).
+        pkg["fallback_package"] = fallback_pkg
+        try:
+            pkg["fallback_seo"] = score_package_seo(
+                pkg, lang=lang if lang in ("es", "en") else "es")
+        except Exception:
+            pkg["fallback_seo"] = {}
     return pkg
 
 

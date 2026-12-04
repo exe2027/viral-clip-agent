@@ -99,7 +99,10 @@ MAX_CLIPS_PER_STREAMER_PER_RUN = 1
 # bajados de 50/90 a 45/80).
 MIN_VIRALITY = 45
 MIN_SEO = 80
-MIN_DUR_S = 15
+# Sin mínimo editorial (regla vigente, config/Worker = 1 s): el
+# hook puede producir clips buenos de 9-14 s y el suelo de 15 los
+# descartaba tras producirlos (cuello 2026-12-04). Solo tope 60.
+MIN_DUR_S = 1
 MAX_DUR_S = 60
 PLATFORMS = ["youtube_shorts", "tiktok", "instagram_reels",
              "facebook_reels"]
@@ -316,6 +319,14 @@ PLATFORMS_BY_LANGUAGE = {
 }
 
 
+def _metadata_game_is_gta6(clip):
+    game = ((clip.get("moment_card") or {}).get("game")
+            or (clip.get("viral") or {}).get("game")
+            or clip.get("game"))
+    from .category import is_gta6
+    return bool(game) and bool(is_gta6(game))
+
+
 def _gate_components(clip, vod_id, language="es"):
     """Componentes crudos de los filtros duros, para
     clip_passes_gates. ``vod_id`` solo por simetría con
@@ -338,7 +349,17 @@ def _gate_components(clip, vod_id, language="es"):
     game = ((clip.get("moment_card") or {}).get("game")
             or (clip.get("viral") or {}).get("game"))
     from .category import is_gta6
-    game_ok = bool(game) and bool(is_gta6(game))
+    # Metadato ausente/desconocido/genérico = candidato provisional:
+    # no se descarta antes de la verificación visual definitiva de
+    # burn_and_enqueue, que solo etiqueta GTA VI con gameplay
+    # verificado y retiene si no (fail-closed, cuello 2026-12-04).
+    # Un juego conocido distinto (GTA V, IRL, Just Chatting) sigue
+    # descartando aquí.
+    _game_norm = str(game or "").strip().lower()
+    _provisional = _game_norm in (
+        "", "unknown", "desconocido", "gaming", "games",
+        "videojuegos", "other", "otro")
+    game_ok = bool(game) and bool(is_gta6(game)) or _provisional
     return {"dur": dur, "dur_ok": dur_ok, "total": total,
             "viral_ok": viral_ok, "seo": seo, "missing_seo": missing,
             "seo_min": seo_min, "seo_ok": seo_ok,
@@ -1215,11 +1236,15 @@ def burn_and_enqueue(bridge, streamer, vod_id, out_dir, clip, cfg=None,
         "subtitles_complete": 0 if no_speech else 1,
         "needs_human_transcription": 0,
         "origin": "vod",
-        # Solo gameplay verificado visualmente se etiqueta GTA VI.
+        # Gameplay verificado visualmente se etiqueta GTA VI. Con
+        # metadato GTA VI y gate duro aprobado también (el Worker
+        # re-verifica gate v2 al publicar); provisional sin
+        # verificación visual queda Unknown y se retiene abajo.
         "game": ("GTA VI"
-                 if final_review.get("contenido_principal")
-                 == "gameplay"
-                 and final_review.get("gameplay_verificado")
+                 if (final_review.get("contenido_principal")
+                     == "gameplay"
+                     and final_review.get("gameplay_verificado"))
+                 or _metadata_game_is_gta6(clip)
                  else (clip.get("game") or "Unknown")),
         # Idioma del clip (columna clips.language del panel,
         # migración 0019): sin él el panel asume "es" y un clip EN
@@ -1237,6 +1262,12 @@ def burn_and_enqueue(bridge, streamer, vod_id, out_dir, clip, cfg=None,
     # con 400.
     if thumbnail_text:
         payload["thumbnail_text"] = thumbnail_text
+    # Candidato provisional por metadato: solo entra si la
+    # verificación visual confirmó gameplay GTA VI (payload game).
+    # Si no, retención honesta aquí, nunca POST con Unknown.
+    if payload.get("game") != "GTA VI":
+        return None, ("juego no verificado visualmente como GTA VI: "
+                      "retenido, no publicable")
     # source_key = id del vídeo de YouTube (§3.7, migración 0044):
     # source_id queda en 0 (int() no cabe un id de YouTube) y el
     # dedup ENTRE corridas se hace por (source_key, start_sec).

@@ -3,9 +3,10 @@
 
 El primer paquete SEO (título, descripción, hashtags, miniatura)
 lo escribe Gemini desde la ficha; si no está disponible o lo que
-devuelve no valida, RETENCIÓN (enmienda aprobada 2026-11-26: el
-fallback de reglas está eliminado — sin título Gemini válido no
-hay título). El gate SEO >= 90 y retry_best no se tocan.
+devuelve no valida tras los reintentos, entra el fallback
+determinista honesto desde la ficha (pkg_source="fallback", solo
+si pasa los mismos checks y SEO >= 80); si tampoco, RETENCIÓN.
+La guardia anti-copia y el clip solo-cams siguen reteniendo.
 """
 import json
 import os
@@ -47,9 +48,24 @@ GEMINI_OK = {
 }
 
 
+def _assert_fallback(self, pkg):
+    """Sin paquete Gemini válido, el fallback determinista
+    honesto construye el paquete desde la ficha (SEO >= 80)."""
+    self.assertEqual(pkg["pkg_source"], "fallback")
+    self.assertIsNotNone(pkg["best_title"])
+    self.assertFalse(pkg["needs_human_review"])
+    self.assertNotEqual(pkg["description"], "")
+    self.assertEqual(len(pkg["hashtags"]), 5)
+    self.assertEqual(pkg["hashtags"][-1], "#Shorts")
+    self.assertNotEqual(pkg["thumbnail_text"], "")
+    self.assertTrue(pkg["gemini_not_used_reason"])
+    for platform, result in score_package_seo(pkg).items():
+        self.assertGreaterEqual(result["score"], 80,
+                                f"{platform}: {result}")
+
+
 def _assert_retained(self, pkg):
-    """Conducta nueva (enmienda 2026-11-26): sin título Gemini
-    válido no hay título de reglas — retención para revisión."""
+    """Retención para revisión: ni Gemini ni fallback válido."""
     self.assertEqual(pkg["pkg_source"], "retained")
     self.assertIsNone(pkg["best_title"])
     self.assertTrue(pkg["needs_human_review"])
@@ -136,45 +152,51 @@ class TestGeminiFirstPackage(unittest.TestCase):
             self.assertGreaterEqual(result["score"], 90,
                                     f"{platform}: {result}")
 
-    def test_gemini_caido_retencion(self):
-        _assert_retained(self, _package(SilentLLM()))
+    def test_gemini_caido_fallback(self):
+        _assert_fallback(self, _package(SilentLLM()))
         self.assertNotIn("gemini_seo", _package(SilentLLM()))
 
-    def test_sin_llm_retencion(self):
-        _assert_retained(self, _package(llm.NullLLMClient()))
+    def test_sin_llm_fallback(self):
+        _assert_fallback(self, _package(llm.NullLLMClient()))
 
-    def test_respuesta_invalida_retencion(self):
-        _assert_retained(self, _package(FakeLLM("esto no es json")))
+    def test_respuesta_invalida_fallback(self):
+        _assert_fallback(self, _package(FakeLLM("esto no es json")))
 
-    def test_titulo_vacio_retencion(self):
+    def test_titulo_vacio_fallback(self):
         bad = dict(GEMINI_OK, title="")
-        _assert_retained(self, _package(FakeLLM(bad)))
+        _assert_fallback(self, _package(FakeLLM(bad)))
 
-    def test_titulo_sin_gta6_retencion(self):
+    def test_titulo_sin_gta6_fallback(self):
         bad = dict(GEMINI_OK,
                    title="El momento que hizo reír a todo el chat")
-        _assert_retained(self, _package(FakeLLM(bad)))
+        pkg = _package(FakeLLM(bad))
+        _assert_fallback(self, pkg)
+        self.assertNotEqual(pkg["best_title"], bad["title"])
 
-    def test_miniatura_generica_retencion(self):
+    def test_miniatura_generica_fallback(self):
         # "NO PUEDE SER" es una exclamación genérica (2026-11-18,
         # regla endurecida): Gemini no puede devolverla.
         bad = dict(GEMINI_OK, thumbnail_text="NO PUEDE SER")
         pkg = _package(FakeLLM(bad))
-        _assert_retained(self, pkg)
+        _assert_fallback(self, pkg)
+        self.assertNotEqual(pkg["thumbnail_text"], "NO PUEDE SER")
 
-    def test_miniatura_que_repite_el_titulo_retencion(self):
+    def test_miniatura_que_repite_el_titulo_fallback(self):
         # La miniatura repite palabras de contenido del título
         # ("reacciona a lo que acaba de pasar"): Gemini no puede
         # devolverla.
         bad = dict(GEMINI_OK,
                    thumbnail_text="REACCIONA A LO QUE ACABA DE PASAR")
-        _assert_retained(self, _package(FakeLLM(bad)))
+        pkg = _package(FakeLLM(bad))
+        _assert_fallback(self, pkg)
+        self.assertNotEqual(pkg["thumbnail_text"],
+                            bad["thumbnail_text"])
 
-    def test_titulo_mentiroso_retencion(self):
+    def test_titulo_mentiroso_fallback(self):
         # "GTA 6" con un sustantivo sin evidencia en la ficha.
         bad = dict(GEMINI_OK, title="GTA 6: El penal que nadie se creyó")
         pkg = _package(FakeLLM(bad))
-        _assert_retained(self, pkg)
+        _assert_fallback(self, pkg)
         self.assertNotEqual(pkg["best_title"], bad["title"])
 
     def test_cams_only_titulo_de_reaccion_sin_juego(self):
@@ -195,7 +217,10 @@ class TestGeminiFirstPackage(unittest.TestCase):
                                         visible="cams-only"))
 
     def test_paquete_retenido_sigue_exponiendo_los_mismos_campos(self):
-        pkg = _package(SilentLLM())
+        # Solo-cams con título de juego: ni Gemini ni fallback
+        # (el fallback no nombra el juego y su SEO no llega a 80).
+        pkg = _package(FakeLLM(GEMINI_OK), visible="cams-only")
+        _assert_retained(self, pkg)
         for field in ("best_title", "title", "description",
                       "description_first_2_lines", "tags", "hashtags",
                       "thumbnail_text", "visible", "platforms",

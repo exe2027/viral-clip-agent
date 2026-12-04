@@ -6,8 +6,9 @@ transcripción real; longitudes validadas; sin títulos repetidos
 poder alcanzar SEO >= 90.
 
 Actualizado 2026-11-26 (enmienda aprobada): el paquete lo escribe
-Gemini desde la ficha; sin LLM o sin título Gemini válido, el
-clip queda RETENIDO (no hay fallback de reglas).
+Gemini desde la ficha; sin LLM o sin título Gemini válido entra
+el fallback determinista honesto desde la ficha (SEO >= 80) y
+solo si tampoco pasa queda RETENIDO.
 """
 import datetime
 import json
@@ -157,31 +158,37 @@ class TestMetadata75(unittest.TestCase):
         self.assertTrue(any("descripción" in i for i in issues))
         self.assertEqual(len(pkg["description_first_2_lines"]), 1500)
 
-    def test_sin_llm_queda_retenido(self):
-        # Enmienda 2026-11-26: sin Gemini no hay título de reglas.
+    def test_sin_llm_fallback_honesto(self):
+        # Sin Gemini, el fallback determinista construye el
+        # paquete desde la ficha y pasa SEO >= 80 en las 4.
         pkg = _package(llm_client=llm.NullLLMClient())
-        self.assertEqual(pkg["pkg_source"], "retained")
-        self.assertIsNone(pkg["best_title"])
-        self.assertTrue(pkg["needs_human_review"])
-        self.assertEqual(pkg["description"], "")
-        self.assertEqual(pkg["description_first_2_lines"], "")
-        self.assertEqual(pkg["hashtags"], [])
-        self.assertEqual(pkg["thumbnail_text"], "")
+        self.assertEqual(pkg["pkg_source"], "fallback")
+        self.assertIsNotNone(pkg["best_title"])
+        self.assertFalse(pkg["needs_human_review"])
+        self.assertNotEqual(pkg["description"], "")
+        self.assertEqual(len(pkg["hashtags"]), 5)
+        self.assertEqual(pkg["hashtags"][-1], "#Shorts")
+        self.assertNotEqual(pkg["thumbnail_text"], "")
+        for platform, result in score_package_seo(pkg).items():
+            self.assertGreaterEqual(result["score"], 80,
+                                    f"{platform}: {result}")
 
-    def test_titulo_duplicado_en_recientes_queda_retenido(self):
+    def test_titulo_duplicado_en_recientes_no_se_reusa(self):
         # R4.1: el mismo título Gemini ya en la lista del panel
-        # (30 días) no se vuelve a usar — retención, no segundo
-        # título. El registro local (seen_path) ya no es la fuente
-        # de dedupe en producción.
+        # (30 días) no se vuelve a usar; el fallback elige otro
+        # candidato de la ficha que pasa dedupe/patrón, o retiene.
+        # El registro local (seen_path) ya no es la fuente de
+        # dedupe en producción.
         pkg1 = _package()
         self.assertEqual(pkg1["pkg_source"], "gemini")
         today = datetime.date.today().isoformat()
         pkg2 = _package(recent_titles=[{
             "title": pkg1["best_title"], "language": "es",
             "created_at": today}])
-        self.assertEqual(pkg2["pkg_source"], "retained")
-        self.assertIsNone(pkg2["best_title"])
-        self.assertTrue(pkg2["needs_human_review"])
+        self.assertNotEqual(pkg2["best_title"], pkg1["best_title"])
+        if pkg2["best_title"] is not None:
+            self.assertEqual(pkg2["pkg_source"], "fallback")
+            self.assertFalse(pkg2["needs_human_review"])
 
     def test_juego_y_streamer_del_vod_no_hardcodeados(self):
         card = dict(CARD)

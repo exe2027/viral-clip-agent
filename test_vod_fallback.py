@@ -284,9 +284,12 @@ class TestClipPassesGates(unittest.TestCase):
         ok, _ = clip_passes_gates(_clip(seo_scores=seo), "2932415021")
         self.assertFalse(ok)
 
-    def test_duracion_10_no_pasa(self):
-        ok, _ = clip_passes_gates(_clip(duration=10), "2932415021")
-        self.assertFalse(ok)
+    def test_duracion_10_pasa_sin_minimo_editorial(self):
+        # 2026-12-04: sin mínimo (1 s, como config/Worker); el hook
+        # produce clips buenos de 9-14 s y el suelo de 15 los mataba.
+        ok, reasons = clip_passes_gates(_clip(duration=10),
+                                        "2932415021")
+        self.assertTrue(ok, reasons)
 
     def test_duracion_18_pasa(self):
         # 2026-11-25 (spec entrada Facebook §3.2): el suelo bajó
@@ -315,10 +318,13 @@ class TestClipPassesGates(unittest.TestCase):
         ok, _ = clip_passes_gates(c, "2932415021")
         self.assertFalse(ok)
 
-    def test_juego_desconocido_falla_cerrado(self):
+    def test_juego_desconocido_es_provisional_visual(self):
+        # 2026-12-04: metadato ausente no descarta antes de la
+        # verificación visual; burn_and_enqueue retiene si el
+        # gameplay no se confirma GTA VI (fail-closed ahí).
         c = _clip(moment_card=None, viral={"best_title": "x"})
-        ok, _ = clip_passes_gates(c, "2932415021")
-        self.assertFalse(ok)
+        ok, reasons = clip_passes_gates(c, "2932415021")
+        self.assertTrue(ok, reasons)
 
 
 class TestAlreadyEnqueued(unittest.TestCase):

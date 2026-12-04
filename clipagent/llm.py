@@ -161,14 +161,66 @@ def _clean_hashtag_list(items):
     return out[:8]
 
 
+def _loads_lenient_package(raw):
+    """JSON del LLM con las desviaciones habituales del modelo:
+    comas finales, comillas simples (literal Python) y comillas
+    tipográficas. Devuelve el dict o None; nunca ejecuta nada
+    (``ast.literal_eval`` solo acepta literales)."""
+    candidates = [raw]
+    # Comas finales antes de } o ] (JSON inválido, muy frecuente).
+    candidates.append(re.sub(r",\s*([}\]])", r"\1", raw))
+    # Comillas tipográficas como delimitadores.
+    smart = (raw.replace("“", '"').replace("”", '"')
+             .replace("‘", "'").replace("’", "'"))
+    if smart != raw:
+        candidates.append(smart)
+        candidates.append(re.sub(r",\s*([}\]])", r"\1", smart))
+    for candidate in candidates:
+        try:
+            data = json.loads(candidate)
+        except (json.JSONDecodeError, ValueError):
+            continue
+        if isinstance(data, dict):
+            return data
+    # Comillas simples / literal Python: {'title': '...', ...}.
+    import ast
+    for candidate in candidates:
+        try:
+            data = ast.literal_eval(candidate)
+        except (ValueError, SyntaxError, MemoryError, RecursionError):
+            continue
+        if isinstance(data, dict):
+            return data
+    return None
+
+
+# Campos alternativos que el modelo usa a veces pese al prompt.
+_SEO_FIELD_ALIASES = {
+    "title": ("title", "titulo", "título", "headline"),
+    "description": ("description", "descripcion", "descripción",
+                    "desc", "caption"),
+    "hashtags": ("hashtags", "hashtag", "tags"),
+    "thumbnail_text": ("thumbnail_text", "thumbnail", "thumb_text",
+                       "miniatura", "texto_miniatura", "cover_text"),
+}
+
+
+def _seo_field(data, field):
+    for key in _SEO_FIELD_ALIASES[field]:
+        if data.get(key):
+            return data[key]
+    return None
+
+
 def _parse_seo_package_json(text):
     """Extrae {title, description, hashtags, thumbnail_text} de la
-    respuesta del LLM (JSON puro o entre cercas markdown). None si
-    no hay JSON válido o faltan campos."""
+    respuesta del LLM (JSON puro o entre cercas markdown, con
+    comillas simples/comas finales/campos alternativos). None si
+    no hay paquete válido o faltan campos."""
     raw = (text or "").strip()
     if not raw:
         return None
-    m = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", raw, re.DOTALL)
+    m = re.search(r"```(?:json)?\s*(\{.*\})\s*```", raw, re.DOTALL)
     if m:
         raw = m.group(1)
     else:
@@ -176,21 +228,28 @@ def _parse_seo_package_json(text):
         if start < 0 or end <= start:
             return None
         raw = raw[start:end + 1]
-    try:
-        data = json.loads(raw)
-    except (json.JSONDecodeError, ValueError):
-        return None
+    data = _loads_lenient_package(raw)
     if not isinstance(data, dict):
         return None
-    title = _clean_title(data.get("title") or "")
-    desc = data.get("description") or ""
+    title_raw = _seo_field(data, "title") or ""
+    if isinstance(title_raw, (list, tuple)):
+        title_raw = title_raw[0] if title_raw else ""
+    title = _clean_title(title_raw if isinstance(title_raw, str)
+                         else "")
+    desc = _seo_field(data, "description") or ""
+    if isinstance(desc, (list, tuple)):
+        desc = " ".join(str(p).strip() for p in desc if str(p).strip())
     desc = desc.strip() if isinstance(desc, str) else ""
-    hashtags = data.get("hashtags")
+    hashtags = _seo_field(data, "hashtags")
     if isinstance(hashtags, str):
         hashtags = _clean_hashtags(hashtags)
     else:
         hashtags = _clean_hashtag_list(hashtags)
-    thumb = _clean_title(data.get("thumbnail_text") or "")
+    thumb_raw = _seo_field(data, "thumbnail_text") or ""
+    if isinstance(thumb_raw, (list, tuple)):
+        thumb_raw = " ".join(str(p) for p in thumb_raw)
+    thumb = _clean_title(thumb_raw if isinstance(thumb_raw, str)
+                         else "")
     thumb = " ".join(thumb.split()[:4])
     if not title or not desc or not hashtags or not thumb:
         return None

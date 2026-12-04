@@ -408,7 +408,10 @@ class TestPuertaPackageClip(unittest.TestCase):
         self.assertFalse(pkg["needs_human_review"])
         self.assertEqual(pkg["caption_lint"]["fails"], [])
 
-    def test_sin_gemini_skipped_sin_tapar_el_motivo(self):
+    def test_sin_gemini_fallback_pasa_por_el_lint(self):
+        # Sin Gemini entra el fallback determinista honesto: su
+        # paquete también pasa por la puerta del lint (no SKIPPED)
+        # y no queda retenido si el lint no da FIX.
         class SilentLLM(llm.LLMClient):
             def available(self):
                 return True
@@ -417,9 +420,12 @@ class TestPuertaPackageClip(unittest.TestCase):
                 return ""
 
         pkg = _package(SilentLLM())
-        self.assertIsNone(pkg["best_title"])
-        self.assertTrue(pkg["needs_human_review"])
-        self.assertEqual(pkg["caption_lint"]["verdict"], "SKIPPED")
+        self.assertEqual(pkg["pkg_source"], "fallback")
+        self.assertIsNotNone(pkg["best_title"])
+        self.assertFalse(pkg["needs_human_review"])
+        self.assertIn(pkg["caption_lint"]["verdict"],
+                      ("READY", "REVIEW"))
+        self.assertEqual(pkg["caption_lint"]["fails"], [])
         self.assertNotEqual(pkg["hold_reason"],
                             HOLD_REASON_CAPTION_LINT)
 
