@@ -82,7 +82,7 @@ browser = [
 ]
 dev = [
     "pytest>=8.0",
-    "ruff>=0.4",
+    "ruff==0.17.6",  # fijado 2026-12-04: ruff sin fijar rompió el cerebro diario en CI
 ]
 
 [project.scripts]
