@@ -11,6 +11,8 @@ urllib). Añadir otro proveedor es implementar generate().
 import json
 import os
 import re
+import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -425,6 +427,41 @@ class LLMClient:
         """¿Se puede usar (hay clave/configuración)? Sin LLM: False."""
         return False
 
+    def _post(self, url, body):
+        """POST generateContent con log de estado (sin la key) y
+        reintento ante 429/5xx: antes el fallo era silencioso y
+        el paquete quedaba retenido sin motivo visible."""
+        for attempt in range(3):
+            if self.request_fn is not None:
+                status, payload = self.request_fn("POST", url, {}, body)
+            else:
+                data = json.dumps(body).encode("utf-8")
+                req = urllib.request.Request(
+                    url, data=data, method="POST",
+                    headers={"Content-Type": "application/json"})
+                try:
+                    with urllib.request.urlopen(req, timeout=60) as resp:
+                        status, payload = resp.status, json.load(resp)
+                except urllib.error.HTTPError as e:
+                    status, payload = e.code, {}
+                except Exception as e:  # noqa: BLE001
+                    print(f"[gemini] error de red: {type(e).__name__}",
+                          file=sys.stderr)
+                    return ""
+            if status == 200:
+                try:
+                    return payload["candidates"][0]["content"]["parts"][0]["text"]
+                except (KeyError, IndexError, TypeError):
+                    print("[gemini] respuesta 200 sin texto",
+                          file=sys.stderr)
+                    return ""
+            print(f"[gemini] HTTP {status} modelo={self.model} "
+                  f"intento={attempt + 1}/3", file=sys.stderr)
+            if status not in (429, 500, 502, 503) or attempt == 2:
+                return ""
+            time.sleep(5 * (attempt + 1))
+        return ""
+
     def generate(self, prompt: str) -> str:
         raise NotImplementedError
 
@@ -433,6 +470,41 @@ class NullLLMClient(LLMClient):
     """Sin LLM: devuelve vacío y el llamador usa el fallback."""
 
     name = "none"
+
+    def _post(self, url, body):
+        """POST generateContent con log de estado (sin la key) y
+        reintento ante 429/5xx: antes el fallo era silencioso y
+        el paquete quedaba retenido sin motivo visible."""
+        for attempt in range(3):
+            if self.request_fn is not None:
+                status, payload = self.request_fn("POST", url, {}, body)
+            else:
+                data = json.dumps(body).encode("utf-8")
+                req = urllib.request.Request(
+                    url, data=data, method="POST",
+                    headers={"Content-Type": "application/json"})
+                try:
+                    with urllib.request.urlopen(req, timeout=60) as resp:
+                        status, payload = resp.status, json.load(resp)
+                except urllib.error.HTTPError as e:
+                    status, payload = e.code, {}
+                except Exception as e:  # noqa: BLE001
+                    print(f"[gemini] error de red: {type(e).__name__}",
+                          file=sys.stderr)
+                    return ""
+            if status == 200:
+                try:
+                    return payload["candidates"][0]["content"]["parts"][0]["text"]
+                except (KeyError, IndexError, TypeError):
+                    print("[gemini] respuesta 200 sin texto",
+                          file=sys.stderr)
+                    return ""
+            print(f"[gemini] HTTP {status} modelo={self.model} "
+                  f"intento={attempt + 1}/3", file=sys.stderr)
+            if status not in (429, 500, 502, 503) or attempt == 2:
+                return ""
+            time.sleep(5 * (attempt + 1))
+        return ""
 
     def generate(self, prompt: str) -> str:
         return ""
@@ -455,32 +527,48 @@ class GeminiLLMClient(LLMClient):
     def available(self):
         return bool(self.api_key)
 
+    def _post(self, url, body):
+        """POST generateContent con log de estado (sin la key) y
+        reintento ante 429/5xx: antes el fallo era silencioso y
+        el paquete quedaba retenido sin motivo visible."""
+        for attempt in range(3):
+            if self.request_fn is not None:
+                status, payload = self.request_fn("POST", url, {}, body)
+            else:
+                data = json.dumps(body).encode("utf-8")
+                req = urllib.request.Request(
+                    url, data=data, method="POST",
+                    headers={"Content-Type": "application/json"})
+                try:
+                    with urllib.request.urlopen(req, timeout=60) as resp:
+                        status, payload = resp.status, json.load(resp)
+                except urllib.error.HTTPError as e:
+                    status, payload = e.code, {}
+                except Exception as e:  # noqa: BLE001
+                    print(f"[gemini] error de red: {type(e).__name__}",
+                          file=sys.stderr)
+                    return ""
+            if status == 200:
+                try:
+                    return payload["candidates"][0]["content"]["parts"][0]["text"]
+                except (KeyError, IndexError, TypeError):
+                    print("[gemini] respuesta 200 sin texto",
+                          file=sys.stderr)
+                    return ""
+            print(f"[gemini] HTTP {status} modelo={self.model} "
+                  f"intento={attempt + 1}/3", file=sys.stderr)
+            if status not in (429, 500, 502, 503) or attempt == 2:
+                return ""
+            time.sleep(5 * (attempt + 1))
+        return ""
+
     def generate(self, prompt: str) -> str:
         if not self.api_key:
             return ""
         url = ("https://generativelanguage.googleapis.com/v1beta/models/"
                f"{self.model}:generateContent?key={self.api_key}")
         body = {"contents": [{"parts": [{"text": prompt}]}]}
-        if self.request_fn is not None:
-            status, payload = self.request_fn("POST", url, {}, body)
-        else:
-            data = json.dumps(body).encode("utf-8")
-            req = urllib.request.Request(
-                url, data=data, method="POST",
-                headers={"Content-Type": "application/json"})
-            try:
-                with urllib.request.urlopen(req, timeout=60) as resp:
-                    status, payload = resp.status, json.load(resp)
-            except urllib.error.HTTPError:
-                return ""
-            except Exception:
-                return ""
-        if status != 200:
-            return ""
-        try:
-            return payload["candidates"][0]["content"]["parts"][0]["text"]
-        except (KeyError, IndexError, TypeError):
-            return ""
+        return self._post(url, body)
 
     def generate_with_images(self, prompt: str, images) -> str:
         """VQA: prompt + fotogramas (bytes JPEG/PNG) al mismo modelo.
@@ -508,27 +596,7 @@ class GeminiLLMClient(LLMClient):
         url = ("https://generativelanguage.googleapis.com/v1beta/models/"
                f"{self.model}:generateContent?key={self.api_key}")
         body = {"contents": [{"parts": parts}]}
-        if self.request_fn is not None:
-            status, payload = self.request_fn("POST", url, {}, body)
-        else:
-            data = json.dumps(body).encode("utf-8")
-            req = urllib.request.Request(
-                url, data=data, method="POST",
-                headers={"Content-Type": "application/json"})
-            try:
-                with urllib.request.urlopen(req, timeout=60) as resp:
-                    status, payload = resp.status, json.load(resp)
-            except urllib.error.HTTPError:
-                return ""
-            except Exception:
-                return ""
-        if status != 200:
-            return ""
-        try:
-            return payload["candidates"][0]["content"]["parts"][0]["text"]
-        except (KeyError, IndexError, TypeError):
-            return ""
-
+        return self._post(url, body)
 
 def _norm_variant_title(text):
     """Normalización local para comparar títulos (como
