@@ -255,10 +255,10 @@ def live_gta6(live_entries, streamers=None):
 def fallback_order(streamers, only=None, cursor=None):
     """Orden de streamers para el fallback VOD, con rotación.
 
-    Orden base: ES primero (Rubius, IlloJuan, resto ES en el orden
-    de streamers.yaml) y después EN (2026-11-19, fallo 3: sin ES
-    en vivo tampoco hay EN en vivo, así que los VODs EN también
-    se procesan). Solo enabled + estado concedido. `only`
+    Orden base: ES y EN intercalados (2026-12-04; antes EN iba
+    último y quedaba sin cupo), cada idioma en su orden de
+    streamers.yaml con Rubius/IlloJuan a la cabeza ES. Solo
+    enabled + estado concedido. `only`
     (nombres, minúsculas) restringe la lista (dispatch manual).
 
     Rotación round-robin (2026-12-02): `cursor` es el último
@@ -280,7 +280,18 @@ def fallback_order(streamers, only=None, cursor=None):
     es = _eligible("es")
     head = [e for n in FALLBACK_PRIORITY for e in es if e["name"] == n]
     tail = [e for e in es if e["name"] not in FALLBACK_PRIORITY]
-    base = head + tail + _eligible("en")
+    # Intercalado ES/EN (2026-12-04): EN iba último (posiciones
+    # 13-24) y con máx. 3 VODs/corrida + cursor que se pierde, los
+    # canales EN quedaron 6 días sin material. Alternar idiomas
+    # garantiza cupo EN en cada corrida sin bajar ningún gate.
+    es_ordered = head + tail
+    en_ordered = _eligible("en")
+    base = []
+    for i in range(max(len(es_ordered), len(en_ordered))):
+        if i < len(es_ordered):
+            base.append(es_ordered[i])
+        if i < len(en_ordered):
+            base.append(en_ordered[i])
     if cursor:
         names = [e["name"] for e in base]
         cur = str(cursor).strip().lower()

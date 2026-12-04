@@ -140,6 +140,18 @@ def _from_panel(rows):
     return out
 
 
+def _yaml_entries(base_dir):
+    """Entradas normalizadas de streamers.yaml (sin panel)."""
+    data = _load_yaml(os.path.join(base_dir, "streamers.yaml"))
+    out = []
+    for entry in data.get("streamers") or []:
+        if isinstance(entry, dict):
+            norm = _norm(entry)
+            if norm["name"]:
+                out.append(norm)
+    return out
+
+
 def load_streamers(path=None, base_dir=None, bridge=None):
     """La lista única, normalizada. [] si no hay ninguna lista.
 
@@ -167,7 +179,46 @@ def load_streamers(path=None, base_dir=None, bridge=None):
                 "se cae al streamers.yaml del repo (sería la lista "
                 "de otro tenant). Dispara desde el panel con Iniciar.")
     if bridge is not None:
-        return _from_panel(bridge.list_influencers())
+        rows = bridge.list_influencers()
+        # Siembra idempotente (2026-12-04): los habilitados de
+        # streamers.yaml que no tengan fila en el panel se crean
+        # activos con permiso. Sin esto, la puerta de activación
+        # permitía 24 pero en D1 solo existían 22 (faltaban los 4
+        # EN de campaña) y nadie los vigilaba: deriva silenciosa.
+        # Solo crea faltantes; nunca pisa filas existentes (un
+        # desactivado a mano en el panel se respeta).
+        try:
+            have = {(str(r.get("handle") or r.get("name") or "")
+                     .strip().lstrip("@").replace(" ", "").lower(),
+                     str(r.get("platform") or "twitch").lower())
+                    for r in rows or [] if isinstance(r, dict)}
+            for entry in _yaml_entries(base_dir or BASE_DIR):
+                if not entry.get("enabled", True):
+                    continue
+                if entry.get("estado") in EXCLUDED_STATES:
+                    continue
+                key = (entry["name"].replace(" ", "").lower(),
+                        entry["platform"])
+                if key in have or not entry.get("channel_url"):
+                    continue
+                created = bridge.create_influencer({
+                    "handle": entry["name"],
+                    "platform": entry["platform"],
+                    "profile_url": entry["channel_url"],
+                    "language": entry["language"],
+                    "permission": True,
+                    "active": True,
+                    "notes": entry.get("notas") or "",
+                    "game": entry.get("game") or "GTA VI",
+                    "permission_date": entry.get("fecha_permiso") or "",
+                    "publish_platforms": entry.get("publish_platforms"),
+                })
+                if isinstance(created, dict) and created:
+                    rows = list(rows or []) + [created]
+                    have.add(key)
+        except Exception:
+            pass  # la siembra nunca tumba la lectura de la lista
+        return _from_panel(rows)
     base = base_dir or BASE_DIR
     path = path or os.path.join(base, "streamers.yaml")
     data = _load_yaml(path)

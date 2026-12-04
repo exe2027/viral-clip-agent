@@ -242,7 +242,16 @@ def _panel_payload(job: dict, manifest: dict, clip: dict,
     chat_multiple = (viral.get("viral_multiple") or 1.0)
     start = int(clip.get("start", 0))
     end = int(start + (clip.get("duration") or 0))
-    title = (viral.get("best_title") or clip.get("title_es")
+    # Idioma (2026-12-04): sin esto el panel asumía "es" y todo
+    # clip EN de esta vía nacía como ES, sin alimentar TikTok/
+    # YouTube EN. Título/descripción en el idioma del clip.
+    lang = str(job.get("lang") or job.get("language")
+               or clip.get("language") or "es").strip().lower()
+    if lang not in ("es", "en"):
+        lang = "es"
+    title = (viral.get("best_title")
+             or clip.get("title_en" if lang == "en" else "title_es")
+             or clip.get("title_es")
              or f"GTA 6 — {job.get('streamer') or 'directo'}")
     try:
         vod_id_int = int(manifest.get("vod_id") or job.get("vod_id") or 0)
@@ -286,7 +295,10 @@ def _panel_payload(job: dict, manifest: dict, clip: dict,
         "source_id": vod_id_int,
         "seo_title": title,
         "seo_description": (viral.get("description_first_2_lines")
+                            or clip.get("desc_en" if lang == "en"
+                                        else "desc_es")
                             or clip.get("desc_es") or ""),
+        "language": lang,
         "seo_tags": viral.get("tags") or [],
         "subtitles_complete": 1 if subtitles_complete else 0,
         "needs_human_transcription": 0,

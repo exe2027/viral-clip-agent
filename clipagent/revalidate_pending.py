@@ -302,6 +302,22 @@ def run(bridge, cfg=None, limit=MAX_CLIPS_PER_RUN, workdir=None,
     clips = bridge.list_clips() or []
     candidates = [c for c in clips if _needs_work(c)]
     candidates.sort(key=_candidate_key)
+    # Estratificado por idioma (2026-12-04): sin esto, la cola ES
+    # (más grande y con score) consumía todas las tandas y los EN
+    # nunca obtenían veredicto v2. Round-robin ES/EN/otros
+    # preservando el orden interno de cada idioma.
+    by_lang = {}
+    for c in candidates:
+        by_lang.setdefault(str(c.get("language") or "es").lower(),
+                           []).append(c)
+    if len(by_lang) > 1:
+        ordered = []
+        langs = sorted(by_lang, key=lambda lang: (lang not in ("es", "en"), lang))
+        while any(by_lang.values()):
+            for lang in langs:
+                if by_lang[lang]:
+                    ordered.append(by_lang[lang].pop(0))
+        candidates = ordered
     summary = {"revisados": 0, "seo_rellenados": 0, "veredictos": 0,
                "saltados": 0, "errores": [], "clips": []}
     for clip in candidates:

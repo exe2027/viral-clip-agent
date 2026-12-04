@@ -188,13 +188,14 @@ class TestLiveGta6(unittest.TestCase):
 class TestFallbackOrder(unittest.TestCase):
     def test_rubius_primero_illojuan_despues(self):
         names = [e["name"] for e in fallback_order(STREAMERS)]
-        self.assertEqual(names, ["rubius", "illojuan", "auronplay",
-                                 "kaicenat"])
+        self.assertEqual(names, ["rubius", "kaicenat", "illojuan",
+                                 "auronplay"])
 
-    def test_en_despues_de_es(self):
+    def test_en_intercalado_no_ultimo(self):
+        # 2026-12-04: EN intercalado, con cupo en cada corrida.
         names = [e["name"] for e in fallback_order(STREAMERS)]
-        self.assertLess(names.index("auronplay"),
-                        names.index("kaicenat"))
+        self.assertLess(names.index("kaicenat"),
+                        names.index("auronplay"))
 
     def test_deshabilitado_fuera(self):
         names = [e["name"] for e in fallback_order(STREAMERS)]
@@ -214,20 +215,20 @@ class TestFallbackOrder(unittest.TestCase):
         # 2026-12-02: round-robin, sin cabeza fija Rubius/IlloJuan.
         names = [e["name"] for e in fallback_order(
             STREAMERS, cursor="rubius")]
-        self.assertEqual(names, ["illojuan", "auronplay",
-                                 "kaicenat", "rubius"])
+        self.assertEqual(names, ["kaicenat", "illojuan",
+                                 "auronplay", "rubius"])
 
     def test_cursor_ultimo_envuelve_al_inicio(self):
         names = [e["name"] for e in fallback_order(
             STREAMERS, cursor="kaicenat")]
-        self.assertEqual(names, ["rubius", "illojuan", "auronplay",
+        self.assertEqual(names, ["illojuan", "auronplay", "rubius",
                                  "kaicenat"])
 
     def test_cursor_desconocido_orden_base(self):
         names = [e["name"] for e in fallback_order(
             STREAMERS, cursor="noexiste")]
-        self.assertEqual(names, ["rubius", "illojuan", "auronplay",
-                                 "kaicenat"])
+        self.assertEqual(names, ["rubius", "kaicenat", "illojuan",
+                                 "auronplay"])
 
 
 class TestClipPassesGates(unittest.TestCase):
