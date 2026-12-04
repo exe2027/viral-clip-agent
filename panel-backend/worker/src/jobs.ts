@@ -947,7 +947,28 @@ export async function autoEnqueueTopClips(env: Env, tenant: Tenant): Promise<Aut
     if (await checkQuotaBreaker(env.DB, tenant, Date.now())) {
       return { enabled: true, considered: 0, enqueued: 0, blocked: 0 };
     }
-    const queue = await listQueueClips(env.DB, tenant);
+    const queueRaw = await listQueueClips(env.DB, tenant);
+    // Intercalado por idioma (2026-12-04): el presupuesto del
+    // ciclo es compartido y la Cola ordena por score sin idioma;
+    // ES consumía los 5 considered y EN quedaba 6 días en cero.
+    // Round-robin ES/EN preservando el orden interno de cada uno.
+    const queue: ClipRow[] = [];
+    {
+      const byLang = new Map<string, ClipRow[]>();
+      for (const c of queueRaw) {
+        const lang = c.language === "en" ? "en" : "es";
+        if (!byLang.has(lang)) byLang.set(lang, []);
+        byLang.get(lang)!.push(c);
+      }
+      const langs = [...byLang.keys()].sort();
+      let pending = queueRaw.length;
+      while (pending > 0) {
+        for (const lang of langs) {
+          const next = byLang.get(lang)!.shift();
+          if (next) { queue.push(next); pending--; }
+        }
+      }
+    }
     const today = santiagoDayKey();
     // Cupo de diversidad: momentos de hoy por influencer+idioma.
     // Dos lecturas acotadas (publicados de hoy por posted_day y

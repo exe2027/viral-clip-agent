@@ -151,6 +151,12 @@ def _candidate_key(clip):
     expone): LIVE primero, luego `manual_rank` (NULL al final),
     luego `score` descendente, luego `created_at` ascendente."""
     ready = 0 if _is_ready(clip) else 1
+    # Publicables primero (2026-12-04): un aprobado/observado sin
+    # v2 puede salir hoy tras revalidar; un rechazado viejo solo
+    # confirma su retención. Sin esto, los rechazados con score
+    # alto consumían la tanda y ningún canal recibía material.
+    decision = _gate_decision(clip)
+    decision_key = 0 if decision in ("aprobado", "observado") else 1
     live = 0 if clip.get("origin") == "live" else 1
     rank = _numeric(clip.get("manual_rank"))
     rank_key = (0, rank) if rank is not None else (1, 0)
@@ -158,7 +164,7 @@ def _candidate_key(clip):
     score_key = -score if score is not None else float("inf")
     created = _numeric(clip.get("created_at"))
     clip_id = _numeric(clip.get("id"))
-    return (ready, live, rank_key, score_key,
+    return (ready, decision_key, live, rank_key, score_key,
             created if created is not None else 0,
             clip_id if clip_id is not None else 0)
 
