@@ -115,6 +115,7 @@ TIPOS = (
     "actualizacion",
     "meme",
     "clip_normal",
+    "noticia",
 )
 
 # Tipos que pueden ser "sabías que" (tienen hecho explicable).
@@ -144,9 +145,25 @@ TIPO_PANEL = {
     "actualizacion": "actualizacion",
     "meme": None,
     "clip_normal": None,
+    "noticia": None,
 }
 
-FORMATOS = ("sabias_que", "clip", "meme", "mito")
+FORMATOS = ("sabias_que", "clip", "meme", "mito", "clip_noticia")
+
+# Formato clip de noticia (2026-12-04, orden del usuario): el
+# influencer habla y muestra la noticia en su directo; se muestra
+# SU clip con SU voz, sin narración Nandez/Adrian. Layout:
+# banda superior decorada con el título, vídeo original centrado
+# sin recortar al influencer ni lo que enseña, banda inferior
+# decorada a juego con subtítulos palabra por palabra.
+LAYOUT_CLIP_NOTICIA = {
+    "formato": "clip_noticia",
+    "narracion": None,
+    "voz": "original_influencer",
+    "banda_superior": "decorada_titulo",
+    "video": "original_centrado_sin_recorte",
+    "banda_inferior": "decorada_subtitulos",
+}
 
 # Voz por idioma (SABIAS-QUE.md): ES -> Nandez, EN -> Adrian.
 VOZ_POR_IDIOMA = {"es": "nandez", "en": "adrian"}
@@ -235,6 +252,12 @@ PALABRAS_CLAVE = {
         ("que es esto", 2), ("mira eso", 2), ("pobrecito", 2),
         ("oh no", 2), ("what", 1), ("look at that", 2),
     ],
+    "noticia": [
+        ("me han enviado", 3), ("me enviaron", 3), ("regalo", 2),
+        ("solo hay", 3), ("en el mundo", 2), ("edicion", 2),
+        ("unboxing", 3), ("rockstar me", 3), ("they sent me", 3),
+        ("only", 1), ("in the world", 2), ("gift", 2),
+    ],
 }
 
 # ---------------------------------------------------------------------------
@@ -309,6 +332,12 @@ SENALES_IMAGEN = {
         ("momento_concreto", 10),
         ("sin_rotulos_explicativos", 8),
     ],
+    "noticia": [
+        ("influencer_hablando_camara", 15),
+        ("objeto_noticia_visible", 15),
+        ("sin_gameplay", 10),
+        ("momento_concreto", 10),
+    ],
 }
 
 # ---------------------------------------------------------------------------
@@ -337,6 +366,7 @@ PALABRAS_CHAT = {
                       ("arreglaron", 2), ("ya salio", 2)],
     "meme": [("jajaja", 3), ("xd", 3), ("me muero", 2)],
     "clip_normal": [("clip", 2), ("clipealo", 2)],
+    "noticia": [("noticia", 3), ("regalo", 2), ("unboxing", 3)],
 }
 
 # ---------------------------------------------------------------------------
@@ -451,6 +481,14 @@ PREGUNTAS = {
          "dato) o solo una jugada o reacción graciosa?"),
         ("q_sabias", "¿Se puede sacar un \"sabías que\" sin "
          "inventar nada?"),
+    ],
+    "noticia": [
+        ("q_noticia", "¿El influencer está contando o enseñando "
+         "una noticia con su propia voz?"),
+        ("q_objeto", "¿Se ve el objeto o hecho de la noticia "
+         "mientras habla?"),
+        ("q_narracion", "¿Hace falta narración añadida, o el "
+         "clip se entiende solo con su voz?"),
     ],
 }
 
@@ -647,6 +685,8 @@ def _decidir_formato(tipo, formato_juez, evidencia, hecho_verificable,
         return "meme"
     if tipo == "clip_normal":
         return "clip"
+    if tipo == "noticia":
+        return "clip_noticia"
     if not es_real:
         return "mito"
     if not hecho_verificable:

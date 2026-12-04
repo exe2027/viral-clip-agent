@@ -592,3 +592,18 @@ class TestFallbackYBorrador(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestClipNoticia(unittest.TestCase):
+    def test_noticia_es_clip_noticia_sin_narracion(self):
+        self.assertIn("noticia", C.TIPOS)
+        self.assertIn("clip_noticia", C.FORMATOS)
+        self.assertIsNone(C.TIPO_PANEL["noticia"])
+        self.assertNotIn("noticia", C.TIPOS_SABIAS_QUE)
+        self.assertEqual(
+            C._decidir_formato("noticia", None,
+                               {"has_webcam": True}, False, True),
+            "clip_noticia")
+        self.assertIsNone(C.LAYOUT_CLIP_NOTICIA["narracion"])
+        self.assertEqual(C.LAYOUT_CLIP_NOTICIA["voz"],
+                         "original_influencer")
