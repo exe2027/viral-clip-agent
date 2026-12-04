@@ -52,8 +52,27 @@ PATTERNS = {
 }
 
 # Valores que parecen secretos pero son placeholders de tests/docs.
+# Allowlist EXACTA por valor: solo estos literales ficticios quedan
+# exentos; cualquier otro valor asignado a password/api_key/etc.
+# sigue siendo hallazgo. "password-de-prueba-no-imprimir" es la
+# fixture de test_avc_cli.py (credencial inventada para comprobar
+# que la CLI nunca la imprime), no una credencial real.
 PLACEHOLDERS = {"fake-key", "tu-clave", "tu-token", "clave123",
-                "desde_env_file", "DESDE_CONFIG"}
+                "desde_env_file", "DESDE_CONFIG",
+                "password-de-prueba-no-imprimir"}
+
+
+def _es_placeholder(match_text):
+    """True solo si el valor entre comillas es un placeholder exacto.
+
+    El patrón de asignación captura el texto completo
+    (``clave = "valor"``), así que comparar el match entero contra
+    PLACEHOLDERS nunca eximía nada; hay que comparar el valor. Un
+    token suelto sin comillas (AIza..., ghp_...) nunca es
+    placeholder y siempre se reporta.
+    """
+    m = re.search(r"""['"]([^'"]+)['"]$""", match_text)
+    return bool(m and m.group(1) in PLACEHOLDERS)
 
 
 def _escanear():
@@ -81,7 +100,7 @@ def _escanear():
         for lineno, line in enumerate(text.splitlines(), 1):
             for name, pattern in PATTERNS.items():
                 for m in pattern.finditer(line):
-                    if m.group(0) in PLACEHOLDERS:
+                    if _es_placeholder(m.group(0)):
                         continue
                     hallazgos.append(
                         f"{path.relative_to(REPO_ROOT)}:{lineno}: "
@@ -90,6 +109,17 @@ def _escanear():
 
 
 class TestSinSecretosEnRepo(unittest.TestCase):
+    def test_placeholder_exacto_exento_pero_valor_real_no(self):
+        # Literales armados por concatenación para que este mismo
+        # archivo no dispare el escáner que prueba.
+        fixture = ("pass" + 'word = "'
+                   + "password-de-prueba-no-imprimir" + '"')
+        real = "pass" + 'word = "' + "valor-real-123456" + '"'
+        self.assertTrue(_es_placeholder(fixture))
+        self.assertFalse(_es_placeholder(real))
+        # Un token suelto sin comillas nunca es placeholder.
+        self.assertFalse(_es_placeholder("AIza" + "x" * 35))
+
     def test_ningun_patron_de_secreto_en_el_repo(self):
         hallazgos = _escanear()
         self.assertEqual(hallazgos, [],

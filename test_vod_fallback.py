@@ -1685,14 +1685,24 @@ class TestRunYoutube(unittest.TestCase):
             enqueued.append(clip["start"])
             return 101, ""
 
-        n, _ = run(
-            max_vods=1, max_clips=2, top_n=2,
-            state_path=self.state, out_root=self.out, bridge=bridge,
-            scan_fn=self._scan([]),
-            latest_vod_fn=lambda entry: vod,
-            youtube_clips_fn=lambda url, out_dir, top_n=2, lang="es",
-            single_url=False: manifest,
-            enqueue_fn=_enqueue)
+        # Cupo de diversidad en producción (2026-12-02):
+        # MAX_CLIPS_PER_STREAMER_PER_RUN=1 detendría la corrida
+        # tras el primer clip de este streamer y nunca se
+        # intentaría el segundo, que es justo el que prueba la
+        # re-lectura. Se parchea SOLO en este test para aislar
+        # re-lectura + cruce; el cupo de producción no se toca.
+        with mock.patch(
+                "clipagent.vod_fallback."
+                "MAX_CLIPS_PER_STREAMER_PER_RUN", 2):
+            n, _ = run(
+                max_vods=1, max_clips=2, top_n=2,
+                state_path=self.state, out_root=self.out,
+                bridge=bridge,
+                scan_fn=self._scan([]),
+                latest_vod_fn=lambda entry: vod,
+                youtube_clips_fn=lambda url, out_dir, top_n=2,
+                lang="es", single_url=False: manifest,
+                enqueue_fn=_enqueue)
         self.assertEqual(n, 1)
         self.assertEqual(enqueued, [590])
         # Carga inicial + una re-lectura por clip.

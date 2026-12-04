@@ -61,7 +61,11 @@ def _veredicto(pasa=True, decision="aprobado", motivo=""):
     # Veredicto realista de validate_final_clip: con scores de
     # Gemini, palabras transcritas y checks de plantilla, para
     # que build_quality_gate (P0 #4) recalcule "aprobado" y no
-    # "formato sin medir" / "sin voz verificable".
+    # "formato sin medir" / "sin voz verificable". El que pasa
+    # lleva además la clasificación válida del gate duro v2
+    # (2026-12-03: gameplay verificado + caption fiel + scores
+    # duros); sin ella el gate retiene fail-closed aunque el
+    # resto pase. El que no pasa no trae clasificación válida.
     return {
         "decision": decision,
         "pasa": pasa,
@@ -84,16 +88,27 @@ def _veredicto(pasa=True, decision="aprobado", motivo=""):
             "webcam_visible": 9 if pasa else 1,
             "momento_comprensible": 9 if pasa else 1,
             "titulo_legible": 9 if pasa else 1,
+            "contenido_gameplay": 9 if pasa else 1,
+            "caption_fiel": 9 if pasa else 1,
         },
         "transcript_words": 20 if pasa else 0,
+        "gate_version": 2,
+        "clasificacion": {
+            "contenido_principal": "gameplay",
+            "influencer_visible": True,
+            "gameplay_verificado": True,
+            "caption_fiel": True,
+            "afirmaciones_no_verificadas": [],
+        } if pasa else None,
     }
 
 
 def _gate_aprobado():
     """Veredicto B4 que build_quality_gate calcula del _veredicto
-    que pasa (los 6 criterios en True, sin fallos). P0 (2026-11-27):
+    que pasa (los 8 criterios en True, sin fallos). P0 (2026-11-27):
     el veredicto lleva hard_pasa (lo necesita el Worker para el
-    fallo abierto del juez)."""
+    fallo abierto del juez). Gate v2 (2026-12-03): contenido y
+    caption duros + gate_version y la clasificación verificada."""
     return {
         "decision": "aprobado",
         "pasa": True,
@@ -105,10 +120,17 @@ def _gate_aprobado():
             "titulo": {"pasa": True, "duro": True, "motivo": ""},
             "miniatura": {"pasa": True, "duro": True, "motivo": ""},
             "audio": {"pasa": True, "duro": True, "motivo": ""},
+            "contenido": {"pasa": True, "duro": True, "motivo": ""},
+            "caption": {"pasa": True, "duro": True, "motivo": ""},
         },
         "fallos": [],
         "fallos_duros": [],
         "motivo": "",
+        "gate_version": 2,
+        "contenido_principal": "gameplay",
+        "influencer_visible": True,
+        "gameplay_verificado": True,
+        "caption_verificado": True,
     }
 
 
@@ -516,11 +538,18 @@ class TestRemakeOne(_PatchBannerAss):
                           "titulo": {"pasa": True, "duro": True, "motivo": ""},
                           "miniatura": {"pasa": True, "duro": True, "motivo": ""},
                           "audio": {"pasa": False, "duro": True, "motivo": "sin voz verificable"},
+                          "contenido": {"pasa": True, "duro": True, "motivo": ""},
+                          "caption": {"pasa": True, "duro": True, "motivo": ""},
                       },
                       "fallos": ["audio"],
                       "fallos_duros": ["audio"],
                       "hard_pasa": True,
                       "motivo": "calidad: audio (sin voz verificable)",
+                      "gate_version": 2,
+                      "contenido_principal": "gameplay",
+                      "influencer_visible": True,
+                      "gameplay_verificado": True,
+                      "caption_verificado": True,
                   }}}),
         ])
         self.assertEqual(rec["quality_gate"]["decision"], "rechazado")

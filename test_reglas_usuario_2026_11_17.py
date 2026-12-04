@@ -172,14 +172,25 @@ class TestReglasSubtitulos20261117(unittest.TestCase):
         # en la barra negra 1740-1920 (MarginV 12); el mínimo es 0
         # y el máximo lo da el tamaño de letra (ver
         # effective_subtitle_margin_v). Todos los estilos llevan
-        # MarginV 12 SALVO rubius (default 2026-11-19, todos los
-        # clips a rubius): palabra por palabra blanca SOBRE el
-        # gameplay, MarginV 900.
+        # MarginV 12 SALVO dos excepciones palabra por palabra:
+        # rubius (default 2026-11-19, todos los clips a rubius):
+        # blanca SOBRE el gameplay, MarginV 900; y
+        # rubius_sin_webcam («sabías que», corrección del usuario
+        # 2026-11-30 19:49): BAJO el vídeo, Alignment 2 /
+        # MarginV 100, zona y ~1720-1820, nunca al medio
+        # (clipagent/config.py, clipagent/rubius.py
+        # SUBS_MARGIN_V_SIN_WEBCAM).
         self.assertEqual(subtitle_min_margin_v(), 0)
         self.assertEqual(subtitle_min_margin_v(load_config()), 0)
+        expected_by_style = {"rubius": 900,
+                             "rubius_sin_webcam": 100}
         for name, style in load_config()["subtitle_styles"].items():
-            expected = 900 if name == "rubius" else 12
+            expected = expected_by_style.get(name, 12)
             self.assertEqual(style["margin_v"], expected, name)
+        sin_webcam = load_config()["subtitle_styles"][
+            "rubius_sin_webcam"]
+        self.assertEqual(sin_webcam["margin_v"], 100)
+        self.assertEqual(sin_webcam["fontsize"], 100)
         ref = load_config()["subtitle_styles"]["ref"]
         self.assertEqual(ref["margin_v"], 12)
         self.assertEqual(ref["fontsize"], 32)

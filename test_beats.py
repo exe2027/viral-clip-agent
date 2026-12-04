@@ -75,16 +75,27 @@ def _transcript(*segments):
 
 
 def _review(**over):
+    # Clip que SÍ pasa el gate duro v2 (2026-12-03): clasificación
+    # Gemini válida (gameplay verificado + caption fiel) y scores
+    # duros suficientes; sin eso el gate retiene fail-closed y
+    # estos tests no probarían los beats, sino la retención.
     base = {
         "decision": "aprobado", "pasa": True, "hard_pasa": True,
         "observe_only": True,
         "scores": {"webcam_visible": 8.0, "titulo_legible": 8.0,
                    "sin_barras_negras": 8.0,
-                   "momento_comprensible": 8.0},
+                   "momento_comprensible": 8.0,
+                   "contenido_gameplay": 8.0, "caption_fiel": 8.0},
         "fallos": [], "motivo": "", "transcript_words": 12,
         "face": {"pasa": True, "method": "facecrop", "share": 1.0,
                  "motivo": ""},
         "template": {"dimensiones": True, "titulo_banner": True},
+        "gate_version": 2,
+        "clasificacion": {"contenido_principal": "gameplay",
+                          "influencer_visible": True,
+                          "gameplay_verificado": True,
+                          "caption_fiel": True,
+                          "afirmaciones_no_verificadas": []},
     }
     base.update(over)
     return base

@@ -292,7 +292,10 @@ class TestSubtitulosBlancos(unittest.TestCase):
 class TestTituloRescate(unittest.TestCase):
     def test_titulo_legible_segun_juez_no_es_fallo_duro(self):
         """170: banda no medida pero el juez lee el título ->
-        el criterio es suave (no bloquea en observación)."""
+        el criterio es suave (no bloquea en observación).
+        El resto del clip pasa el gate duro v2 (2026-12-03):
+        clasificación gameplay válida + caption fiel, para que
+        lo único en observación sea el título."""
         review = {
             "decision": "aprobado",
             "pasa": True,
@@ -306,6 +309,16 @@ class TestTituloRescate(unittest.TestCase):
                 "momento_comprensible": 8.0,
                 "subtitulos_coherentes": 8.0,
                 "plantilla": 8.0,
+                "contenido_gameplay": 8.0,
+                "caption_fiel": 8.0,
+            },
+            "gate_version": 2,
+            "clasificacion": {
+                "contenido_principal": "gameplay",
+                "influencer_visible": True,
+                "gameplay_verificado": True,
+                "caption_fiel": True,
+                "afirmaciones_no_verificadas": [],
             },
             "fallos": [],
             "motivo": "",
@@ -332,7 +345,8 @@ class TestTituloRescate(unittest.TestCase):
         self.assertFalse(qg["criterios"]["titulo"]["duro"])
 
     def test_titulo_ilegible_tambien_para_el_juez_si_es_duro(self):
-        """173: sin banda Y el juez tampoco lo lee -> duro."""
+        """173: sin banda Y el juez tampoco lo lee -> duro.
+        Gate v2 válido en lo demás: el rechazo es solo el título."""
         review = {
             "decision": "aprobado",
             "pasa": True,
@@ -346,6 +360,16 @@ class TestTituloRescate(unittest.TestCase):
                 "momento_comprensible": 8.0,
                 "subtitulos_coherentes": 8.0,
                 "plantilla": 8.0,
+                "contenido_gameplay": 8.0,
+                "caption_fiel": 8.0,
+            },
+            "gate_version": 2,
+            "clasificacion": {
+                "contenido_principal": "gameplay",
+                "influencer_visible": True,
+                "gameplay_verificado": True,
+                "caption_fiel": True,
+                "afirmaciones_no_verificadas": [],
             },
             "fallos": [],
             "motivo": "",

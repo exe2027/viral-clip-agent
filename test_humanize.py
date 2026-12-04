@@ -340,7 +340,15 @@ class TestPackageIntegration(unittest.TestCase):
             "Rubius sigue la misión principal en GTA 6. "
             "El chat explotó, hype máximo, nadie se lo creía, "
             "el chat enloqueció con esto.")
-        pkg = self._package(payload)
+        # Gate 2026-12-03 (caption fiel): las palabras de los
+        # clichés están en la transcripción, así la descripción
+        # pasa el check de afirmaciones y quien la retiene es el
+        # humanizador (marca IA), no el gate de caption.
+        pkg = self._package(payload, transcript=(
+            "que nos responda acá, vamos a seguir con la misión "
+            "principal, había que hacerlo de Brian para saltar el "
+            "banco, eso va a estar guapo, el chat explotó, hype "
+            "máximo, nadie se lo creía, el chat enloqueció"))
         self.assertIsNone(pkg["best_title"])
         self.assertTrue(pkg["needs_human_review"])
         self.assertEqual(pkg["pkg_source"], "retained")
