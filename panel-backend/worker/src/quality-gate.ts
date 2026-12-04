@@ -206,7 +206,7 @@ export function qualityGateUnmeasured(clip: ClipRow): string | null {
   if (!v || v.decision !== "pendiente_revision" || v.hard_pasa !== true) return null;
   // Gate v2 (2026-12-03): sin contenido/caption verificados no
   // hay fallo abierto; el clip queda retenido, no «no medido».
-  if (hardGateReason(v)) return null;
+  if (hardGateReason(v, clip)) return null;
   return v.motivo || "juez no disponible (sin motivo guardado)";
 }
 
@@ -216,9 +216,22 @@ export function qualityGateUnmeasured(clip: ClipRow): string | null {
  *  (tráiler/navegador/escritorio/just chatting retienen aunque
  *  haya webcam) y el caption debe estar verificado contra el
  *  vídeo. La cola vieja sin gate_version queda retenida aquí. */
-export function hardGateReason(v: QualityGateVerdict | null): string | null {
+export function hardGateReason(v: QualityGateVerdict | null, clip?: ClipRow): string | null {
   if (!v || (v.gate_version ?? 0) < HARD_GATE_VERSION) {
     return "calidad: sin verificación visual de contenido/caption (gate v2): clip retenido hasta revalidar con los gates duros";
+  }
+  // Clip de noticia (2026-12-04): el influencer contando la noticia
+  // con su voz, sin gameplay. Pasa solo con influencer visible,
+  // contenido clasificado noticia_influencer y caption verificado;
+  // tráiler/navegador/just chatting siguen retenidos igual.
+  if (clip && isClipNoticia(clip)) {
+    if (v.contenido_principal !== "noticia_influencer" || v.influencer_visible !== true) {
+      return `calidad: clip de noticia sin influencer visible verificado (contenido principal ${v.contenido_principal ?? "sin clasificar"}, gate v2): clip retenido`;
+    }
+    if (v.caption_verificado !== true) {
+      return "calidad: título/descripción no verificados contra el vídeo (gate v2): clip retenido hasta regenerar o revalidar";
+    }
+    return null;
   }
   if (v.contenido_principal !== "gameplay" || v.gameplay_verificado !== true) {
     return `calidad: contenido principal ${v.contenido_principal ?? "sin clasificar"} sin gameplay verificado (gate v2): clip retenido, no es gameplay publicable`;
@@ -231,6 +244,13 @@ export function hardGateReason(v: QualityGateVerdict | null): string | null {
 
 /** ¿Es un «sabías que»? Su ruta tiene verificación propia plano
  *  por plano y queda exenta del gate v2 de clips normales. */
+/** ¿Es un clip de noticia? viral.job_type="clip_noticia": el
+ *  influencer hablando a cámara (sin narración, sin gameplay). */
+function isClipNoticia(clip: ClipRow): boolean {
+  const viral = parseViralJson(clip.viral) as Record<string, unknown>;
+  return viral.job_type === "clip_noticia";
+}
+
 function isSabiasQueClip(clip: ClipRow): boolean {
   if (clip.origin === "sabias_que") return true;
   const viral = parseViralJson(clip.viral) as Record<string, unknown>;
@@ -268,14 +288,14 @@ export function qualityGateForClip(
     // "observado" lo escondería de ambos). Pasa, pero marcado
     // como no medido, con el motivo del juez.
     if (v.decision === "pendiente_revision" && v.hard_pasa === true
-        && (exemptHardGate || !hardGateReason(v))) {
+        && (exemptHardGate || !hardGateReason(v, clip))) {
       return { reason: null, hard: false, unmeasured: true, unmeasuredReason: v.motivo || "juez no disponible" };
     }
     if (v.pasa === true) {
       // Gate v2: un aprobado/observado viejo sin verificación de
       // contenido/caption NO publica (cola vieja retenida).
       if (!exemptHardGate) {
-        const hardReason = hardGateReason(v);
+        const hardReason = hardGateReason(v, clip);
         if (hardReason) return { reason: hardReason, hard: true };
       }
       return { reason: null, hard: false };

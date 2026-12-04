@@ -345,7 +345,7 @@ export interface ViralData {
   // "script" = subtítulos del guion, NO de transcripción (un
   // subtitles_complete=0 honesto); retention_reason = motivo de
   // retención visible en la Cola (el trabajo nunca auto-publica).
-  job_type?: "sabias_que";
+  job_type?: "sabias_que" | "clip_noticia";
   fact_claim?: string;
   fact_game?: "GTA V" | "GTA 6";
   script_es?: string;
@@ -840,8 +840,8 @@ export function parseViralInput(body: Record<string, unknown>): Partial<ViralDat
     // dato, conjunto cerrado. job_type solo vale "sabias_que";
     // fact_game solo "GTA V" | "GTA 6" (canónico, nunca "gta5").
     if (v.job_type !== undefined) {
-      if (v.job_type !== "sabias_que") return "viral.job_type debe ser \"sabias_que\".";
-      out.job_type = "sabias_que";
+      if (v.job_type !== "sabias_que" && v.job_type !== "clip_noticia") return "viral.job_type debe ser \"sabias_que\" o \"clip_noticia\".";
+      out.job_type = v.job_type;
     }
     const sabiasText = (key: "fact_claim" | "script_es", max: number): string | null => {
       if (v[key] === undefined) return null;

@@ -421,6 +421,16 @@ describe("qualityGateForClip (puro)", () => {
     const caption = clip({ viral: JSON.stringify({ quality_gate: { decision: "aprobado", pasa: true, fallos: [], motivo: "", gate_version: 2, contenido_principal: "gameplay", gameplay_verificado: true, caption_verificado: false } }) });
     expect(qualityGateForClip(caption).reason).toMatch(/descripción/);
   });
+  test("clip de noticia: influencer visible + caption verificado pasa sin gameplay", () => {
+    const ok = clip({ viral: JSON.stringify({ job_type: "clip_noticia", quality_gate: { decision: "aprobado", pasa: true, fallos: [], motivo: "noticia verificada", gate_version: 2, contenido_principal: "noticia_influencer", influencer_visible: true, gameplay_verificado: false, caption_verificado: true } }) });
+    expect(qualityGateForClip(ok)).toEqual({ reason: null, hard: false });
+    const sinCara = clip({ viral: JSON.stringify({ job_type: "clip_noticia", quality_gate: { decision: "aprobado", pasa: true, fallos: [], motivo: "", gate_version: 2, contenido_principal: "noticia_influencer", influencer_visible: false, gameplay_verificado: false, caption_verificado: true } }) });
+    expect(qualityGateForClip(sinCara).hard).toBe(true);
+    const trailer = clip({ viral: JSON.stringify({ job_type: "clip_noticia", quality_gate: { decision: "aprobado", pasa: true, fallos: [], motivo: "", gate_version: 2, contenido_principal: "trailer", influencer_visible: true, gameplay_verificado: false, caption_verificado: true } }) });
+    expect(qualityGateForClip(trailer).hard).toBe(true);
+    const parsed = parseViralInput({ viral: { job_type: "clip_noticia" } });
+    expect((parsed as { job_type?: string }).job_type).toBe("clip_noticia");
+  });
   test("sabías que exento del gate v2 por su ruta", () => {
     const c = clip({ origin: "sabias_que", viral: '{"platforms":{"youtube_shorts":{"score":95}}}', preview_seen: 1 });
     expect(qualityGateForClip(c)).toEqual({ reason: null, hard: false });
