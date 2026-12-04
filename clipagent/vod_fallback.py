@@ -308,7 +308,15 @@ def _seo_score_value(entry):
     return value if isinstance(value, (int, float)) else 0
 
 
-def _gate_components(clip, vod_id):
+PLATFORMS_BY_LANGUAGE = {
+    "es": PLATFORMS,
+    # EN solo publica en TikTok EN + YouTube EN: exigir SEO de
+    # Instagram/Facebook (sin cuenta EN) botaba clips EN válidos.
+    "en": ["youtube_shorts", "tiktok"],
+}
+
+
+def _gate_components(clip, vod_id, language="es"):
     """Componentes crudos de los filtros duros, para
     clip_passes_gates. ``vod_id`` solo por simetría con
     clip_passes_gates."""
@@ -319,11 +327,13 @@ def _gate_components(clip, vod_id):
     total = viral.get("total")
     viral_ok = isinstance(total, (int, float)) and total >= MIN_VIRALITY
     seo = clip.get("seo_scores") or {}
-    missing = [p for p in PLATFORMS if p not in seo]
+    platforms = PLATFORMS_BY_LANGUAGE.get(
+        str(language or "es").lower(), PLATFORMS)
+    missing = [p for p in platforms if p not in seo]
     if missing:
         seo_min = None
     else:
-        seo_min = min(_seo_score_value(seo.get(p)) for p in PLATFORMS)
+        seo_min = min(_seo_score_value(seo.get(p)) for p in platforms)
     seo_ok = seo_min is not None and seo_min >= MIN_SEO
     game = ((clip.get("moment_card") or {}).get("game")
             or (clip.get("viral") or {}).get("game"))
@@ -332,16 +342,17 @@ def _gate_components(clip, vod_id):
     return {"dur": dur, "dur_ok": dur_ok, "total": total,
             "viral_ok": viral_ok, "seo": seo, "missing_seo": missing,
             "seo_min": seo_min, "seo_ok": seo_ok,
+            "platforms": platforms,
             "game": game, "game_ok": game_ok}
 
 
-def clip_passes_gates(clip, vod_id):
+def clip_passes_gates(clip, vod_id, language="es"):
     """¿El clip del manifiesto pasa los filtros duros del fallback?
 
     Devuelve (ok, motivos). Falla cerrado: sin viral_score, sin SEO
     en alguna plataforma o sin juego verificado, no pasa.
     """
-    c = _gate_components(clip, vod_id)
+    c = _gate_components(clip, vod_id, language)
     reasons = []
     if not c["dur_ok"]:
         reasons.append(
@@ -353,7 +364,7 @@ def clip_passes_gates(clip, vod_id):
     elif not c["seo_ok"]:
         detail = ", ".join(
             f"{p} {(c['seo'].get(p) or {}).get('score')}"
-            for p in PLATFORMS)
+            for p in c["platforms"])
         reasons.append(
             f"SEO mínimo {c['seo_min']} < {MIN_SEO} ({detail})")
     if not c["game_ok"]:
@@ -1414,7 +1425,7 @@ def _process_manifest_clips(bridge, streamer_name, vod_id, out_dir,
         if enqueued >= remaining:
             break
         start = clip.get("start", 0)
-        ok, reasons = clip_passes_gates(clip, vod_id)
+        ok, reasons = clip_passes_gates(clip, vod_id, lang)
         if not ok:
             _log(f"  pico {clip.get('peak')}: descartado "
                  f"({'; '.join(reasons)})")
@@ -1811,8 +1822,14 @@ def run(max_vods=MAX_VODS_PER_RUN, max_clips=MAX_CLIPS_PER_RUN,
                   bridge=bridge, dry_run=dry_run)
     enqueued = 0
     vods_tried = 0
+    # Un VOD que no deja ningún clip (SEO/gate) no debe agotar la
+    # corrida: se sigue con la rotación hasta max_vods VODs CON
+    # clips o 3x intentos (tope de tiempo), lo primero que pase.
+    max_attempts = max_vods * 3
+    attempts = 0
     for entry in order:
-        if enqueued >= max_clips or vods_tried >= max_vods:
+        if enqueued >= max_clips or vods_tried >= max_vods \
+                or attempts >= max_attempts:
             break
         name = entry["name"]
         # Candidatos: los VODs terminados más recientes del streamer
@@ -1875,7 +1892,7 @@ def run(max_vods=MAX_VODS_PER_RUN, max_clips=MAX_CLIPS_PER_RUN,
         vod_id = str(vod.get("vod_id") or "")
         if not vod_id:
             continue
-        vods_tried += 1
+        attempts += 1
         # Cursor round-robin: este streamer quedó atendido; la
         # próxima corrida empieza después de él. En dry-run no se
         # avanza (no se procesó nada de verdad).
@@ -1927,9 +1944,11 @@ def run(max_vods=MAX_VODS_PER_RUN, max_clips=MAX_CLIPS_PER_RUN,
             min(max_clips - enqueued, MAX_CLIPS_PER_STREAMER_PER_RUN),
             enqueue_fn, dry_run, influencer_names)
         enqueued += n_here
+        if n_here:
+            vods_tried += 1
         mark_vod_attempted(state, vod_id, enqueued_here)
     save_state(state_path, state)
-    summary = (f"modo VOD: {vods_tried} VOD(s) procesado(s), "
+    summary = (f"modo VOD: {attempts} VOD(s) procesado(s), "
                f"{enqueued} clip(s) en la Cola del panel (sin publicar)")
     _log(summary)
     # Fase en vivo: corrida VOD terminada, de vuelta a espera.

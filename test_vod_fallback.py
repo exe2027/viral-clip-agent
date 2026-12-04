@@ -261,6 +261,19 @@ class TestClipPassesGates(unittest.TestCase):
             _clip(seo_scores=_seo(80)), "2932415021")
         self.assertTrue(ok, reasons)
 
+    def test_seo_en_solo_tiktok_youtube(self):
+        # EN no tiene Instagram/Facebook: su SEO no puede botar
+        # un clip EN válido en TikTok EN + YouTube EN.
+        seo = _seo(94)
+        seo["instagram_reels"] = {"score": 10}
+        seo["facebook_reels"] = {"score": 10}
+        ok, reasons = clip_passes_gates(
+            _clip(seo_scores=seo), "2932415021", "en")
+        self.assertTrue(ok, reasons)
+        ok_es, _ = clip_passes_gates(
+            _clip(seo_scores=seo), "2932415021", "es")
+        self.assertFalse(ok_es)
+
     def test_sin_viral_score_falla_cerrado(self):
         ok, _ = clip_passes_gates(_clip(viral_score=None), "2932415021")
         self.assertFalse(ok)
