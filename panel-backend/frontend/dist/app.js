@@ -2940,6 +2940,7 @@ const API_PROVIDERS = [
   { id: "meta", label: "Meta" },
   { id: "twitch", label: "Twitch" },
   { id: "gemini", label: "Gemini" },
+  { id: "fish", label: "Fish Audio" },
 ];
 const API_GROUP_ORDER = API_PROVIDERS.map((p) => p.id);
 const API_GROUP_LABEL = Object.fromEntries(API_PROVIDERS.map((p) => [p.id, p.label]));
@@ -2951,6 +2952,7 @@ const CRED_HINT = {
   facebook: "Token LARGO de la Página (el corto vence en 1 hora). Si el panel no ve la cuenta de Instagram aunque en Meta diga conectada, el token es anterior a la vinculación: re-vincula Instagram a la Página y genera el token DESPUÉS.",
   twitch: "Client Secret de Twitch (el Client ID va en Extra, en JSON). Se crea en dev.twitch.tv/console/apps.",
   gemini: "API key de Gemini (aistudio.google.com/apikey).",
+  fish: "API key de Fish Audio (fish.audio): voz Nandez/Adrian de «sabías que».",
 };
 const EXTRA_HINT = {
   youtube: "Opcional: JSON OAuth {\"client_id\":\"…\",\"client_secret\":\"…\",\"refresh_token\":\"…\"} (si la credencial no es el JSON del token).",

@@ -138,8 +138,29 @@ def _coerce(field, value):
     return out
 
 
+# Alias del Worker (auditoría 2026-12-04): el puente emite
+# youtube_plan/spacing_hours/game y el cerebro esperaba
+# youtube_plan_per_day/min_spacing_hours/category: los topes del
+# panel se descartaban en silencio. Se normaliza al entrar.
+_WORKER_ALIASES = {
+    "youtube_plan": "youtube_plan_per_day",
+    "youtube_max": "youtube_max_per_day",
+    "tiktok_plan": "tiktok_plan_per_day",
+    "tiktok_max": "tiktok_max_per_day",
+    "instagram_plan": "other_plan_per_day",
+    "instagram_max": "other_max_per_day",
+    "spacing_hours": "min_spacing_hours",
+    "cross_platform_spacing_minutes": "cross_platform_min_minutes",
+    "tiktok_zernio_daily": "tiktok_zernio_per_day",
+    "tiktok_zernio_pending_drafts": "tiktok_zernio_pending_drafts_max",
+    "game": "category",
+}
+
+
 def sanitize_panel_settings(settings):
     """Solo campos conocidos, con tipo y rango válidos."""
+    settings = {_WORKER_ALIASES.get(k, k): v
+                for k, v in (settings or {}).items()}
     clean = {}
     for field, value in (settings or {}).items():
         coerced = _coerce(field, value)

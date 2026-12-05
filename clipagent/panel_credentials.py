@@ -20,6 +20,7 @@ Lo que materializa (nombres que ya lee el resto del cerebro):
     no tiene Twitch en el panel: el escaneo sigue por GQL público;
     la solución es añadir la cuenta EN EL PANEL, no en GitHub)
   - GEMINI_API_KEY
+  - FISH_API_KEY (voz Nandez/Adrian de «sabías que»)
   - ZERNIO_API_KEY / ZERNIO_TIKTOK_ACCOUNT_ID (ES) y las variantes
     _EN (reservadas: la selección por idioma de Zernio aún no
     existe en el código; se dejan puestas para cuando llegue)
@@ -139,6 +140,10 @@ def materialize_credentials(creds, base_dir=None):
     summary["gemini"] = _set_env(
         "GEMINI_API_KEY", gemini.get("api_key") or "", github_env)
 
+    fish = creds.get("fish") or {}
+    summary["fish"] = _set_env(
+        "FISH_API_KEY", fish.get("api_key") or "", github_env)
+
     zernio = creds.get("zernio") or {}
     z_es = zernio.get("es") or {}
     summary["zernio_es"] = bool(z_es.get("api_key")
@@ -203,7 +208,7 @@ def materialize_credentials(creds, base_dir=None):
 def print_summary(summary, tenant):
     """Resumen por stdout: solo NOMBRES (qué hay / qué falta)."""
     print(f"[panel-credentials] tenant={tenant}", flush=True)
-    for name in ("twitch", "gemini", "youtube_es", "youtube_en",
+    for name in ("twitch", "gemini", "fish", "youtube_es", "youtube_en",
                  "zernio_es", "zernio_en", "meta", "clip_public_base_url",
                  "tiktok_direct_es", "tiktok_direct_en"):
         print(f"[panel-credentials]   {name}: "

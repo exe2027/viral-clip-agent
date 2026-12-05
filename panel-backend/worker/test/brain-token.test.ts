@@ -390,10 +390,11 @@ describe("token de un solo uso (brain_tokens)", () => {
 });
 
 describe("resolveBrainCredentials (credenciales desde el panel)", () => {
-  test("round-trip: descifra twitch/gemini/youtube/zernio/meta del tenant", async () => {
+  test("round-trip: descifra twitch/gemini/fish/youtube/zernio/meta del tenant", async () => {
     const db = new FakeD1();
     await seedApiAccount(db, { tenant: "sebastian", platform: "twitch", credential: "tw.secret", extra: { client_id: "tw-id" } });
     await seedApiAccount(db, { tenant: "sebastian", platform: "gemini", credential: "gem-key" });
+    await seedApiAccount(db, { tenant: "sebastian", platform: "fish", credential: "fish-key" });
     await seedApiAccount(db, { tenant: "sebastian", platform: "youtube", language: "es", credential: "", extra: { client_id: "yt-id", client_secret: "yt-sec", refresh_token: "yt-ref" } });
     await seedApiAccount(db, { tenant: "sebastian", platform: "youtube", language: "en", credential: "", extra: { client_id: "yt-en-id", client_secret: "yt-en.sec", refresh_token: "yt-en-ref" } });
     await seedApiAccount(db, { tenant: "sebastian", platform: "tiktok", language: "es", credential: "zernio.key", extra: { via: "zernio", account_id: "acc-es" } });
@@ -402,6 +403,7 @@ describe("resolveBrainCredentials (credenciales desde el panel)", () => {
     const c = await resolveBrainCredentials(env, "sebastian");
     expect(c.twitch).toEqual({ client_id: "tw-id", client_secret: "tw.secret" });
     expect(c.gemini).toEqual({ api_key: "gem-key" });
+    expect(c.fish).toEqual({ api_key: "fish-key" });
     expect(c.youtube.es).toEqual({ client_id: "yt-id", client_secret: "yt-sec", refresh_token: "yt-ref" });
     expect(c.youtube.en).toEqual({ client_id: "yt-en-id", client_secret: "yt-en.sec", refresh_token: "yt-en-ref" });
     expect(c.zernio.es).toEqual({ api_key: "zernio.key", account_id: "acc-es" });

@@ -13,7 +13,7 @@
 //      queda marcado (used_at) y no vale una segunda vez.
 //   3. Con esa sesión, el cerebro llama a GET /api/bridge/credentials
 //      y recibe las credenciales descifradas de ESE tenant (y solo
-//      de ese tenant): Twitch, Gemini, YouTube OAuth, Zernio, Meta.
+//      de ese tenant): Twitch, Gemini, Fish, YouTube OAuth, Zernio, Meta.
 //      Si una credencial falta en el panel (p. ej. kaez no tiene
 //      cuenta Twitch), viene null y el cerebro sigue con el
 //      degradado visible de siempre: la solución es añadirla EN EL
@@ -110,6 +110,9 @@ export async function redeemBrainToken(db: D1Database, token: string, expectedTe
 // Formato guardado (api_accounts, columnas *_enc, AES-GCM por tenant):
 // - twitch:  credential_enc = client_secret; extra_enc = {"client_id"}.
 // - gemini:  credential_enc = API key.
+// - fish:    credential_enc = API key de Fish Audio (voz
+//   Nandez/Adrian de «sabías que»; la materializa el cerebro
+//   como FISH_API_KEY, ver panel_credentials.py).
 // - youtube: extra_enc = {"client_id","client_secret","refresh_token"}
 //   (o la credencial misma como JSON del token, como en verify.ts).
 // - tiktok vía Zernio: credential_enc = Zernio API key;
@@ -133,6 +136,7 @@ export interface ZernioCreds {
 export interface BrainCredentials {
   twitch: { client_id: string; client_secret: string } | null;
   gemini: { api_key: string } | null;
+  fish: { api_key: string } | null;
   youtube: { es: YoutubeOAuth | null; en: YoutubeOAuth | null };
   zernio: { es: ZernioCreds | null; en: ZernioCreds | null };
   tiktok_direct: { es: { access_token: string } | null; en: { access_token: string } | null };
@@ -175,6 +179,7 @@ export async function resolveBrainCredentials(env: Env, tenant: Tenant): Promise
   const out: BrainCredentials = {
     twitch: null,
     gemini: null,
+    fish: null,
     youtube: { es: null, en: null },
     zernio: { es: null, en: null },
     tiktok_direct: { es: null, en: null },
@@ -196,6 +201,8 @@ export async function resolveBrainCredentials(env: Env, tenant: Tenant): Promise
       if (clientId && credential) out.twitch = { client_id: clientId, client_secret: credential };
     } else if (row.platform === "gemini") {
       if (credential) out.gemini = { api_key: credential };
+    } else if (row.platform === "fish") {
+      if (credential) out.fish = { api_key: credential };
     } else if (row.platform === "youtube") {
       // YouTube vale con extra solo (los tres campos OAuth) o con
       // el JSON del token en la credencial; youtubeFrom decide.

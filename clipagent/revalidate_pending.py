@@ -79,7 +79,12 @@ def _seo_scores(clip):
 
 def _missing_seo_platforms(clip):
     scores = _seo_scores(clip)
-    return [p for p in PLATFORMS if p not in scores]
+    # EN solo publica TikTok+YouTube: exigir SEO IG/FB retenía
+    # clips EN para siempre (auditoría 2026-12-04).
+    platforms = (["youtube_shorts", "tiktok"]
+                 if str(clip.get("language") or "es").lower() == "en"
+                 else PLATFORMS)
+    return [p for p in platforms if p not in scores]
 
 
 def _gate_decision(clip):
@@ -99,9 +104,13 @@ def _has_hard_gate_v2(clip):
     gate = _viral(clip).get("quality_gate") or {}
     if not isinstance(gate, dict):
         return False
+    # Espejo del gate: presente-pero-falso NO es verificado.
+    # Antes un caption_verificado=false salía de _needs_work
+    # para siempre y el Worker lo retenía invisible.
     return ((gate.get("gate_version") or 0) >= 2
-            and gate.get("contenido_principal") is not None
-            and gate.get("caption_verificado") is not None)
+            and gate.get("contenido_principal") == "gameplay"
+            and gate.get("gameplay_verificado") is True
+            and gate.get("caption_verificado") is True)
 
 
 def _needs_work(clip):
@@ -117,6 +126,10 @@ def _needs_work(clip):
         return True
     if _is_sabias_que(clip):
         return False
+    gate = _viral(clip).get("quality_gate") or {}
+    if (isinstance(gate, dict) and (gate.get("gate_version") or 0) >= 2
+            and gate.get("decision") == "rechazado"):
+        return False  # rechazado v2: cerrado con motivo
     return not _has_hard_gate_v2(clip)
 
 
@@ -357,7 +370,7 @@ def run(bridge, cfg=None, limit=MAX_CLIPS_PER_RUN, workdir=None,
                     f"clip {clip_id}: validación falló ({motivo})")
         summary["revisados"] += 1
         summary["clips"].append(detail)
-        if not dry_run:
+        if not dry_run and detail.get("veredicto") != "error":
             try:
                 bridge.tracking_step(
                     clip_id, STEP_REVALIDADO,

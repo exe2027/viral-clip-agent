@@ -1,4 +1,6 @@
-from clipagent.sabias_que_gen import needed_languages, pick_topic, run_piggyback
+from clipagent.sabias_que_gen import (FACT_BANK, VOICES, needed_counts,
+                                      needed_languages, pick_topic,
+                                      run_piggyback)
 
 
 def health(lang="en", projected=0, publishable=0, scheduled=0, bloqueo=None):
@@ -13,8 +15,10 @@ def test_en_bajo_piso_sin_material_necesita_generacion():
 
 
 def test_con_cola_o_programados_no_genera():
-    assert needed_languages(health(publishable=2)) == []
-    assert needed_languages(health(scheduled=3)) == []
+    # Cola/programados que cubren el piso: nada que generar.
+    # (Con publishable=2 y projected=0 falta 1: ver needed_counts.)
+    assert needed_languages(health(publishable=3)) == []
+    assert needed_languages(health(scheduled=3, projected=3)) == []
     assert needed_languages(health(projected=3)) == []
 
 
@@ -30,9 +34,41 @@ def test_borrador_en_se_elige_primero():
     assert topic["draft_id"] == 7
 
 
+def test_banco_completo_con_fuente_y_guion_es_en():
+    # 2026-12-04: banco con fuente real y guion ES+EN en los 5
+    # temas; pick_topic ya no devuelve None sin borrador.
+    assert len(FACT_BANK) == 5
+    for fact in FACT_BANK:
+        assert fact["fuente_url"].startswith("https://")
+        assert fact["script"]["es"].strip()
+        assert fact["script"]["en"].strip()
+        assert fact["seo_title"]["es"].strip()
+        assert fact["seo_title"]["en"].strip()
+    assert pick_topic("en", [], []) is not None
+    assert pick_topic("es", [], []) is not None
+    assert VOICES["es"] and VOICES["en"]
+
+
 def test_sin_tema_honesto_no_inventa():
-    # Banco sin fuente_url: sin B-roll real no se genera.
-    assert pick_topic("en", [], []) is None
+    # Todos los temas/fuentes usados: no inventa otro.
+    temas = [f["tema"] for f in FACT_BANK]
+    fuentes = [f["fuente_url"] for f in FACT_BANK]
+    assert pick_topic("en", temas, [], fuentes) is None
+    # Repetir fuente tampoco vale aunque el tema sea nuevo.
+    assert pick_topic("es", [], [], fuentes) is None
+
+
+def test_needed_counts_cubre_el_piso_con_tope():
+    assert needed_counts(health(projected=0)) == {"en": 3}
+    assert needed_counts(health(projected=2)) == {"en": 1}
+    # Cola publicable cuenta para el piso (projected no la trae).
+    assert needed_counts(health(projected=0, publishable=2)) == {"en": 1}
+    assert needed_counts(health(projected=0, publishable=3)) == {}
+    assert needed_counts(health(projected=3, scheduled=2)) == {}
+    # Varios canales mismo idioma: mayor faltante, no suma.
+    h = health(projected=0)
+    h["channels"].append(dict(h["channels"][0]))
+    assert needed_counts(h) == {"en": 3}
 
 
 def test_piggyback_sin_necesidad_no_toca_nada():

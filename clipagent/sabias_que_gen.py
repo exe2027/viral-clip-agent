@@ -11,14 +11,16 @@ sesión del panel. Este módulo es el auto-destrabe de material:
 - Lee GET /api/publish-health con la sesión del cerebro
   (brain token, sin login manual). Si una cola «sabías que»
   (ES o EN) va a cerrar bajo el piso 3 y no hay cola publicable
-  ni programados que lo salven, genera UN vídeo de ese idioma.
+  ni programados que lo salven, genera los que faltan
+  (floor - projected - cola publicable, tope 3 por idioma).
 - Fuente de temas, en orden: borradores del descubridor en el
   panel (fuente_url + guion) y el banco verificado de abajo
   (temas ya verificados plano por plano en v7-v10; ES con
   Nandez, EN con Adrian). Nunca inventa un dato: sin tema
   verificado disponible, no genera y lo dice.
 - Render: B-roll real de la fuente (yt-dlp, tramo indicado),
-  voz Fish Audio (FISH_API_KEY en el entorno del runner;
+  voz Fish Audio (FISH_API_KEY materializada del panel
+  por panel_credentials;
   Adrian EN / Nandez ES), banner y subtítulos bajo el gameplay
   con la plantilla Rubius (clipagent.rubius).
 - Registra en el panel por la API del cerebro: crea la fila,
@@ -33,68 +35,111 @@ import os
 import subprocess
 import tempfile
 
-VOICES = {"en": "bf322df2096a46f18c579d0baa36f41d",  # Adrian (Fish)
-          "es": os.environ.get("AVC_NANDEZ_VOICE_ID", "")}
+VOICES = {"en": os.environ.get("AVC_ADRIAN_VOICE_ID",
+                               "bf322df2096a46f18c579d0baa36f41d"),
+          "es": os.environ.get("AVC_NANDEZ_VOICE_ID",
+                               "61a2c5ebcd1840dcbb7d54a7b3166cda")}
+# Tope por idioma y corrida: el piso es 3; generar más de 3 de
+# golpe no ayuda a cerrar el día y quema temas del banco.
+MAX_PER_LANG = 3
 FISH_TTS_URL = "https://api.fish.audio/v1/tts"
 
-# Banco verificado (v7-v10, verificación plano por plano en
-# ejemplo-livogg). fuente_url vacía = el B-roll lo aporta el
-# borrador del descubridor; sin URL no se genera ese tema.
+# Banco verificado (v5-v9, verificación plano por plano en
+# ejemplo-livogg; fuentes reales comprobadas 2026-12-04).
 FACT_BANK = [
     {"tema": "Granero rojo dinero infinito", "tipo": "bug_glitch",
-     "fuente_url": "", "start_sec": 0, "duration_s": 40,
+     "fuente_url": "https://www.youtube.com/watch?v=ZIoKBsVzYHc",
+     "start_sec": 0, "duration_s": 40,
      "banner": {"en": "INFINITE MONEY RED BARN", "es": "DINERO INFINITO GRANERO ROJO"},
      "script": {"en": "There's a red barn in GTA 6 that pays you every time you come back. East of Hamlet, north of Key Lento, the Apollo Aggregates warehouse. Empty the office, crack the safe, and two bags are worth about eighty-six hundred dollars according to the guides. Save, reload, return, and the loot is back again. Brian's Lockup buys for seventy-eight hundred. Rockstar could patch it any day.",
-                "es": ""},
-     "seo_title": {"en": "GTA 6 Red Barn Money Glitch: The Loot Keeps Coming Back", "es": ""}},
+                "es": "Hay un granero rojo en GTA 6 que te paga cada vez que vuelves. Está al este de Hamlet, al norte de Key Lento: el almacén Apollo Aggregates. Vacías la oficina, abres la caja fuerte y dos bolsas valen unos ocho mil seiscientos dólares, según las guías. Guardas, cargas la partida y el botín está otra vez. El Lockup de Brian paga siete mil ochocientos. Rockstar lo puede parchear cualquier día."},
+     "seo_title": {"en": "GTA 6 Red Barn Money Glitch: The Loot Keeps Coming Back",
+                   "es": "Glitch de dinero del granero rojo en GTA 6: el botín siempre vuelve"}},
     {"tema": "Skunk Ape Bigfoot", "tipo": "easter_egg",
-     "fuente_url": "", "start_sec": 0, "duration_s": 40,
+     "fuente_url": "https://www.instagram.com/reel/DgOV_rXE0zG/",
+     "start_sec": 0, "duration_s": 40,
      "banner": {"en": "BIGFOOT IN GTA 6", "es": "BIGFOOT EN GTA 6"},
      "script": {"en": "Bigfoot exists in GTA 6. They call it the Skunk Ape, and it lives in the Grassrivers swamps, south of Lake Cottonmouth. An effigy of sticks and mud knocks you out, and all you see are two giant hairy feet above you. You wake up by your sunken truck. The game won't even show its face.",
-                "es": ""},
-     "seo_title": {"en": "Bigfoot in GTA 6: The Skunk Ape Only Shows Its Feet", "es": ""}},
+                "es": "Bigfoot existe en GTA 6. Lo llaman el Skunk Ape, y vive en los pantanos de Grassrivers, al sur del lago Cottonmouth. Una efigie de palos y barro te deja sin sentido, y solo ves dos pies peludos gigantes sobre ti. Despiertas junto a tu camioneta hundida. El juego ni siquiera te deja verle la cara."},
+     "seo_title": {"en": "Bigfoot in GTA 6: The Skunk Ape Only Shows Its Feet",
+                   "es": "Bigfoot en GTA 6: el Skunk Ape solo enseña los pies"}},
     {"tema": "Sombrero Arthur Morgan", "tipo": "easter_egg",
-     "fuente_url": "", "start_sec": 0, "duration_s": 40,
+     "fuente_url": "https://www.youtube.com/watch?v=qigLInQw_nQ",
+     "start_sec": 0, "duration_s": 40,
      "banner": {"en": "ARTHUR MORGAN'S HAT", "es": "EL SOMBRERO DE ARTHUR"},
      "script": {"en": "Look: GTA 6 sells Arthur Morgan's hat. A garage sale in Port Gellhorn sells a Genuine Cowboy Hat for five dollars, with the same knotted rope band as Arthur Morgan's hat. Lucia can wear it too, for thirty-five. Rockstar never officially confirmed it, but the knot doesn't lie. What do you think?",
-                "es": ""},
-     "seo_title": {"en": "Arthur Morgan's Hat Is for Sale in GTA 6 for $5", "es": ""}},
+                "es": "Mira esto: en GTA 6 venden el sombrero de Arthur Morgan. En una venta de garaje de Port Gellhorn, el Genuine Cowboy Hat cuesta cinco dólares, con la misma cuerda anudada del sombrero de Arthur. Lucía también lo lleva, por treinta y cinco. Rockstar nunca lo confirmó oficialmente, pero el nudo no miente. ¿Tú qué crees?"},
+     "seo_title": {"en": "Arthur Morgan's Hat Is for Sale in GTA 6 for $5",
+                   "es": "El sombrero de Arthur Morgan se vende en GTA 6 por 5 dólares"}},
+    {"tema": "Coche volador bug de físicas", "tipo": "bug_glitch",
+     "fuente_url": "https://www.instagram.com/reel/DgQAblyMbhO/",
+     "start_sec": 0, "duration_s": 32,
+     "banner": {"en": "THE FLYING CAR", "es": "EL COCHE QUE VOLÓ"},
+     "script": {"en": "Look at this car. Parked, normal, on the street. He walks up to the door and the car shoots straight up. No ramp, no explosion. It rises, flips and lands upside down, and the driver just walks away. A launch-day physics bug that went viral in hours.",
+                "es": "Mira este coche. Está aparcado, normal, en la calle. Se acerca a la puerta y el coche sale disparado hacia arriba. Sin rampa, sin explosión: sube, gira y cae boca abajo. Y el conductor se va caminando, como si nada. Un bug de físicas del día del lanzamiento, que se hizo viral en horas."},
+     "seo_title": {"en": "The GTA 6 Car That Flew Away on Its Own",
+                   "es": "El coche de GTA 6 que salió volando solo"}},
+    {"tema": "Parche 1.003 más de 100 cambios", "tipo": "dato_curioso",
+     "fuente_url": "https://www.instagram.com/reel/DgXhDhazPHY/",
+     "start_sec": 0, "duration_s": 45,
+     "banner": {"en": "PATCH 1.003: 100+ FIXES", "es": "PARCHE 1.003: +100 ARREGLOS"},
+     "script": {"en": "New GTA 6 update, with over a hundred changes, and some are really weird. No new missions, cars or modes: all fixes. It removes story blockers, crashes, black screens and stuck weather. And the weirdest ones: people in kayaks fleeing at full speed, fish floating above the water, and your character sweaty forever. Which one happened to you?",
+                "es": "Nueva actualización de GTA 6, con más de cien cambios, y algunos son rarísimos. Ni misiones, ni coches, ni modos nuevos: todos son arreglos. Quita bloqueos de la historia, cuelgues, pantallas en negro y el clima atascado. Y los más raros: gente en kayak huyendo a toda velocidad, peces flotando sobre el agua y tu personaje sudado para siempre. ¿Cuál te ha pasado a ti?"},
+     "seo_title": {"en": "GTA 6 Patch 1.003: Over 100 Fixes, Some Really Weird",
+                   "es": "Parche 1.003 de GTA 6: más de 100 arreglos, algunos rarísimos"}},
 ]
 
 
-def needed_languages(health):
-    """Idiomas cuya cola «sabías que» cierra bajo el piso sin
-    cola publicable ni programados. Puro, testeable."""
-    out = []
+def needed_counts(health):
+    """Cuántos «sabías que» faltan por idioma para cerrar en el
+    piso: floor - projected - cola publicable (projected ya
+    cuenta publicados + programados; ver publish-health.ts).
+    Varios canales del mismo idioma comparten vídeo: manda el
+    mayor faltante, no la suma. Tope MAX_PER_LANG por corrida.
+    Puro, testeable."""
+    out = {}
     for ch in (health or {}).get("channels") or []:
         q = ((ch.get("queues") or {}).get("sabias_que") or {})
         if ch.get("bloqueo"):
             continue
-        if (q.get("projected", 0) < q.get("floor", 3)
-                and q.get("publishable_queue", 0) == 0
-                and q.get("scheduled_jobs", 0) == 0):
-            lang = ch.get("language") or "es"
-            if lang not in out:
-                out.append(lang)
+        missing = (q.get("floor", 3) - q.get("projected", 0)
+                   - q.get("publishable_queue", 0))
+        if missing <= 0:
+            continue
+        lang = ch.get("language") or "es"
+        out[lang] = max(out.get(lang, 0), min(missing, MAX_PER_LANG))
     return out
 
 
-def pick_topic(lang, existing_temas, drafts):
+def needed_languages(health):
+    """Idiomas con faltante (compatibilidad)."""
+    return list(needed_counts(health))
+
+
+def pick_topic(lang, existing_temas, drafts, existing_fuentes=None):
     """Borrador del panel primero; luego banco verificado con
-    guion en el idioma y fuente. None si no hay tema honesto."""
+    guion en el idioma y fuente. Nunca repite tema ni fuente ya
+    usados (existing_* = filas del panel en ese idioma que ya
+    no son borrador + lo generado en esta corrida). None si no
+    hay tema honesto."""
+    done = {str(t).strip().lower() for t in existing_temas or [] if t}
+    used_src = {str(u).strip() for u in existing_fuentes or [] if u}
     for d in drafts or []:
         if (d.get("idioma") or "es") == lang and d.get("fuente_url") \
                 and (d.get("guion") or "").strip() \
-                and d.get("estado") in (None, "borrador"):
+                and d.get("estado") in (None, "borrador") \
+                and str(d.get("tema") or "").strip().lower() not in done \
+                and d["fuente_url"] not in used_src:
             return {"tema": d.get("tema") or "", "tipo": d.get("tipo") or "dato_curioso",
                     "fuente_url": d["fuente_url"], "start_sec": 0,
                     "duration_s": 40, "banner": {lang: (d.get("tema") or "")[:40]},
                     "script": {lang: d["guion"]},
                     "seo_title": {lang: d.get("seo_title") or d.get("tema") or ""},
                     "draft_id": d.get("id")}
-    done = {str(t).lower() for t in existing_temas or []}
     for fact in FACT_BANK:
         if fact["tema"].lower() in done:
+            continue
+        if fact["fuente_url"] in used_src:
             continue
         if not (fact["script"].get(lang) or "").strip():
             continue
@@ -116,7 +161,7 @@ def _fish_tts(text, lang, out_mp3):
     req = urllib.request.Request(
         FISH_TTS_URL,
         data=json.dumps({"text": text, "reference_id": voice,
-                         "format": "mp3"}).encode(),
+                         "format": "mp3", "language": lang}).encode(),
         headers={"Authorization": f"Bearer {key}",
                  "Content-Type": "application/json", "model": "s2.1-pro-free"})
     with urllib.request.urlopen(req, timeout=120) as r:
@@ -174,7 +219,10 @@ def generate_one(bridge, lang, topic, workdir):
 
 
 def run_piggyback(bridge=None):
-    """Entrada piggyback. Nunca levanta; devuelve resumen."""
+    """Entrada piggyback. Nunca levanta; devuelve resumen.
+    Genera por idioma los que faltan para el piso (tope
+    MAX_PER_LANG), sin repetir tema ni fuente; un fallo en un
+    tema no frena los demás."""
     if os.environ.get("AVC_SABIAS_GEN_PIGGYBACK") == "0":
         return {"skipped": "opt-out"}
     try:
@@ -184,19 +232,37 @@ def run_piggyback(bridge=None):
             if bridge is None:
                 return {"skipped": "sin sesión del cerebro"}
         health = bridge.publish_health()
-        langs = needed_languages(health)
-        if not langs:
+        counts = needed_counts(health)
+        if not counts:
             return {"needed": []}
-        drafts = bridge.list_sabias_que()
-        existing = [d.get("tema") for d in drafts or []]
+        drafts = bridge.list_sabias_que() or []
         results = {}
-        for lang in langs:
-            topic = pick_topic(lang, existing, drafts)
-            if topic is None:
-                results[lang] = "sin tema verificado con B-roll disponible"
-                continue
-            with tempfile.TemporaryDirectory() as td:
-                results[lang] = {"sabias_que_id": generate_one(bridge, lang, topic, td)}
-        return {"needed": langs, "results": results}
+        for lang, count in counts.items():
+            # Lo ya hecho en ESTE idioma (no borradores): el mismo
+            # tema en el otro idioma es otra cola y sí vale.
+            done_rows = [d for d in drafts
+                         if (d.get("idioma") or "es") == lang
+                         and d.get("estado") not in (None, "borrador")]
+            existing = [d.get("tema") for d in done_rows]
+            fuentes = [d.get("fuente_url") for d in done_rows]
+            made = []
+            for _ in range(count):
+                topic = pick_topic(lang, existing, drafts, fuentes)
+                if topic is None:
+                    made.append("sin tema verificado con B-roll disponible")
+                    break
+                # Marcar antes de generar: ni el fallo repite tema.
+                existing.append(topic["tema"])
+                fuentes.append(topic["fuente_url"])
+                try:
+                    with tempfile.TemporaryDirectory() as td:
+                        made.append({"tema": topic["tema"],
+                                     "sabias_que_id": generate_one(
+                                         bridge, lang, topic, td)})
+                except Exception as exc:  # noqa: BLE001
+                    made.append({"tema": topic["tema"], "error": str(exc)})
+            results[lang] = made
+        return {"needed": list(counts), "counts": counts,
+                "results": results}
     except Exception as exc:  # noqa: BLE001 - piggyback nunca tumba
         return {"error": str(exc)}

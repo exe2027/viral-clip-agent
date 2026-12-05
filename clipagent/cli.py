@@ -3,6 +3,7 @@ Fase 5 lo completa con start/stop/status/add/queue/worker/watch/
 publish). Uso: python -m clipagent <comando> [opciones].
 """
 import argparse
+import json
 import os
 import sys
 
@@ -452,6 +453,17 @@ def main(argv=None):
         if args.out_dir:
             kwargs["out_root"] = args.out_dir
         _n, _summary = run_vod_fallback(**kwargs)
+        # Generación «sabías que» también en la ruta live/VOD
+        # (2026-12-04): cada corrida genera si falta material
+        # para el piso, sin esperar al worker diario de las
+        # 09:00. Nunca cambia el resultado del vod-fallback.
+        if not args.dry_run:
+            try:
+                from .sabias_que_gen import run_piggyback as _gen
+                print("sabías que gen (piggyback): "
+                      + json.dumps(_gen(), ensure_ascii=False))
+            except Exception as exc:  # noqa: BLE001
+                print(f"sabías que gen (piggyback) falló: {exc}")
         return 0
     if args.command == "live-replay":
         from .jobs import StepJobs

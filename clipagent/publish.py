@@ -1005,6 +1005,8 @@ def _rest_weekday(platform, day_iso):
 
 
 def _is_rest_day(platform, day_iso):
+    if REST_DAY_PER_WEEK <= 0:
+        return False  # regla vigente: publicar todos los días
     from datetime import date as _date
     return _date.fromisoformat(day_iso).weekday() == _rest_weekday(
         platform, day_iso)

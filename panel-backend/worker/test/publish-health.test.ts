@@ -80,8 +80,8 @@ class FakeD1 {
       }];
     }
     if (up.startsWith("SELECT PLATFORM, LANGUAGE, KIND,")) {
-      // jobAggregates: params [desde24h, desde24h, tenant]
-      const [from, , tenant] = params as [number, number, string];
+      // jobAggregates: params [hasta24h, desde24h, desde24h, tenant]
+      const [until, from, , tenant] = params as [number, number, number, string];
       const groups = new Map<string, Row[]>();
       for (const r of this.tables.jobs) {
         if (r.tenant_id !== tenant) continue;
@@ -103,7 +103,8 @@ class FakeD1 {
           kind: rows[0].kind,
           last_posted_at: posted.length ? Math.max(...posted.map((r) => Number(r.updated_at))) : null,
           scheduled_jobs: rows.filter((r) =>
-            ["scheduled", "processing", "awaiting_captcha"].includes(String(r.state))).length,
+            ["processing", "awaiting_captcha"].includes(String(r.state)) ||
+            (r.state === "scheduled" && (r.next_run_at == null || Number(r.next_run_at) <= until))).length,
           failed_jobs_24h: failed.length,
           last_error: withError[0]?.last_error ?? null,
         };

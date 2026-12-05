@@ -3010,8 +3010,8 @@ async function handleFetch(req: Request, env: Env, _ctx: ExecutionContext): Prom
     if (path === "/api/onboarding/credentials" && method === "POST") {
       const body = await readJson(req);
       const platform = typeof body.platform === "string" ? body.platform.trim().toLowerCase() : "";
-      if (platform !== "twitch" && platform !== "gemini") {
-        return err("platform inválida: usa twitch o gemini (YouTube/Meta van por OAuth, TikTok por Zernio).", 400);
+      if (platform !== "twitch" && platform !== "gemini" && platform !== "fish") {
+        return err("platform inválida: usa twitch, gemini o fish (YouTube/Meta van por OAuth, TikTok por Zernio).", 400);
       }
       const credential = typeof body.credential === "string" ? body.credential.trim() : "";
       if (!credential) return err("Falta la credencial.", 400);
@@ -3025,7 +3025,7 @@ async function handleFetch(req: Request, env: Env, _ctx: ExecutionContext): Prom
         if (!clientId) return err("Falta el Client ID de Twitch: pégalo en el campo Client ID (va en Extra).", 400);
         extraObj = { client_id: clientId };
       }
-      const label = platform === "twitch" ? "Twitch" : "Gemini";
+      const label = platform === "twitch" ? "Twitch" : platform === "fish" ? "Fish Audio" : "Gemini";
       const saved = await upsertAccountCredential(env, tenant, platform, label, credential, extraObj);
       return json({ ok: true, account: saved });
     }
@@ -3944,14 +3944,14 @@ async function handleFetch(req: Request, env: Env, _ctx: ExecutionContext): Prom
       // como Twitch (solo pegado, sin OAuth) y ya existe como fila en
       // api_accounts vía onboarding. Allowlist ÚNICA: el front
       // (API_PROVIDERS en app.js) ofrece exactamente estos mismos 5.
-      const API_PLATFORMS = ["youtube", "tiktok", "meta", "twitch", "gemini"];
+      const API_PLATFORMS = ["youtube", "tiktok", "meta", "twitch", "gemini", "fish"];
       if (!API_PLATFORMS.includes(platform)) {
-        return err("Plataforma inválida: usa youtube, tiktok, meta, twitch o gemini (Meta cubre Instagram y Facebook).", 400);
+        return err("Plataforma inválida: usa youtube, tiktok, meta, twitch, gemini o fish (Meta cubre Instagram y Facebook).", 400);
       }
       const language = body.language === undefined ? "es" : typeof body.language === "string" ? body.language.trim().toLowerCase() : "";
       if (!["es", "en"].includes(language)) return err("Idioma inválido: usa es o en.", 400);
       const label = body.label === undefined || body.label === ""
-        ? { youtube: "YouTube", tiktok: "TikTok", meta: "Meta", twitch: "Twitch", gemini: "Gemini" }[platform] as string
+        ? { youtube: "YouTube", tiktok: "TikTok", meta: "Meta", twitch: "Twitch", gemini: "Gemini", fish: "Fish Audio" }[platform] as string
         : typeof body.label === "string"
           ? body.label.trim()
           : null;

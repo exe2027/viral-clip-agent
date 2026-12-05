@@ -244,6 +244,16 @@ export async function verifyCredential(platform: string, credential: string, ext
       }
       return { ok: false, message: "Gemini no respondió a la verificación. Espera un minuto y vuelve a intentarlo.", transient: isTransientStatus(r.status) };
     }
+    if (platform === "fish") {
+      // Fish Audio: credential = API key. GET /model con Bearer:
+      // 200 = la key vale (docs.fish.audio, List Models).
+      const r = await httpJson("GET", "https://api.fish.audio/model?page_size=1", { Authorization: `Bearer ${cred}` });
+      if (r.status === 200) return { ok: true, message: "Fish Audio aceptó la API key." };
+      if (r.status === 401 || r.status === 403) {
+        return { ok: false, message: "Fish Audio rechazó la API key. Revisa que la copiaste de fish.audio." };
+      }
+      return { ok: false, message: "Fish Audio no respondió a la verificación. Espera un minuto y vuelve a intentarlo.", transient: isTransientStatus(r.status) };
+    }
     // Meta (instagram / facebook / meta): Graph API /me con el token.
     // OJO (2026-11-18): /me solo prueba el token de la Página, NO la
     // cuenta de Instagram. El clip 13 falló al publicar con el token

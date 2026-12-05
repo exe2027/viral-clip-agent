@@ -93,6 +93,9 @@ export interface ChannelHealth {
 }
 
 export interface PublishHealth {
+  /** true si alguna consulta D1 falló: los ceros son DESCONOCIDO,
+   *  no «sin material» (auditoría 2026-12-04). */
+  degraded: boolean;
   tenant: Tenant;
   checked_at_ms: number;
   window_hours: 24;
@@ -133,12 +136,12 @@ function agoLabel(ms: number): string {
 /** Jobs por canal+cola en UNA consulta agregada: última
  *  publicación (sin ventana: «hace cuánto» puede ser días),
  *  programados/en curso, fallidos de 24 h y último error. */
-async function jobAggregates(db: D1Database, tenant: Tenant, nowMs: number): Promise<Map<string, JobAggRow>> {
+async function jobAggregates(db: D1Database, tenant: Tenant, nowMs: number, degraded: { value: boolean }): Promise<Map<string, JobAggRow>> {
   const rows = await db
     .prepare(
       "SELECT platform, language, kind, " +
         "MAX(CASE WHEN state = 'posted' THEN updated_at END) AS last_posted_at, " +
-        "SUM(CASE WHEN state IN ('scheduled','processing','awaiting_captcha') THEN 1 ELSE 0 END) AS scheduled_jobs, " +
+        "SUM(CASE WHEN state IN ('processing','awaiting_captcha') OR (state = 'scheduled' AND (next_run_at IS NULL OR next_run_at <= ?)) THEN 1 ELSE 0 END) AS scheduled_jobs, " +
         "SUM(CASE WHEN state IN ('failed','draft') AND updated_at > ? THEN 1 ELSE 0 END) AS failed_jobs_24h, " +
         "(SELECT last_error FROM jobs j2 WHERE j2.tenant_id = jobs.tenant_id AND j2.platform = jobs.platform " +
         "AND j2.language = jobs.language AND j2.kind = jobs.kind AND j2.state IN ('failed','draft') " +
@@ -147,9 +150,9 @@ async function jobAggregates(db: D1Database, tenant: Tenant, nowMs: number): Pro
         "FROM jobs WHERE tenant_id = ? AND kind IN ('publish','publish_sabias_que') " +
         "GROUP BY platform, language, kind",
     )
-    .bind(nowMs - 24 * 3600 * 1000, nowMs - 24 * 3600 * 1000, tenant)
+    .bind(nowMs + 24 * 3600 * 1000, nowMs - 24 * 3600 * 1000, nowMs - 24 * 3600 * 1000, tenant)
     .all<JobAggRow>()
-    .catch(() => ({ results: [] as JobAggRow[] }));
+    .catch(() => { degraded.value = true; return { results: [] as JobAggRow[] }; });
   const out = new Map<string, JobAggRow>();
   for (const r of rows.results ?? []) {
     out.set(`${r.platform}|${r.language === "en" ? "en" : "es"}|${r.kind}`, r);
@@ -175,6 +178,7 @@ async function publishableClipsByChannel(
   channels: ChannelCounter[],
   settings: Record<string, unknown>,
   nowMs: number,
+  degraded: { value: boolean },
 ): Promise<Map<string, number>> {
   const out = new Map<string, number>();
   const languages = [...new Set(channels.map((c) => c.language))];
@@ -189,7 +193,7 @@ async function publishableClipsByChannel(
       )
       .bind(tenant, language, CLIP_CANDIDATE_LIMIT)
       .all<ClipCandidate>()
-      .catch(() => ({ results: [] as ClipCandidate[] }));
+      .catch(() => { degraded.value = true; return { results: [] as ClipCandidate[] }; });
     const candidates = rows.results ?? [];
     if (candidates.length === 0) continue;
     // Clips que ya tienen job publicado/programado en algún canal:
@@ -202,7 +206,7 @@ async function publishableClipsByChannel(
       )
       .bind(tenant, language)
       .all<{ clip_id: number; platform: string }>()
-      .catch(() => ({ results: [] as Array<{ clip_id: number; platform: string }> }));
+      .catch(() => { degraded.value = true; return { results: [] as Array<{ clip_id: number; platform: string }> }; });
     const busySet = new Set((busy.results ?? []).map((r) => `${r.clip_id}|${r.platform}`));
     for (const ch of channels.filter((c) => c.language === language)) {
       let n = 0;
@@ -242,6 +246,7 @@ async function publishableSabiasQueByChannel(
   tenant: Tenant,
   channels: ChannelCounter[],
   settings: Record<string, unknown>,
+  degraded: { value: boolean },
 ): Promise<Map<string, number>> {
   const out = new Map<string, number>();
   const minSeo = effectiveSettings(settings).sabias_que_min_seo;
@@ -252,7 +257,7 @@ async function publishableSabiasQueByChannel(
     )
     .bind(tenant, CLIP_CANDIDATE_LIMIT)
     .all<{ id: number; idioma: string; platforms: string; seo_score: number | null }>()
-    .catch(() => ({ results: [] as Array<{ id: number; idioma: string; platforms: string; seo_score: number | null }> }));
+    .catch(() => { degraded.value = true; return { results: [] as Array<{ id: number; idioma: string; platforms: string; seo_score: number | null }> }; });
   const ready = (rows.results ?? []).filter(
     (r) => r.seo_score === null || r.seo_score === undefined || r.seo_score >= minSeo,
   );
@@ -264,7 +269,7 @@ async function publishableSabiasQueByChannel(
     )
     .bind(tenant)
     .all<{ sabias_que_id: number; platform: string }>()
-    .catch(() => ({ results: [] as Array<{ sabias_que_id: number; platform: string }> }));
+    .catch(() => { degraded.value = true; return { results: [] as Array<{ sabias_que_id: number; platform: string }> }; });
   const busySet = new Set((busy.results ?? []).map((r) => `${r.sabias_que_id}|${r.platform}`));
   for (const ch of channels) {
     let n = 0;
@@ -324,10 +329,11 @@ export async function computePublishHealth(
 ): Promise<PublishHealth> {
   const counters = await computeDailyCounters(db, tenant, nowMs);
   const settings = await getSettings(db, tenant).catch(() => ({} as Record<string, unknown>));
+  const degraded = { value: false };
   const [aggs, clipQueue, sqQueue] = await Promise.all([
-    jobAggregates(db, tenant, nowMs),
-    publishableClipsByChannel(db, tenant, counters.channels, settings, nowMs),
-    publishableSabiasQueByChannel(db, tenant, counters.channels, settings),
+    jobAggregates(db, tenant, nowMs, degraded),
+    publishableClipsByChannel(db, tenant, counters.channels, settings, nowMs, degraded),
+    publishableSabiasQueByChannel(db, tenant, counters.channels, settings, degraded),
   ]);
 
   const channels: ChannelHealth[] = [];
@@ -427,11 +433,12 @@ export async function computePublishHealth(
   }
 
   return {
+    degraded: degraded.value,
     tenant,
     checked_at_ms: nowMs,
     window_hours: 24,
     channels,
-    alerts: allAlerts,
+    alerts: degraded.value ? ["Verificador degradado: una consulta a la base falló; los ceros de esta corrida son desconocido, no «sin material»", ...allAlerts] : allAlerts,
     summary: {
       channels: channels.length,
       ok: channels.filter((c) => c.status === "ok").length,

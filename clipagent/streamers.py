@@ -201,18 +201,27 @@ def load_streamers(path=None, base_dir=None, bridge=None):
                         entry["platform"])
                 if key in have or not entry.get("channel_url"):
                     continue
-                created = bridge.create_influencer({
-                    "handle": entry["name"],
-                    "platform": entry["platform"],
-                    "profile_url": entry["channel_url"],
-                    "language": entry["language"],
-                    "permission": True,
-                    "active": True,
-                    "notes": entry.get("notas") or "",
-                    "game": entry.get("game") or "GTA VI",
-                    "permission_date": entry.get("fecha_permiso") or "",
-                    "publish_platforms": entry.get("publish_platforms"),
-                })
+                try:
+                    created = bridge.create_influencer({
+                        "handle": entry["name"],
+                        "platform": entry["platform"],
+                        "profile_url": entry["channel_url"],
+                        "language": entry["language"],
+                        "permission": True,
+                        "active": True,
+                        "notes": entry.get("notas") or "",
+                        "game": entry.get("game") or "GTA VI",
+                        "permission_date": entry.get("fecha_permiso") or "",
+                        "publish_platforms": entry.get("publish_platforms"),
+                    })
+                except Exception as exc:  # un fallo no aborta el resto
+                    try:
+                        bridge.report_event(
+                            "siembra_influencer_fallo",
+                            f"{entry['name']}/{entry['platform']}: {exc}")
+                    except Exception:
+                        pass
+                    continue
                 if isinstance(created, dict) and created:
                     rows = list(rows or []) + [created]
                     have.add(key)
