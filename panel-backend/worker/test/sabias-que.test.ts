@@ -33,6 +33,8 @@ import {
   classifySabiasQueCandidate,
   detectLanguage,
   discoverySettingsFrom,
+  parseYouTubePublicSearch,
+  youtubePublicDiscoveryProvider,
   insertDiscoveryCandidate,
   maybeRunSabiasQueDiscovery,
   runSabiasQueDiscovery,
@@ -757,8 +759,9 @@ describe("descubridor", () => {
     expect(detectLanguage("El coche de GTA 6 vuela con este truco", "en")).toBe("es");
     expect(detectLanguage("GTA 6 flying car glitch", "en")).toBe("en");
   });
-  test("settings del descubridor: desactivado por defecto, intervalo 3 h", () => {
-    expect(discoverySettingsFrom({})).toEqual({ enabled: false, intervalH: 3, lastRun: null });
+  test("settings del descubridor: encendido por defecto, intervalo 3 h", () => {
+    expect(discoverySettingsFrom({})).toEqual({ enabled: true, intervalH: 3, lastRun: null });
+    expect(discoverySettingsFrom({ sabias_que_discovery_enabled: false }).enabled).toBe(false);
     expect(discoverySettingsFrom({ sabias_que_discovery_enabled: true, sabias_que_discovery_interval_h: 1, sabias_que_discovery_last_run: 123 })).toEqual({ enabled: true, intervalH: 1, lastRun: 123 });
   });
   test("dedup por fuente_url: el mismo video no crea dos candidatos", async () => {
@@ -789,9 +792,20 @@ describe("descubridor", () => {
     expect(items.map((i) => i.tipo).sort()).toEqual(["bug_glitch", "easter_egg"]);
     expect(db.tables["jobs"] ?? []).toHaveLength(0);
   });
+  test("búsqueda pública de YouTube: parsea ytInitialData sin clave y deduplica", async () => {
+    const html = '<script>var ytInitialData = {"contents":[{"videoRenderer":{"videoId":"abc123XYZ_-","title":{"runs":[{"text":"GTA 6 glitch del coche"}]}}},{"videoRenderer":{"videoId":"abc123XYZ_-","title":{"runs":[{"text":"dup"}]}}},{"videoRenderer":{"videoId":"def456XYZ_-","title":{"simpleText":"GTA 6 secret bunker"}}}]}</script>';
+    const hits = parseYouTubePublicSearch(html, "es", 5);
+    expect(hits.map((h) => h.url)).toEqual([
+      "https://www.youtube.com/watch?v=abc123XYZ_-",
+      "https://www.youtube.com/watch?v=def456XYZ_-",
+    ]);
+    expect(hits[0]?.provider).toBe("youtube-public");
+    const provider = youtubePublicDiscoveryProvider(async () => new Response(html, { status: 200 }));
+    expect((await provider.search("GTA 6 glitch", "es", 5))?.length).toBe(2);
+  });
   test("maybeRun: desactivado no corre; con throttle no repite antes del intervalo", async () => {
     const db = new FakeD1();
-    seedSettings(db, {});
+    seedSettings(db, { sabias_que_discovery_enabled: false });
     const env = makeEnv(db);
     const off = await maybeRunSabiasQueDiscovery(env, TENANT, FROZEN_MS);
     expect(off.ran).toBe(false);

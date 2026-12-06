@@ -67,12 +67,14 @@ export const DEFAULT_PANEL_SETTINGS = {
   // (sabias_que_auto_publish: false) o por API. Sin verificación
   // aprobada NO se encola nunca, aunque el ajuste esté encendido.
   sabias_que_auto_publish: true,
-  // Descubridor "SABÍAS QUE" (0046, 2026-11-30): búsqueda continua
-  // de temas (cada 3 h por defecto). Por defecto APAGADO: sin
-  // YOUTUBE_API_KEY no hay nada que buscar. NUNCA auto-encola ni
-  // auto-publica: solo mete candidatos en borrador. last_run es la
-  // marca del throttle (la escribe el cron, no el usuario).
-  sabias_que_discovery_enabled: false,
+  // Descubridor "SABÍAS QUE" (0046): búsqueda continua de temas
+  // (cada 3 h por defecto). Por defecto ENCENDIDO desde
+  // 2026-12-06 (búsqueda pública de YouTube, sin clave; antes
+  // apagado y sin YOUTUBE_API_KEY la cola quedó en cero). NUNCA
+  // auto-encola ni auto-publica: solo mete candidatos en
+  // borrador. last_run es la marca del throttle (la escribe el
+  // cron, no el usuario).
+  sabias_que_discovery_enabled: true,
   sabias_que_discovery_interval_h: 3,
   sabias_que_discovery_last_run: null as number | null,
   // Duración de los clips: sin mínimo ni rango prohibido (regla
@@ -310,7 +312,7 @@ export function effectiveSettings(raw: Record<string, unknown>): EffectiveSettin
     // efectivo, un PUT /api/settings las borraría (effectiveSettings
     // es la forma que se guarda) y el descubridor no se podría
     // activar desde Ajustes.
-    sabias_que_discovery_enabled: raw.sabias_que_discovery_enabled === true || raw.sabias_que_discovery_enabled === 1,
+    sabias_que_discovery_enabled: raw.sabias_que_discovery_enabled === false || raw.sabias_que_discovery_enabled === 0 ? false : true,
     sabias_que_discovery_interval_h: clampInt(raw.sabias_que_discovery_interval_h, 3, 1, 24),
     sabias_que_discovery_last_run: typeof raw.sabias_que_discovery_last_run === "number" ? raw.sabias_que_discovery_last_run : null,
     min_duration_s: min_d,

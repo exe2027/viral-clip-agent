@@ -35,9 +35,11 @@ def test_borrador_en_se_elige_primero():
 
 
 def test_banco_completo_con_fuente_y_guion_es_en():
-    # 2026-12-04: banco con fuente real y guion ES+EN en los 5
-    # temas; pick_topic ya no devuelve None sin borrador.
-    assert len(FACT_BANK) == 5
+    # Banco con fuente real y guion ES+EN; 2026-12-06 son 8
+    # temas (los 5 primeros ya se usaron en ES).
+    assert len(FACT_BANK) == 8
+    assert len({f["tema"] for f in FACT_BANK}) == 8
+    assert len({f["fuente_url"] for f in FACT_BANK}) == 8
     for fact in FACT_BANK:
         assert fact["fuente_url"].startswith("https://")
         assert fact["script"]["es"].strip()
@@ -87,3 +89,15 @@ def test_piggyback_sin_necesidad_no_toca_nada():
         def publish_health(self):
             return health(projected=5)
     assert run_piggyback(Bridge()) == {"needed": []}
+
+
+def test_banco_agotado_es_sigue_con_temas_nuevos():
+    # Regresión 2026-12-06: usados los 5 primeros en ES, la cola
+    # no queda en cero; quedan NPC, búnker y bolsa. En EN, con
+    # granero/Skunk/sombrero usados, quedan coche y parche.
+    usados_es = [f["tema"] for f in FACT_BANK[:5]]
+    fuentes_es = [f["fuente_url"] for f in FACT_BANK[:5]]
+    assert pick_topic("es", usados_es, [], fuentes_es)["tema"] == "NPC inmortal Key Lento"
+    usados_en = [f["tema"] for f in FACT_BANK[:3]]
+    fuentes_en = [f["fuente_url"] for f in FACT_BANK[:3]]
+    assert pick_topic("en", usados_en, [], fuentes_en)["tema"] == "Coche volador bug de físicas"

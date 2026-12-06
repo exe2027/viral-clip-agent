@@ -10,16 +10,18 @@
 // y scheduled() llama a maybeRunSabiasQueDiscovery, que solo corre
 // si toca por su throttle propio (por defecto cada 3 h, configurable
 // en settings `sabias_que_discovery_interval_h`) y si el descubridor
-// está activado (`sabias_que_discovery_enabled`, por defecto OFF:
-// sin claves de API no hay nada que buscar y no se gasta cuota).
+// está activado (`sabias_que_discovery_enabled`, por defecto ON
+// desde 2026-12-06: la búsqueda pública de YouTube no necesita
+// clave; solo un false explícito lo apaga).
 // El estado vive en settings (sin migración): enabled, interval_h,
 // last_run, last_result. Cada pasada deja una fila en
 // sabias_que_discovery_runs (migración 0046) para auditarla.
 //
 // FUENTES (estado real, 2026-11-30):
-// - YouTube Data API v3 (search.list): SÍ accesible desde el
-//   Worker con una API key (secreto YOUTUBE_API_KEY, `wrangler
-//   secret put`). Es el único proveedor implementado de verdad.
+// - YouTube búsqueda pública (youtube.com/results, HTML): sin
+//   clave, proveedor por defecto desde 2026-12-06. Si la página
+//   pública falla o no trae resultados y existe YOUTUBE_API_KEY,
+//   cae a la Data API v3 (search.list).
 // - TikTok: NO hay búsqueda pública por palabra clave desde el
 //   Worker. La Research API exige solicitud y aprobación de TikTok
 //   (cuenta de investigador) y la API comercial no expone
@@ -149,6 +151,67 @@ export interface DiscoveryProvider {
   search(query: string, language: "es" | "en", limit: number): Promise<DiscoveryHit[] | null>;
 }
 
+/** Decodifica un string JSON escapado del HTML de YouTube. */
+function decodeJsonString(raw: string): string {
+  try {
+    return JSON.parse(`"${raw}"`) as string;
+  } catch {
+    return raw;
+  }
+}
+
+/** Extrae resultados de la página pública de búsqueda de YouTube
+ *  (sin clave). Puro y testeable: busca pares videoId + título en
+ *  el ytInitialData embebido; deduplica por videoId. Si YouTube
+ *  cambia el HTML, devuelve [] y el proveedor cae a la Data API
+ *  si hay clave, sin tumbar la pasada. */
+export function parseYouTubePublicSearch(html: string, language: "es" | "en", limit: number): DiscoveryHit[] {
+  const hits: DiscoveryHit[] = [];
+  const seen = new Set<string>();
+  const re = /"videoId":"([\w-]{6,})"[\s\S]{0,1200}?"title":(?:\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)"\}|\{"simpleText":"((?:[^"\\]|\\.)*)"\})/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(html)) !== null && hits.length < limit) {
+    const videoId = m[1];
+    if (!videoId || seen.has(videoId)) continue;
+    const title = decodeJsonString(m[2] ?? m[3] ?? "").trim();
+    if (!title) continue;
+    seen.add(videoId);
+    hits.push({
+      title,
+      author: "",
+      url: `https://www.youtube.com/watch?v=${videoId}`,
+      description: "",
+      language,
+      provider: "youtube-public",
+    });
+  }
+  return hits;
+}
+
+/** YouTube búsqueda pública: GET youtube.com/results con filtro
+ *  de videos. No necesita YOUTUBE_API_KEY (2026-12-06: el
+ *  descubridor estaba apagado y sin clave, cola en cero). */
+export function youtubePublicDiscoveryProvider(
+  fetchFn: typeof fetch = fetch,
+): DiscoveryProvider {
+  return {
+    name: "youtube-public",
+    async search(query: string, language: "es" | "en", limit: number): Promise<DiscoveryHit[] | null> {
+      const url =
+        "https://www.youtube.com/results?" +
+        new URLSearchParams({ search_query: query, sp: "EgIQAQ%3D%3D", hl: language }).toString();
+      const res = await fetchFn(url, {
+        headers: {
+          "user-agent": "Mozilla/5.0 (compatible; AVC-discovery/1.0)",
+          "accept-language": language === "es" ? "es-ES,es;q=0.9" : "en-US,en;q=0.9",
+        },
+      });
+      if (!res.ok) throw new Error(`YouTube público: HTTP ${res.status}`);
+      return parseYouTubePublicSearch(await res.text(), language, Math.min(limit, 10));
+    },
+  };
+}
+
 /** YouTube Data API v3 — search.list (order=date, type=video,
  *  videoDuration=short: los "sabías que" son Shorts). Cuota: 100
  *  unidades por búsqueda; con 14 consultas por pasada y 8 pasadas
@@ -228,12 +291,12 @@ export function instagramDiscoveryProvider(): DiscoveryProvider {
 }
 
 export function discoveryProviders(env: Env): DiscoveryProvider[] {
-  return [youtubeDiscoveryProvider(env), tiktokDiscoveryProvider(), instagramDiscoveryProvider()];
+  return [youtubePublicDiscoveryProvider(), youtubeDiscoveryProvider(env), tiktokDiscoveryProvider(), instagramDiscoveryProvider()];
 }
 
 // ---------------------------------------------------------------------------
 // Estado en settings (sin migración): sabias_que_discovery_enabled
-// (bool, default false), sabias_que_discovery_interval_h (int,
+// (bool, default true; solo false/0 explícito lo apaga), sabias_que_discovery_interval_h (int,
 // default 3), sabias_que_discovery_last_run (ms epoch).
 // ---------------------------------------------------------------------------
 export interface DiscoverySettings {
@@ -249,7 +312,7 @@ export function discoverySettingsFrom(raw: Record<string, unknown>): DiscoverySe
       ? Math.max(DISCOVERY_MIN_INTERVAL_H, Math.floor(intervalRaw))
       : DISCOVERY_DEFAULT_INTERVAL_H;
   return {
-    enabled: raw.sabias_que_discovery_enabled === true,
+    enabled: raw.sabias_que_discovery_enabled !== false && raw.sabias_que_discovery_enabled !== 0,
     intervalH,
     lastRun: typeof raw.sabias_que_discovery_last_run === "number" ? raw.sabias_que_discovery_last_run : null,
   };
@@ -322,8 +385,13 @@ export async function runSabiasQueDiscovery(
   let skippedDup = 0;
   const errors: string[] = [];
   const usedProviders: string[] = [];
+  // Rotación: 4 consultas por pasada (antes las 14 por proveedor:
+  // cuota Data API y 14 páginas públicas por pasada). La ventana
+  // avanza cada 3 h y cubre todas las consultas en ~11 h.
+  const start = (Math.floor(Date.now() / (3 * 3600 * 1000)) * 4) % DISCOVERY_QUERIES.length;
+  const queries = Array.from({ length: 4 }, (_, i) => DISCOVERY_QUERIES[(start + i) % DISCOVERY_QUERIES.length]);
   for (const provider of providers) {
-    for (const q of DISCOVERY_QUERIES) {
+    for (const q of queries) {
       if (inserted >= maxPerRun) break;
       let hits: DiscoveryHit[] | null;
       try {
@@ -349,7 +417,7 @@ export async function runSabiasQueDiscovery(
   const error = errors.join(" · ");
   await logDiscoveryRun(db, tenant, providerLabel, found, inserted, skippedDup, error);
   if (usedProviders.length === 0) {
-    return { ran: true, provider: providerLabel, found, inserted, skippedDup, error: error || "sin proveedor configurado (falta YOUTUBE_API_KEY; TikTok/Instagram sin API de búsqueda)" };
+    return { ran: true, provider: providerLabel, found, inserted, skippedDup, error: error || "sin proveedor disponible (búsqueda pública de YouTube sin resultados; TikTok/Instagram sin API de búsqueda)" };
   }
   return { ran: true, provider: providerLabel, found, inserted, skippedDup, error: error || undefined };
 }

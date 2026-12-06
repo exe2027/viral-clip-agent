@@ -44,8 +44,13 @@ VOICES = {"en": os.environ.get("AVC_ADRIAN_VOICE_ID",
 MAX_PER_LANG = 3
 FISH_TTS_URL = "https://api.fish.audio/v1/tts"
 
-# Banco verificado (v5-v9, verificación plano por plano en
-# ejemplo-livogg; fuentes reales comprobadas 2026-12-04).
+# Banco verificado (v3-v9, verificación plano por plano en
+# ejemplo-livogg; fuentes reales comprobadas 2026-12-04/06).
+# 2026-12-06: +3 temas (NPC Key Lento, búnker 6 estrellas,
+# bolsa de botín) porque los 5 primeros ya se usaron en ES y
+# la cola quedó en cero; cada guion narra solo lo que se ve
+# en su fuente (la bolsa se atribuye a su autor, no verificada
+# por nosotros).
 FACT_BANK = [
     {"tema": "Granero rojo dinero infinito", "tipo": "bug_glitch",
      "fuente_url": "https://www.youtube.com/watch?v=ZIoKBsVzYHc",
@@ -87,6 +92,30 @@ FACT_BANK = [
                 "es": "Nueva actualización de GTA 6, con más de cien cambios, y algunos son rarísimos. Ni misiones, ni coches, ni modos nuevos: todos son arreglos. Quita bloqueos de la historia, cuelgues, pantallas en negro y el clima atascado. Y los más raros: gente en kayak huyendo a toda velocidad, peces flotando sobre el agua y tu personaje sudado para siempre. ¿Cuál te ha pasado a ti?"},
      "seo_title": {"en": "GTA 6 Patch 1.003: Over 100 Fixes, Some Really Weird",
                    "es": "Parche 1.003 de GTA 6: más de 100 arreglos, algunos rarísimos"}},
+    {"tema": "NPC inmortal Key Lento", "tipo": "dato_curioso",
+     "fuente_url": "https://x.com/volero87/status/2125386998693110127",
+     "start_sec": 0, "duration_s": 41,
+     "banner": {"en": "THE MAN YOU CAN'T SHOOT", "es": "AL QUE NO SE LE PUEDE DISPARAR"},
+     "script": {"en": "There's a man in GTA 6 you can't shoot. From a tower in Key Lento, the scope follows people below. One turns around and runs a finger across his neck, then takes off without hiding. Another runs down the street, closer and closer. The sniper keeps aiming down, never seeing what's behind him, until the orange shirt appears and the screen turns red. Bug or secret? Nobody knows.",
+                "es": "Hay un hombre en GTA 6 al que no se le puede disparar. Desde una torre en Key Lento, la mira sigue a la gente de abajo. Uno se da la vuelta, se pasa un dedo por el cuello y sale corriendo sin esconderse. Otro corre por la calle, cada vez más cerca. El francotirador sigue apuntando abajo, sin ver lo que tiene detrás, hasta que la camisa naranja aparece y la pantalla se tiñe de rojo. ¿Bug o secreto a propósito? Nadie lo sabe."},
+     "seo_title": {"en": "The GTA 6 Man You Can't Shoot in Key Lento",
+                   "es": "El hombre de GTA 6 al que no se le puede disparar"}},
+    {"tema": "Búnker secreto 6 estrellas", "tipo": "secreto",
+     "fuente_url": "https://www.tiktok.com/@alexinformagta/video/7713636769417137430",
+     "start_sec": 0, "duration_s": 52,
+     "banner": {"en": "THE SECRET 6-STAR BUNKER", "es": "EL BÚNKER DE LAS 6 ESTRELLAS"},
+     "script": {"en": "Six stars in GTA 6? Escaping is impossible. Head to the Mile Zero base, jump the fence and steal a Rhino tank. The army comes with tanks and helicopters, and the sixth star lights up. A new car won't save you. They chase you forever, unless you know this place: near Big Pine, a hatch in the woods, a secret bunker. The code shown on screen is 085355. Slip inside, and the stars go out.",
+                "es": "¿Seis estrellas en GTA 6? Escapar es imposible. Ve a la base Mile Zero, salta la valla y roba un tanque Rhino. Llega el ejército con tanques y helicópteros, y se enciende la sexta estrella. Un coche nuevo no te salva. Te persiguen para siempre, a menos que conozcas este sitio: cerca de Big Pine, una escotilla en el bosque, un búnker secreto. El código que se ve en pantalla es 085355. Entras, y las estrellas se apagan."},
+     "seo_title": {"en": "GTA 6 Secret Bunker: How to Escape 6 Stars",
+                   "es": "El búnker secreto de GTA 6 para escapar de 6 estrellas"}},
+    {"tema": "Bolsa de botín que sube de valor", "tipo": "bug_glitch",
+     "fuente_url": "https://www.instagram.com/reel/DgVsIChhtxc/",
+     "start_sec": 0, "duration_s": 36,
+     "banner": {"en": "THE STASH BAG GLITCH", "es": "LA BOLSA QUE SUBE DE VALOR"},
+     "script": {"en": "Look at what this player shows. With a stash bag worth fifty-four thousand, he crouches, drops it, and only moves the camera. When he picks it back up, it's worth ninety-seven thousand. He repeats it again and again, then sells the stash for eight hundred fifty-four thousand four hundred. A glitch shown by its author, not verified by us.",
+                "es": "Mira lo que muestra este jugador. Con una bolsa de botín que vale cincuenta y cuatro mil, se agacha, la suelta y solo mueve la cámara. Al recogerla, ya vale noventa y siete mil. Lo repite una y otra vez, y vende el botín por ochocientos cincuenta y cuatro mil cuatrocientos. Es un glitch que muestra su autor, no verificado por nosotros."},
+     "seo_title": {"en": "GTA 6 Stash Bag Glitch: $54,000 to $854,400",
+                   "es": "Glitch de la bolsa en GTA 6: de 54.000 a 854.400"}},
 ]
 
 
