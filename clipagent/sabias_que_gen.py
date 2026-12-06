@@ -149,11 +149,29 @@ def pick_topic(lang, existing_temas, drafts, existing_fuentes=None):
     return None
 
 
+EDGE_VOICES = {"es": "es-ES-AlvaroNeural",
+               "en": "en-US-ChristopherNeural"}
+
+
+def _edge_tts(text, lang, out_mp3):
+    """Voz alternativa automática (edge-tts, sin clave) cuando
+    Fish no llega al runner: voz neural honesta, no se presenta
+    como Nandez/Adrian. Sin esto, una clave Fish ausente en el
+    panel dejaba la generación en cero para siempre (2026-12-06)."""
+    import asyncio
+
+    import edge_tts
+    voice = EDGE_VOICES.get(lang)
+    if not voice:
+        raise RuntimeError(f"sin voz alternativa para {lang}")
+    asyncio.run(edge_tts.Communicate(text, voice).save(out_mp3))
+
+
 def _fish_tts(text, lang, out_mp3):
     key = os.environ.get("FISH_API_KEY", "").strip()
     if not key:
-        raise RuntimeError("sin FISH_API_KEY en el entorno del cerebro: "
-                           "la voz Adrian/Nandez no se puede sintetizar")
+        _edge_tts(text, lang, out_mp3)
+        return
     voice = VOICES.get(lang) or ""
     if not voice:
         raise RuntimeError(f"sin voz configurada para {lang}")
@@ -164,8 +182,12 @@ def _fish_tts(text, lang, out_mp3):
                          "format": "mp3", "language": lang}).encode(),
         headers={"Authorization": f"Bearer {key}",
                  "Content-Type": "application/json", "model": "s2.1-pro-free"})
-    with urllib.request.urlopen(req, timeout=120) as r:
-        data = r.read()
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:
+            data = r.read()
+    except Exception:
+        _edge_tts(text, lang, out_mp3)
+        return
     with open(out_mp3, "wb") as f:
         f.write(data)
 

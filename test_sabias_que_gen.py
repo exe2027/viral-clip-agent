@@ -71,6 +71,17 @@ def test_needed_counts_cubre_el_piso_con_tope():
     assert needed_counts(h) == {"en": 3}
 
 
+def test_sin_fish_key_usa_voz_alternativa(monkeypatch):
+    import clipagent.sabias_que_gen as gen
+    monkeypatch.delenv("FISH_API_KEY", raising=False)
+    called = {}
+    monkeypatch.setattr(gen, "_edge_tts",
+                        lambda t, lang, out: called.update(lang=lang))
+    gen._fish_tts("hola", "es", "/tmp/x.mp3")
+    assert called == {"lang": "es"}
+    assert gen.EDGE_VOICES["es"] and gen.EDGE_VOICES["en"]
+
+
 def test_piggyback_sin_necesidad_no_toca_nada():
     class Bridge:
         def publish_health(self):

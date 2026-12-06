@@ -43,6 +43,10 @@ dependencies = [
     # real del pipeline, no opcional (mismo caso que fontTools /
     # Pillow): el cerebro la usa para la fuente YouTube.
     "yt-dlp>=2024.0",
+    # Voz alternativa «sabías que» sin clave (2026-12-06): si
+    # FISH_API_KEY no llega al runner, edge-tts sintetiza una voz
+    # neural honesta en vez de dejar la generación en cero.
+    "edge-tts>=6.1",
 ]
 
 [project.optional-dependencies]
