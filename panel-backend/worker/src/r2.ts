@@ -30,7 +30,10 @@ export const VIDEO_URL_TTL_S = 900;
 export const WORKER_VIDEO_BASE = "https://avc.vikingosfoodspa.workers.dev";
 
 /** Prefijo válido de una key de clip (tenant + id numérico). */
-const CLIP_KEY_RE = /^clips\/[a-z]+\/\d+\//;
+// 2026-12-06: también sabias_que/<tenant>/<id>/ — sin esto,
+    // Instagram nunca podía firmar el MP4 de un «sabías que»
+    // (jobs draft "no se pudo firmar la URL", coche/parche 4-dic).
+const CLIP_KEY_RE = /^(?:clips|sabias_que)\/[a-z]+\/\d+\//;
 
 /** Prefijo válido de una key de marca de agua (tenant). */
 export const WATERMARK_KEY_RE = /^watermarks\/[a-z]+\//;

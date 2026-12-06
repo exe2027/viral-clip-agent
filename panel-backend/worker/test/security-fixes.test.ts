@@ -665,6 +665,12 @@ describe("M2 R2: keys impredecibles y URL firmada", () => {
     // Key fuera de clips/ no se firma.
     expect(await signVideoUrl(env, "other/1/x.mp4")).toBeNull();
     expect(await verifySignedVideoUrl(env, "other/1/x.mp4", Date.now() / 1000 + 900, "x")).toBe(false);
+    // Key de «sabías que» también se firma (Instagram 2026-12-06).
+    const sqKey = "sabias_que/sebastian/6/aaa_coche.mp4";
+    const sqUrl = await signVideoUrl(env, sqKey);
+    expect(sqUrl).not.toBeNull();
+    const usq = new URL(sqUrl as string);
+    expect(await verifySignedVideoUrl(env, sqKey, Number(usq.searchParams.get("exp")), usq.searchParams.get("sig") ?? "")).toBe(true);
     expect(VIDEO_URL_TTL_S).toBe(900);
   });
 
