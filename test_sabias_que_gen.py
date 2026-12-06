@@ -101,3 +101,22 @@ def test_banco_agotado_es_sigue_con_temas_nuevos():
     usados_en = [f["tema"] for f in FACT_BANK[:3]]
     fuentes_en = [f["fuente_url"] for f in FACT_BANK[:3]]
     assert pick_topic("en", usados_en, [], fuentes_en)["tema"] == "Coche volador bug de físicas"
+
+
+def test_generate_one_registra_seo_completo(monkeypatch, tmp_path):
+    import clipagent.sabias_que_gen as gen
+    monkeypatch.setattr(gen.subprocess, "run",
+                        lambda *a, **k: None)
+    monkeypatch.setattr(gen, "_fish_tts", lambda *a: None)
+    seen = {}
+    class Bridge:
+        def create_sabias_que(self, payload):
+            seen.update(payload)
+            return {"id": 9}
+        def upload_sabias_que_video(self, i, out): seen["upload"] = i
+        def approve_sabias_que(self, i): seen["approve"] = seen.get("approve", 0) + 1
+    topic = FACT_BANK[-3]
+    assert gen.generate_one(Bridge(), "es", topic, str(tmp_path)) == 9
+    assert seen["seo_description"] == topic["script"]["es"]
+    assert "#GTA6" in seen["seo_tags"]
+    assert seen["approve"] == 2

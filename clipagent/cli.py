@@ -307,6 +307,16 @@ def main(argv=None):
         argv += ["--top-n", str(args.top_n)]
         if args.timeout is not None:
             argv += ["--timeout", str(args.timeout)]
+        if args.once:
+            # Generación «sabías que» ANTES del worker (2026-12-06):
+            # al final, una corrida larga/timeout la dejaba sin
+            # ejecutar y la cola seguía en cero todo el día.
+            try:
+                from .sabias_que_gen import run_piggyback as _gen
+                print("sabías que gen (piggyback): "
+                      + json.dumps(_gen(), ensure_ascii=False))
+            except Exception as exc:  # noqa: BLE001
+                print(f"sabías que gen (piggyback) falló: {exc}")
         rc = _worker.main(argv)
         if args.once:
             # Revalidación de la cola vieja enganchada al cerebro
@@ -321,14 +331,6 @@ def main(argv=None):
                           + json.dumps(summary, ensure_ascii=False))
             except Exception as exc:  # noqa: BLE001
                 print(f"revalidación (piggyback) falló: {exc}")
-            # Generación «sabías que» ES/EN si el verificador ve
-            # una cola bajo el piso sin material (2026-12-04).
-            try:
-                from .sabias_que_gen import run_piggyback as _gen
-                print("sabías que gen (piggyback): "
-                      + json.dumps(_gen(), ensure_ascii=False))
-            except Exception as exc:  # noqa: BLE001
-                print(f"sabías que gen (piggyback) falló: {exc}")
         return rc
     if args.command == "watch":
         import watcher as _watcher
@@ -452,11 +454,9 @@ def main(argv=None):
             kwargs["state_path"] = args.state
         if args.out_dir:
             kwargs["out_root"] = args.out_dir
-        _n, _summary = run_vod_fallback(**kwargs)
-        # Generación «sabías que» también en la ruta live/VOD
-        # (2026-12-04): cada corrida genera si falta material
-        # para el piso, sin esperar al worker diario de las
-        # 09:00. Nunca cambia el resultado del vod-fallback.
+        # Generación «sabías que» ANTES del VOD (2026-12-06):
+        # el fallback dura 22-42 min y al final la generación
+        # quedaba detrás de timeouts; el piso se cubre primero.
         if not args.dry_run:
             try:
                 from .sabias_que_gen import run_piggyback as _gen
@@ -464,6 +464,7 @@ def main(argv=None):
                       + json.dumps(_gen(), ensure_ascii=False))
             except Exception as exc:  # noqa: BLE001
                 print(f"sabías que gen (piggyback) falló: {exc}")
+        _n, _summary = run_vod_fallback(**kwargs)
         return 0
     if args.command == "live-replay":
         from .jobs import StepJobs

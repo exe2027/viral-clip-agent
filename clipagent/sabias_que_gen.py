@@ -225,7 +225,8 @@ def generate_one(bridge, lang, topic, workdir):
     """Render + registro en panel. Devuelve id de la fila."""
     src = os.path.join(workdir, "broll.mp4")
     subprocess.run(
-        ["yt-dlp", "-f", "mp4", "--download-sections",
+        ["yt-dlp", "-f", "bv*+ba/b", "--merge-output-format", "mp4",
+         "--download-sections",
          f"*{topic['start_sec']}-{topic['start_sec'] + topic['duration_s']}",
          "-o", src, topic["fuente_url"]],
         check=True, capture_output=True, timeout=600)
@@ -260,6 +261,8 @@ def generate_one(bridge, lang, topic, workdir):
         "verificacion": "B-roll real de la fuente indicada; guion del "
                         "banco verificado/borrador del panel.",
         "seo_title": topic["seo_title"].get(lang) or topic["tema"],
+        "seo_description": topic["script"][lang],
+        "seo_tags": "#GTA6 #GTAVI #GTA6Shorts #RockstarGames #Shorts",
         "platforms": ["youtube_shorts", "tiktok"] if lang == "en"
         else ["youtube_shorts", "tiktok", "instagram_reels", "facebook_reels"],
     })
