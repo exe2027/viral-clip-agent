@@ -129,6 +129,11 @@ def build_parser():
                               "(se atiende antes del chequeo de "
                               "directos: corta aunque haya directos "
                               "en vivo; salta el barrido)")
+    p_vodfb.add_argument("--facebook-url", default="",
+                         help="URL única de Facebook a cortar "
+                              "(se atiende antes del chequeo de "
+                              "directos: corta aunque haya directos "
+                              "en vivo; salta el barrido)")
     p_replay = sub.add_parser(
         "live-replay",
         help="Replay de un VOD como si fuera en vivo (mismo cutter)")
@@ -449,6 +454,7 @@ def main(argv=None):
             "ignore_cooldown": args.ignore_cooldown,
             "youtube_enabled": args.youtube,
             "youtube_url": args.youtube_url or None,
+            "facebook_url": args.facebook_url or None,
         }
         if args.state:
             kwargs["state_path"] = args.state
