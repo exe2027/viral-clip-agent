@@ -13,7 +13,6 @@ Reglas que verifican (spec §11, corregidas por Goldfish):
 - Mismo dato dos veces (global) -> already_claimed.
 """
 
-import json
 import os
 import sys
 from datetime import datetime, timedelta, timezone

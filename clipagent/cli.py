@@ -3,7 +3,6 @@ Fase 5 lo completa con start/stop/status/add/queue/worker/watch/
 publish). Uso: python -m clipagent <comando> [opciones].
 """
 import argparse
-import json
 import os
 import sys
 
