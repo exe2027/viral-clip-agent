@@ -803,6 +803,16 @@ describe("descubridor", () => {
     const provider = youtubePublicDiscoveryProvider(async () => new Response(html, { status: 200 }));
     expect((await provider.search("GTA 6 glitch", "es", 5))?.length).toBe(2);
   });
+  test("búsqueda pública: formato lockupViewModel actual (título antes del contentId)", async () => {
+    // Regresión 2026-12-07: contra el HTML real el parser viejo
+    // devolvía 0 y el descubridor no insertaba nada.
+    const html = '{"lockupViewModel":{"metadata":{"lockupMetadataViewModel":{"title":{"content":"GTA 6 glitch bolsas"},"image":{"decoratedAvatarViewModel":{"a11yLabel":"Ir al canal locardo","rendererContext":{"commandContext":{"onTap":{"innertubeCommand":{"browseEndpoint":{"canonicalBaseUrl":"/@locardoYT"}}}}}}}}}},"contentId":"4clqCBSGd6A","contentType":"LOCKUP_CONTENT_TYPE_VIDEO"}}';
+    const hits = parseYouTubePublicSearch(html, "es", 5);
+    expect(hits).toHaveLength(1);
+    expect(hits[0]?.title).toBe("GTA 6 glitch bolsas");
+    expect(hits[0]?.author).toBe("locardoYT");
+    expect(hits[0]?.url).toBe("https://www.youtube.com/watch?v=4clqCBSGd6A");
+  });
   test("maybeRun: desactivado no corre; con throttle no repite antes del intervalo", async () => {
     const db = new FakeD1();
     seedSettings(db, { sabias_que_discovery_enabled: false });

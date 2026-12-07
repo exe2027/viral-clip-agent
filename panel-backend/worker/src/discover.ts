@@ -168,8 +168,40 @@ function decodeJsonString(raw: string): string {
 export function parseYouTubePublicSearch(html: string, language: "es" | "en", limit: number): DiscoveryHit[] {
   const hits: DiscoveryHit[] = [];
   const seen = new Set<string>();
-  const re = /"videoId":"([\w-]{6,})"[\s\S]{0,1200}?"title":(?:\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)"\}|\{"simpleText":"((?:[^"\\]|\\.)*)"\})/g;
+  // Formato actual (2026-12-07): lockupViewModel con
+  // "contentId":"<id>","contentType":"LOCKUP_CONTENT_TYPE_VIDEO"
+  // y el título en lockupMetadataViewModel.title.content. El
+  // parser anterior (videoId + title.runs) devolvía 0 contra el
+  // HTML real: el descubridor no insertaba nada.
+  const lockupRe = /"contentId":"([\w-]{6,})","contentType":"LOCKUP_CONTENT_TYPE_VIDEO"/g;
   let m: RegExpExecArray | null;
+  while ((m = lockupRe.exec(html)) !== null && hits.length < limit) {
+    const videoId = m[1];
+    if (!videoId || seen.has(videoId)) continue;
+    // El título/autor van ANTES del contentId en el lockup:
+    // se busca el último lockupMetadata previo (emparejar hacia
+    // adelante cruzaba títulos entre videos).
+    const seg = html.slice(Math.max(0, m.index - 16000), m.index);
+    const titles = [...seg.matchAll(/"lockupMetadataViewModel":\{"title":\{"content":"((?:[^"\\]|\\.)*)"\}/g)];
+    const titleMatch = titles[titles.length - 1];
+    if (!titleMatch) continue;
+    const title = decodeJsonString(titleMatch[1]).trim();
+    if (!title) continue;
+    const authors = [...seg.matchAll(/"canonicalBaseUrl":"\/@((?:[^"\\]|\\.)*)"/g)];
+    const authorMatch = authors[authors.length - 1];
+    seen.add(videoId);
+    hits.push({
+      title,
+      author: authorMatch ? decodeJsonString(authorMatch[1]) : "",
+      url: `https://www.youtube.com/watch?v=${videoId}`,
+      description: "",
+      language,
+      provider: "youtube-public",
+    });
+  }
+  if (hits.length > 0) return hits;
+  // Fallback formato viejo videoRenderer.
+  const re = /"videoId":"([\w-]{6,})"[\s\S]{0,1200}?"title":(?:\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)"\}|\{"simpleText":"((?:[^"\\]|\\.)*)"\})/g;
   while ((m = re.exec(html)) !== null && hits.length < limit) {
     const videoId = m[1];
     if (!videoId || seen.has(videoId)) continue;
