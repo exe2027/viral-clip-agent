@@ -319,12 +319,18 @@ PLATFORMS_BY_LANGUAGE = {
 }
 
 
-def _metadata_game_is_gta6(clip):
+def _metadata_supported_game(clip):
+    """Juego canónico soportado desde metadatos, o None."""
     game = ((clip.get("moment_card") or {}).get("game")
             or (clip.get("viral") or {}).get("game")
             or clip.get("game"))
-    from .category import is_gta6
-    return bool(game) and bool(is_gta6(game))
+    from .category import supported_game
+    return supported_game(game)
+
+
+def _metadata_game_is_gta6(clip):
+    # Nombre histórico: hoy acepta GTA VI y Fortnite Infinite.
+    return _metadata_supported_game(clip) is not None
 
 
 def _gate_components(clip, vod_id, language="es"):
@@ -348,7 +354,7 @@ def _gate_components(clip, vod_id, language="es"):
     seo_ok = seo_min is not None and seo_min >= MIN_SEO
     game = ((clip.get("moment_card") or {}).get("game")
             or (clip.get("viral") or {}).get("game"))
-    from .category import is_gta6
+    from .category import is_supported_game
     # Metadato ausente/desconocido/genérico = candidato provisional:
     # no se descarta antes de la verificación visual definitiva de
     # burn_and_enqueue, que solo etiqueta GTA VI con gameplay
@@ -359,7 +365,7 @@ def _gate_components(clip, vod_id, language="es"):
     _provisional = _game_norm in (
         "", "unknown", "desconocido", "gaming", "games",
         "videojuegos", "other", "otro")
-    game_ok = bool(game) and bool(is_gta6(game)) or _provisional
+    game_ok = bool(game) and bool(is_supported_game(game)) or _provisional
     return {"dur": dur, "dur_ok": dur_ok, "total": total,
             "viral_ok": viral_ok, "seo": seo, "missing_seo": missing,
             "seo_min": seo_min, "seo_ok": seo_ok,
@@ -390,7 +396,16 @@ def clip_passes_gates(clip, vod_id, language="es"):
             f"SEO mínimo {c['seo_min']} < {MIN_SEO} ({detail})")
     if not c["game_ok"]:
         reasons.append(
-            f"juego no verificado como GTA VI: {c['game']!r}")
+            "juego no verificado como GTA VI ni Fortnite Infinite: "
+            f"{c['game']!r}")
+    # Diagnóstico exacto del paquete (2026-12-07): si SEO/título
+    # fallan, el evento debe decir por qué Gemini/fallback no
+    # produjeron paquete, no solo el score vacío.
+    viral = clip.get("viral") or {}
+    for key in ("gemini_not_used_reason", "fallback_rejected_reason"):
+        value = str(viral.get(key) or "").strip()
+        if value and (not c["seo_ok"] or not _clip_title(clip, language)):
+            reasons.append(f"{key}: {value[:240]}")
     return (not reasons), reasons
 
 
@@ -703,6 +718,7 @@ def latest_vod_for(streamer_entry, youtube_enabled=False):
 
 
 _GTA6_TITLE_TOKENS = ("gtavi", "gta6", "grandtheftautovi")
+_SUPPORTED_TITLE_TOKENS = _GTA6_TITLE_TOKENS + ("fortnite",)
 
 
 def _title_mentions_gta6(title):
@@ -712,7 +728,7 @@ def _title_mentions_gta6(title):
     como "GTA Vice City" también casa (fail open: se procesa)."""
     compact = "".join(ch for ch in (title or "").lower()
                       if ch.isalnum())
-    return any(tok in compact for tok in _GTA6_TITLE_TOKENS)
+    return any(tok in compact for tok in _SUPPORTED_TITLE_TOKENS)
 
 
 def vod_clearly_not_gta6(vod):
@@ -732,11 +748,11 @@ def vod_clearly_not_gta6(vod):
     category = (vod.get("category") or "").strip()
     if not category:
         return None
-    from .category import is_gta6
-    if is_gta6(category):
+    from .category import supported_game
+    if supported_game(category):
         return None
-    return (f"título sin mención de GTA VI y categoría Helix "
-            f"{category!r} (no es GTA VI)")
+    return ("título sin mención de GTA VI/Fortnite y categoría Helix "
+            f"{category!r} (no es juego AVC)")
 
 
 def run_auto_clips(vod_url, out_dir, top_n=TOP_N_PER_VOD,
@@ -1128,11 +1144,16 @@ def burn_and_enqueue(bridge, streamer, vod_id, out_dir, clip, cfg=None,
         clip["plantilla"] = plantilla
         clip["avatar"] = final_review.get(
             "avatar", clip.get("avatar", False))
-    # Gate duro fail-closed (2026-12-03): pendiente/desactivada/
-    # inconclusa ya NO encola sin marcar. Solo aprobado/observado
-    # con contenido gameplay y caption verificados pasa.
-    if (final_review.get("decision") not in ("aprobado", "observado")
-            or final_review.get("hard_gate_fallos")):
+    # Gate duro fail-closed (2026-12-03): rechazado/desactivada no
+    # entra. Pendiente por juez no disponible (p. ej. Gemini 429)
+    # SÍ se registra retenido con quality_gate pendiente: el Worker
+    # lo mantiene fuera de publicación y revalidación lo recupera;
+    # antes se descartaba y el material se perdía (2026-12-07).
+    _pending_judge = final_review.get("decision") == "pendiente_revision"
+    if ((final_review.get("decision") not in ("aprobado", "observado")
+            and not _pending_judge)
+            or (final_review.get("hard_gate_fallos")
+                and not _pending_judge)):
         human = bool(final_review.get("needs_human_review"))
         return None, (f"gate duro: "
                       f"{final_review.get('decision')}: "
@@ -1236,21 +1257,17 @@ def burn_and_enqueue(bridge, streamer, vod_id, out_dir, clip, cfg=None,
         "subtitles_complete": 0 if no_speech else 1,
         "needs_human_transcription": 0,
         "origin": "vod",
-        # Gameplay verificado visualmente se etiqueta GTA VI. Con
-        # metadato GTA VI y gate duro aprobado también (el Worker
-        # re-verifica gate v2 al publicar); provisional sin
-        # verificación visual queda Unknown y se retiene abajo.
-        "game": ("GTA VI"
-                 if (final_review.get("contenido_principal")
-                     == "gameplay"
-                     and final_review.get("gameplay_verificado"))
-                 or _metadata_game_is_gta6(clip)
-                 else (clip.get("game") or "Unknown")),
+        # Juego canónico soportado desde metadatos verificados; el
+        # Worker re-verifica gate v2 al publicar. Provisional sin
+        # juego soportado queda Unknown y se retiene abajo.
+        "game": (_metadata_supported_game(clip)
+                 or (clip.get("game") or "Unknown")),
         # Idioma del clip (columna clips.language del panel,
         # migración 0019): sin él el panel asume "es" y un clip EN
         # caería en las cuentas ES al publicar.
         "language": lang,
-        "reason": (f"VOD GTA VI ({streamer}, VOD {vod_id}, {lang}) — "
+        "reason": (f"VOD {_metadata_supported_game(clip) or 'juego AVC'} "
+                   f"({streamer}, VOD {vod_id}, {lang}) — "
                    f"viralidad {total} — SEO {seo_txt} — "
                    + ("sin subtítulos (sin voz: se publica igual, "
                       "pasa puertas)" if no_speech else
@@ -1262,12 +1279,13 @@ def burn_and_enqueue(bridge, streamer, vod_id, out_dir, clip, cfg=None,
     # con 400.
     if thumbnail_text:
         payload["thumbnail_text"] = thumbnail_text
-    # Candidato provisional por metadato: solo entra si la
-    # verificación visual confirmó gameplay GTA VI (payload game).
-    # Si no, retención honesta aquí, nunca POST con Unknown.
-    if payload.get("game") != "GTA VI":
-        return None, ("juego no verificado visualmente como GTA VI: "
-                      "retenido, no publicable")
+    # Solo juegos soportados entran al panel; provisional Unknown
+    # se retiene aquí, nunca POST con juego inventado.
+    from .category import supported_game as _supported_game
+    if not _supported_game(payload.get("game")):
+        return None, ("juego no verificado como GTA VI ni Fortnite "
+                      "Infinite: retenido, no publicable")
+    payload["game"] = _supported_game(payload.get("game"))
     # source_key = id del vídeo de YouTube (§3.7, migración 0044):
     # source_id queda en 0 (int() no cabe un id de YouTube) y el
     # dedup ENTRE corridas se hace por (source_key, start_sec).
