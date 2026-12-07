@@ -17,7 +17,7 @@ import {
   getInfluencer,
   getSabiasQue,
   getSettings,
-  isGtaViGame,
+  isSupportedGame,
   isRestDayEffective,
   languageName,
   logWorkerEvent,
@@ -255,11 +255,10 @@ export function publishGate(platform: PanelPlatform, g: GateContext): string | n
   // 25-35 eliminada por el usuario, para siempre). Solo queda el
   // tope de 60 s (mínimo/máximo desde Ajustes, defaults 1–60).
   if (dur > 0 && (dur < s.min_duration_s || dur > s.max_duration_s)) return `duración ${dur}s fuera de ${s.min_duration_s}–${s.max_duration_s} s`;
-  // Gate de categoría GTA VI (decisión del usuario 2026-11-18):
-  // solo se publica GTA VI. Un clip sin categoría declarada
-  // (filas viejas) tampoco pasa: hay que ponerle game "GTA VI".
-  if (!isGtaViGame(clip.game ?? "")) {
-    return clip.game ? `categoría: solo GTA VI (este clip es ${clip.game})` : "categoría: sin categoría GTA VI declarada";
+  // Gate de categoría (2026-11-18 GTA VI; 2026-12-07 + Fortnite
+  // Infinite en las mismas cuentas): solo juegos soportados.
+  if (!isSupportedGame(clip.game ?? "")) {
+    return clip.game ? `categoría: solo GTA VI/Fortnite Infinite (este clip es ${clip.game})` : "categoría: sin categoría GTA VI/Fortnite Infinite declarada";
   }
   if (!g.streamerAllowed) return "el streamer no tiene permiso marcado";
   // REGLA 2026-11-30 11:43: puerta SEO PROPIA de la cola
@@ -449,7 +448,7 @@ export const GATE_BLOCKS: GateBlockRule[] = [
   { match: /^falta ver el preview en el Editor$/, transient: false, retry: null },
   { match: /^duración \d+s fuera de \d+–\d+ s$/, transient: false, retry: null },
   { match: /^categoría: solo GTA VI/, transient: false, retry: null },
-  { match: /^categoría: sin categoría GTA VI declarada$/, transient: false, retry: null },
+  { match: /^categoría: sin categoría GTA VI/, transient: false, retry: null },
   { match: /^el streamer no tiene permiso marcado$/, transient: false, retry: null },
   { match: /^streamer desactivado en el panel$/, transient: false, retry: null },
   { match: /^SEO \d+: bajo la puerta de \d+ en \S+$/, transient: false, retry: null },
