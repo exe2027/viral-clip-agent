@@ -179,10 +179,12 @@ describe("gates de publicación", () => {
     // Ajustes, un clip de 30 s pasa.
     expect(publishGate("youtube_shorts", gateCtx({ clip: clip({ start_sec: 0, end_sec: 30 }), settings: { min_duration_s: 20, max_duration_s: 60 } }))).toBe(null);
   });
-  test("categoría: solo GTA VI pasa; GTA V o sin categoría frena", () => {
+  test("categoría: GTA VI y Fortnite Infinite pasan; GTA V o sin categoría frena", () => {
     expect(publishGate("youtube_shorts", gateCtx({ clip: clip({ game: "GTA V" }) }))).toMatch(/categoría/);
     expect(publishGate("youtube_shorts", gateCtx({ clip: clip({ game: "" }) }))).toMatch(/categoría/);
     expect(publishGate("youtube_shorts", gateCtx({ clip: clip({ game: "GTA VI" }) }))).toBe(null);
+    expect(publishGate("youtube_shorts", gateCtx({ clip: clip({ game: "Fortnite Infinite" }) }))).toBe(null);
+    expect(publishGate("youtube_shorts", gateCtx({ clip: clip({ game: "Fortnite" }) }))).toBe(null);
   });
   test("duración 1–60 no frena por duración", () => {
     for (const end of [25, 30, 40, 50, 60]) {
