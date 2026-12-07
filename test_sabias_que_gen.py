@@ -35,17 +35,24 @@ def test_borrador_en_se_elige_primero():
 
 
 def test_banco_completo_con_fuente_y_guion_es_en():
-    # Banco con fuente real y guion ES+EN; 2026-12-06 son 8
-    # temas (los 5 primeros ya se usaron en ES).
-    assert len(FACT_BANK) == 8
-    assert len({f["tema"] for f in FACT_BANK}) == 8
-    assert len({f["fuente_url"] for f in FACT_BANK}) == 8
-    for fact in FACT_BANK:
+    # Banco con fuente real: 8 GTA VI ES+EN y 4 Fortnite
+    # Infinite por idioma (2026-12-07). Dos temas Fortnite por
+    # idioma comparten fuente pero usan segmentos distintos.
+    assert len(FACT_BANK) == 12
+    assert len({f["tema"] for f in FACT_BANK}) == 12
+    assert len({f["fuente_url"] for f in FACT_BANK}) == 10
+    for fact in FACT_BANK[:8]:
         assert fact["fuente_url"].startswith("https://")
         assert fact["script"]["es"].strip()
         assert fact["script"]["en"].strip()
         assert fact["seo_title"]["es"].strip()
         assert fact["seo_title"]["en"].strip()
+    for fact in FACT_BANK[8:]:
+        assert fact["fuente_url"].startswith("https://")
+        assert len(fact["script"]) == 1
+        lang = next(iter(fact["script"]))
+        assert fact["script"][lang].strip()
+        assert fact["seo_title"][lang].strip()
     assert pick_topic("en", [], []) is not None
     assert pick_topic("es", [], []) is not None
     assert VOICES["es"] and VOICES["en"]
@@ -92,15 +99,20 @@ def test_piggyback_sin_necesidad_no_toca_nada():
 
 
 def test_banco_agotado_es_sigue_con_temas_nuevos():
-    # Regresión 2026-12-06: usados los 5 primeros en ES, la cola
-    # no queda en cero; quedan NPC, búnker y bolsa. En EN, con
-    # granero/Skunk/sombrero usados, quedan coche y parche.
+    # Regresión 2026-12-06/07: usados temas GTA, la cola no queda
+    # en cero y el balance mete Fortnite en la misma cuota.
     usados_es = [f["tema"] for f in FACT_BANK[:5]]
     fuentes_es = [f["fuente_url"] for f in FACT_BANK[:5]]
-    assert pick_topic("es", usados_es, [], fuentes_es)["tema"] == "NPC inmortal Key Lento"
+    assert pick_topic("es", usados_es, [], fuentes_es)["tema"] == "Fortnite Infinite Runs Barrier Bay ES"
     usados_en = [f["tema"] for f in FACT_BANK[:3]]
     fuentes_en = [f["fuente_url"] for f in FACT_BANK[:3]]
-    assert pick_topic("en", usados_en, [], fuentes_en)["tema"] == "Coche volador bug de físicas"
+    assert pick_topic("en", usados_en, [], fuentes_en)["tema"] == "Fortnite Infinite Runs Barrier Bay EN"
+    # Mismo gameplay Fortnite, otro segmento: no repite footage.
+    runs_es = FACT_BANK[8]
+    topic = pick_topic(
+        "es", usados_es + [runs_es["tema"]], [],
+        fuentes_es + [f"{runs_es['fuente_url']}#{runs_es['start_sec']}"])
+    assert topic["tema"] == "Fortnite Infinite primera persona Cero Construcción"
 
 
 def test_generate_one_registra_seo_completo(monkeypatch, tmp_path):
@@ -115,7 +127,7 @@ def test_generate_one_registra_seo_completo(monkeypatch, tmp_path):
             return {"id": 9}
         def upload_sabias_que_video(self, i, out): seen["upload"] = i
         def approve_sabias_que(self, i): seen["approve"] = seen.get("approve", 0) + 1
-    topic = FACT_BANK[-3]
+    topic = FACT_BANK[5]
     assert gen.generate_one(Bridge(), "es", topic, str(tmp_path)) == 9
     assert seen["seo_description"] == topic["script"]["es"]
     assert "#GTA6" in seen["seo_tags"]

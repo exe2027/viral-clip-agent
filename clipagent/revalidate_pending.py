@@ -214,12 +214,13 @@ def _seo_inputs_approx(clip):
     juego (exactos), visible desconocido (coherencia 80,
     conservador), juego verificado (los clips del cerebro pasaron
     el chequeo de juego GTA VI)."""
-    hashtags, _tags = game_hashtags_tags("GTA 6")
+    game = clip.get("game") or "GTA 6"
+    hashtags, _tags = game_hashtags_tags(game)
     return {
         "hashtags": list(hashtags),
         "visible": None,
         "game_verified": True,
-        "keyword": "GTA 6",
+        "keyword": game,
         "lang": clip.get("language") or "es",
     }
 
