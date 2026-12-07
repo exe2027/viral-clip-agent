@@ -489,7 +489,7 @@ export function isFacebookUrl(url: string): boolean {
  *  de la sesión del panel (dispatchCerebro lo pone). */
 export interface SabiasJobPayload {
   fact_claim: string;
-  fact_game: "GTA V" | "GTA 6";
+  fact_game: "GTA V" | "GTA 6" | "Fortnite Infinite";
   fact_evidence_url: string;
   inspiration_url?: string;
   script_es: string;
@@ -2868,8 +2868,8 @@ async function handleFetch(req: Request, env: Env, _ctx: ExecutionContext): Prom
       // Adrian; el cerebro genera sin login manual del panel.
       const script = language === "en" ? (scriptEn || scriptEs) : scriptEs;
       if (!factClaim) return err("fact_claim es obligatorio (una frase con el dato).", 400);
-      if (factGame !== "GTA V" && factGame !== "GTA 6") {
-        return err("fact_game debe ser canónico: \"GTA V\" o \"GTA 6\".", 400);
+      if (factGame !== "GTA V" && factGame !== "GTA 6" && factGame !== "Fortnite Infinite") {
+        return err("fact_game debe ser canónico: \"GTA V\", \"GTA 6\" o \"Fortnite Infinite\".", 400);
       }
       if (!evidenceUrl || !isYoutubeUrl(evidenceUrl)) {
         return err("fact_evidence_url debe ser una URL de YouTube (el B-roll solo viene de YouTube).", 400);
@@ -2891,7 +2891,7 @@ async function handleFetch(req: Request, env: Env, _ctx: ExecutionContext): Prom
       if (language !== "es" && language !== "en") return err("language debe ser \"es\" o \"en\".", 400);
       const ok = await dispatchCerebro(env, "sabias-que", tenant, undefined, undefined, {
         fact_claim: factClaim,
-        fact_game: factGame as "GTA V" | "GTA 6",
+        fact_game: factGame as "GTA V" | "GTA 6" | "Fortnite Infinite",
         fact_evidence_url: evidenceUrl,
         ...(inspirationUrl ? { inspiration_url: inspirationUrl } : {}),
         script_es: scriptEs,
