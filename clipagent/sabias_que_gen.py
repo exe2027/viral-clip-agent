@@ -299,7 +299,7 @@ def generate_one(bridge, lang, topic, workdir):
          "-filter_complex", f"[0:v]{vf}[v]", "-map", "[v]", "-map", "1:a",
          "-t", str(dur), "-c:v", "libx264", "-c:a", "aac", out],
         check=True, capture_output=True, timeout=900)
-    item = bridge.create_sabias_que({
+    payload = {
         "tema": topic["tema"], "tipo": topic["tipo"], "idioma": lang,
         "voz": "adrian" if lang == "en" else "nandez",
         "fuente_url": topic["fuente_url"],
@@ -311,7 +311,14 @@ def generate_one(bridge, lang, topic, workdir):
         "seo_tags": "#GTA6 #GTAVI #GTA6Shorts #RockstarGames #Shorts",
         "platforms": ["youtube_shorts", "tiktok"] if lang == "en"
         else ["youtube_shorts", "tiktok", "instagram_reels", "facebook_reels"],
-    })
+    }
+    if topic.get("draft_id"):
+        # Borrador del descubridor: se REUSA su fila (crear otra
+        # con la misma fuente_url da 409 y la generación moría).
+        bridge.update_sabias_que(topic["draft_id"], payload)
+        item = {"id": topic["draft_id"]}
+    else:
+        item = bridge.create_sabias_que(payload)
     bridge.upload_sabias_que_video(item["id"], out)
     bridge.approve_sabias_que(item["id"])
     bridge.approve_sabias_que(item["id"])  # listo: auto-encola el Worker

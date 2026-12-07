@@ -512,6 +512,12 @@ class PanelBridge:
         self._ensure_login()
         return self._request("GET", "/api/publish-health")
 
+    def update_sabias_que(self, item_id, payload):
+        """PATCH /api/sabias-que/:id (guion/verificación/SEO)."""
+        self._ensure_login()
+        return self._request("PATCH", f"/api/sabias-que/{item_id}",
+                             body=payload)
+
     def upload_sabias_que_video(self, item_id, video_path):
         """PUT /api/sabias-que/:id/video con el MP4 generado."""
         self._ensure_login()
