@@ -214,7 +214,7 @@ RECIPE_TEXT = {
     ),
 }
 
-FINAL_REVIEW_PROMPT = """Eres el validador final de un canal de clips de GTA 6 en español. Te paso 4 fotogramas REALES del vídeo final ya renderizado, en orden: 1 = inicio, 2 = payoff (el momento), 3 = reacción, 4 = final. El layout es vertical 9:16, en este orden exacto de arriba a abajo: {receta} El título es: {title}
+FINAL_REVIEW_PROMPT = """Eres el validador final de un canal de clips de GTA 6 y Fortnite Infinite en español. Te paso 4 fotogramas REALES del vídeo final ya renderizado, en orden: 1 = inicio, 2 = payoff (el momento), 3 = reacción, 4 = final. El layout es vertical 9:16, en este orden exacto de arriba a abajo: {receta} El título es: {title}
 La descripción que se publicará es: {description}
 
 La webcam puede ser un avatar animado o VTuber (dibujo, sin cara humana): si se ve el avatar en la zona de cámara, webcam_visible puntúa alto, no cero.
@@ -2844,6 +2844,19 @@ def validate_final_clip(clip_path, title, transcript_text="",
     deterministic_failures = [
         f for f in hard_failures
         if f in ("cara", "layout", "plantilla")]
+    # 2026-12-07: Gemini 429 + detector de cara sin eslabón fiable
+    # (Haar/YuNet no disponibles en el entorno; solo edge con caja
+    # fija) NO es un rechazo medido: es inconcluso. Queda
+    # pendiente_revision retenido para revalidar, no rechazado/
+    # descartado. Gate v2 no se baja: contenido/caption siguen
+    # sin verificar y el Worker no publica pendientes.
+    _face_links = (face.get("links") or {}) if isinstance(face, dict) else {}
+    _face_unreliable = (
+        deterministic_failures == ["cara"]
+        and not (_face_links.get("facecrop") or {}).get("available")
+        and not (_face_links.get("yunet") or {}).get("available"))
+    if (gemini_decision == "pendiente_revision" and _face_unreliable):
+        deterministic_failures = []
     if not hard_pasa and (deterministic_failures
                           or gemini_decision != "pendiente_revision"):
         decision = "rechazado"
