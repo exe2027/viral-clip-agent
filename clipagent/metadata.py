@@ -288,6 +288,8 @@ GAME_ALIASES = {
 GAME_HASHTAGS = {
     "GTA 6": (["#GTA6", "#GTA6Clips", "#GTA", "#RockstarGames"],
               ["GTA 6", "GTA VI", "clips GTA 6", "GTA 6 gameplay", "Rockstar Games"]),
+    "GTA VI": (["#GTA6", "#GTA6Clips", "#GTA", "#RockstarGames"],
+               ["GTA 6", "GTA VI", "clips GTA 6", "GTA 6 gameplay", "Rockstar Games"]),
     "GTA V RP": (["#GTAV", "#GTARP", "#GTA5", "#Roleplay", "#GTA"],
                  ["GTA V RP", "GTA 5 RP", "GTA V roleplay", "GTA 5 gameplay", "Rockstar Games"]),
     "GTA V": (["#GTAV", "#GTA5", "#GTA", "#RockstarGames"],
