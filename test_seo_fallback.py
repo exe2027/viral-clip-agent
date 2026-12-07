@@ -145,6 +145,19 @@ class TestFallbackEs(unittest.TestCase):
             self.assertTrue(pkg2["dedupe_verified"])
 
 
+class TestFallbackEvidenceLowConVoz(unittest.TestCase):
+    def test_low_con_transcripcion_y_cita_no_muere_vacio(self):
+        # Regresión 2026-12-07: Gemini 429 + evidence low (sin
+        # acción repetida del léxico) dejaba título vacío/SEO
+        # 26-38 aunque había transcripción y cita real.
+        card=dict(CARD_ES, evidence="low", what=None, what_key=None)
+        pkg=_package(card)
+        self.assertEqual(pkg["pkg_source"], "fallback")
+        self.assertIsNotNone(pkg["best_title"])
+        for score in _scores(pkg, "es").values():
+            self.assertGreaterEqual(score, 80)
+
+
 class TestFallbackEn(unittest.TestCase):
     def test_ficha_en_buena_tiktok_youtube_80(self):
         pkg = _package(CARD_EN, lang="en")

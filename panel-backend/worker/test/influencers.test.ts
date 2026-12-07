@@ -369,7 +369,7 @@ describe("puerta ampliada: los 4 virales de campaña FAMOSOS también se pueden 
   });
 });
 
-describe("puerta de activación = 24 habilitados de streamers.yaml (2026-12-02)", () => {
+describe("puerta de activación = 34 habilitados de streamers.yaml (2026-12-07 Fortnite)", () => {
   test("anti-deriva: la lista TS espeja enabled:true del YAML", () => {
     const yaml = readFileSync(join(import.meta.dir, "../../../streamers.yaml"), "utf8");
     const enabled: string[] = [];
@@ -377,12 +377,14 @@ describe("puerta de activación = 24 habilitados de streamers.yaml (2026-12-02)"
       const name = (block.split("\n")[0] as string).trim();
       if (/^    enabled: true$/m.test(block)) enabled.push(name);
     }
-    expect(enabled).toHaveLength(24);
+    expect(enabled).toHaveLength(34);
     expect([...ACTIVATABLE_INFLUENCER_HANDLES]).toEqual(enabled);
     expect(isActivatableInfluencer("bobby_vanriper")).toBe(false);
     expect(isActivatableInfluencer("Bobby Van Riper")).toBe(false);
     expect(isActivatableInfluencer("Kai Cenat")).toBe(true);
     expect(isActivatableInfluencer("@IShowSpeed")).toBe(true);
+    expect(isActivatableInfluencer("agustin51")).toBe(true);
+    expect(isActivatableInfluencer("@ninja")).toBe(true);
   });
 
   test("POST activo 201 para los 10 que faltaban en la puerta", async () => {
