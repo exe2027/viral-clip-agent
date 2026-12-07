@@ -1171,6 +1171,10 @@ def check_title_detail(title, moment_card):
     for alias in found_games:
         canonical = KNOWN_GAMES[alias]
         allowed = GAME_ALIASES.get(game or "", set())
+        # Negación exacta ("esto no es GTA 6, es GTA V"): nombrar
+        # el juego negado es veraz, no una afirmación falsa.
+        if re.search(r"\b(no es|not)\s+" + re.escape(alias) + r"\b", low):
+            continue
         if alias not in allowed:
             reasons.append(f"el título dice '{canonical}' pero el juego real "
                            f"es '{card.get('game_label')}'")

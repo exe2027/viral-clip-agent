@@ -921,3 +921,18 @@ viral_source:
   cooldown_days: 7       # no reprocesar el mismo vídeo antes de 7 días
   youtube_channels: []   # vacío = canales de YouTube de streamers.yaml; si se llena, solo estos
   state_file: viral-source-claims.json  # claims vídeo -> tenant (un vídeo, UNA sola cuenta)
+
+# Formato ¿Sabías que...? (SPEC-sabias-que-v2): criterios duros,
+# sin defaults silenciosos (clipagent/sabias_que.load_sabias_config).
+sabias_que:
+  enabled: true
+  min_duration_s: 30
+  max_duration_s: 45
+  languages: ["es", "en"]
+  require_human_approval: true
+  disputed_phrases: ["13 años", "13 years", "tardó 13 años", "13 años en desarrollarse"]
+  script_link_words: ["es", "en", "la", "el", "los", "las", "un", "una", "y", "o", "pero", "como", "que", "de", "con", "por", "su", "se", "lo", "al", "del", "a"]
+  allow_instagram_download: false
+  state_file: "sabias-claims.json"
+  cooldown_days: 7
+  primary_source_channels: ["rockstargames"]
