@@ -100,6 +100,10 @@ class TestSingleList(unittest.TestCase):
             # fama 18:50 (734 seguidores), no se vigila.
             "dasgasd3m", "arthurtv", "dylanpage",
             "bendadonnn",
+            # Fortnite Infinite (2026-12-07, mismas cuentas AVC):
+            # 5 ES + 5 EN, categoría Fortnite en Twitch.
+            "agustin51", "lolito", "staxx", "vicens", "xfarganx",
+            "ninja", "sypherpk", "nickeh30", "couragejd", "clix",
         })
         self.assertIn("illojuan", watched)
         from clipagent.publish import load_whitelist
@@ -127,8 +131,9 @@ class TestSingleList(unittest.TestCase):
             "peereira7": "2026-11-19",
             "noni": "2026-11-19",
         }
+        # 12 ES GTA VI + 5 ES Fortnite Infinite (2026-12-07).
         self.assertEqual(len([e for e in entries
-                              if e["language"] == "es"]), 12)
+                              if e["language"] == "es"]), 17)
         for name, fecha in esperado.items():
             with self.subTest(streamer=name):
                 e = streamers.get_streamer(name, entries)
@@ -160,7 +165,8 @@ class TestSingleList(unittest.TestCase):
         from clipagent.category import is_gta6
         entries = streamers.load_streamers()
         en = [e for e in entries if e["language"] == "en"]
-        self.assertEqual(len(en), 13)
+        # 13 EN GTA VI (1 desactivado) + 5 EN Fortnite Infinite.
+        self.assertEqual(len(en), 18)
         esperado = {
             "kaicenat": ("twitch", "https://www.twitch.tv/kaicenat",
                          "2026-11-18",

@@ -193,6 +193,7 @@ class TestColaVieja(unittest.TestCase):
         clip = self._clip()
         clip["viral"]["quality_gate"].update({
             "gate_version": 2, "contenido_principal": "gameplay",
+            "gameplay_verificado": True,
             "caption_verificado": True})
         self.assertFalse(_needs_work(clip))
 

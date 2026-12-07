@@ -153,7 +153,8 @@ class TestLiveScanPhase(unittest.TestCase):
 
     def test_sin_nadie_en_vivo_reporta_sin_directos(self):
         rep = self._run_main([])
-        rep.assert_called_once_with("sin_directos", "nadie en GTA VI")
+        rep.assert_called_once_with("sin_directos",
+                                     "nadie en GTA VI/Fortnite Infinite")
 
 
 class TestLiveCutPhase(unittest.TestCase):

@@ -48,7 +48,7 @@ import sys
 import tempfile
 import time
 
-from .final_review import validate_final_clip
+from .final_review import transcript_text_for_srt, validate_final_clip
 from .metadata import game_hashtags_tags
 from .panel_bridge import PanelBridge
 from .quality_gate import build_quality_gate
@@ -290,11 +290,29 @@ def _revalidate_one(bridge, clip, cfg, workdir, validate_fn=None,
             path, workdir, clip["id"], clip.get("language") or "es")
     except Exception:  # noqa: BLE001 - sin SRT se valida igual
         srt_path = None
+    transcript_text = transcript_text_for_srt(srt_path)
+    if not transcript_text and srt_path:
+        # transcribe_clip_to_srt no escribe .transcript.json:
+        # el texto sale del propio SRT (sin marcas de tiempo).
+        try:
+            lines = []
+            for line in open(srt_path, encoding="utf-8"):
+                line = line.strip()
+                if not line or line.isdigit() or "-->" in line:
+                    continue
+                lines.append(line)
+            transcript_text = " ".join(lines)
+        except OSError:
+            transcript_text = ""
+    viral = _viral(clip)
     try:
         result = validate_fn(
             path, clip.get("seo_title") or clip.get("title") or "",
+            transcript_text=transcript_text,
             description=clip.get("seo_description") or "",
-            plantilla=clip.get("plantilla"), cfg=cfg, srt_path=srt_path)
+            plantilla=clip.get("plantilla") or viral.get("plantilla"),
+            avatar=bool(viral.get("avatar")),
+            cfg=cfg, srt_path=srt_path)
     except Exception as exc:  # noqa: BLE001 - el validador promete
         # no lanzar; si lo hace, es error, no un pasa.
         return "error", f"el validador lanzó: {exc}"

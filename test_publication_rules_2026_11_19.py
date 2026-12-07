@@ -518,8 +518,9 @@ class TestPlanDaily(unittest.TestCase):
         self.assertEqual(len(plan["publicaciones"]), 1)
         self.assertIn("rep", plan["en_cola"])
 
-    def test_dia_libre_rota_y_deja_la_cuenta_en_cero(self):
-        # Un día en el que TikTok tiene día libre: capacidad 0.
+    def test_sin_dia_libre_publica_todos_los_dias(self):
+        # Regla vigente 2026-11-30/12-04: 3-5/día todos los días,
+        # rest_day_per_week=0; el antiguo día libre ya no frena.
         day = None
         for offset in range(14):
             cand = (date(2026, 11, 20) + timedelta(days=offset))
@@ -531,9 +532,8 @@ class TestPlanDaily(unittest.TestCase):
         plan = plan_daily([_clip("libre", 90, platform="tiktok")],
                           queue=self._queue(), day=day,
                           accounts_info=_normal_accounts(["tiktok"]))
-        self.assertEqual(plan["publicaciones"], [])
-        self.assertIn("libre", plan["en_cola"])
-        self.assertTrue(any("día libre" in a for a in plan["alertas"]))
+        self.assertEqual(len(plan["publicaciones"]), 1)
+        self.assertFalse(any("día libre" in a for a in plan["alertas"]))
 
     def test_maximo_duro_solo_con_cuenta_madura_y_alcance(self):
         day = _free_day(["tiktok"])

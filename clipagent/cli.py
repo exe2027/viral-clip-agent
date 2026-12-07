@@ -3,6 +3,7 @@ Fase 5 lo completa con start/stop/status/add/queue/worker/watch/
 publish). Uso: python -m clipagent <comando> [opciones].
 """
 import argparse
+import json
 import os
 import sys
 
@@ -275,7 +276,6 @@ def main(argv=None):
         return 0
     if args.command == "status":
         from .service import service_status
-        import json
         st = service_status()
         print(f"servicio: {'corriendo' if st['corriendo'] else 'detenido'}"
               + (f" (pid {st['supervisor_pid']})"
@@ -358,13 +358,11 @@ def main(argv=None):
         from .panel import run_panel
         return run_panel(args.port)
     if args.command == "recalibrate":
-        import json
         from .learning import run_recalibrate
         report = run_recalibrate(args.db)
         print(json.dumps(report, indent=2, ensure_ascii=False))
         return 0
     if args.command == "metrics":
-        import json
         from .metrics import collect, report
         if args.collect:
             print(json.dumps(collect(args.db), indent=2,

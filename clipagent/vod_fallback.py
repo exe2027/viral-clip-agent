@@ -1212,8 +1212,12 @@ def burn_and_enqueue(bridge, streamer, vod_id, out_dir, clip, cfg=None,
     # plataforma (el manifiesto lleva {score: n} y el POST con
     # dicts daría 400).
     viral_payload = {}
-    if isinstance(viral_score, dict) and viral_score:
-        viral_payload["viral_score"] = viral_score
+    if isinstance(total, (int, float)) and total:
+        # parseViralInput exige viral_score NUMÉRICO 0-100; el
+        # dict del manifiesto ({total, chat_multiple}) daba 400
+        # en el POST y el clip renderizado se perdía.
+        viral_payload["viral_score"] = float(total)
+        viral_payload["viral_breakdown"] = dict(viral_score)
     if _flat_seo:
         viral_payload["seo_scores"] = dict(_flat_seo)
     breakdown = clip.get("viral_breakdown")

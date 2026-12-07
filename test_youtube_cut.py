@@ -654,7 +654,7 @@ class TestRunYoutubeClips(unittest.TestCase):
         self.assertEqual(payload["source_key"], VIDEO_ID)
         self.assertEqual(payload["source_id"], 0)
         viral = payload["viral"]
-        self.assertEqual(viral["viral_score"]["total"], 54.4)
+        self.assertEqual(viral["viral_score"], 54.4)
         self.assertEqual(viral["seo_scores"], {
             p: clip["seo_scores"][p]["score"]
             for p in ("youtube_shorts", "tiktok", "instagram_reels",

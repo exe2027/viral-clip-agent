@@ -2011,6 +2011,13 @@ class LiveCutterSession(LiveSession):
             # salta solo cuando no hay seo (record.get("seo")
             # vacío, caso retenido).
             _viral = dict(record.get("viral") or {})
+            _viral_total = _review.get("viral_revisado")
+            if _viral_total is None:
+                _viral_total = record.get("viral_total")
+            if isinstance(_viral_total, (int, float)):
+                _viral["viral_score"] = float(_viral_total)
+            if yt_priority is not None:
+                _viral["priority"] = int(round(yt_priority))
             if record.get("quality_gate"):
                 _viral["quality_gate"] = record["quality_gate"]
             if record.get("needs_human_review"):

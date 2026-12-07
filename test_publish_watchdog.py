@@ -152,14 +152,14 @@ def test_warmup_daily_cap():
 def test_resolve_rules_from_d1():
     rules = resolve_rules(LIVE_SETTINGS)
     assert rules["sebastian"]["youtube"] == {
-        "plan": 6, "max": 6, "spacing_h": 4, "new_daily": 6}
+        "plan": 6, "max": 6, "spacing_h": 3, "new_daily": 6}
     assert rules["sebastian"]["tiktok"]["plan"] == 2
     assert rules["sebastian"]["tiktok"]["max"] == 3
     assert rules["sebastian"]["tiktok"]["spacing_h"] == 2
     assert rules["sebastian"]["tiktok"]["new_daily"] == 1
     assert rules["sebastian"]["instagram"]["max"] == 3
     assert rules["sebastian"]["facebook"]["max"] == 3
-    assert rules["sebastian"]["rolling_max"] == 3
+    assert rules["sebastian"]["rolling_max"] == 5
     assert rules["sebastian"]["from_d1"] is True
     assert rules["kaez"]["youtube"]["max"] == 6
 
@@ -167,11 +167,11 @@ def test_resolve_rules_from_d1():
 def test_resolve_rules_fallback_limits():
     rules = resolve_rules([])
     assert rules["sebastian"]["from_d1"] is False
-    # limits.yaml (reglas 2026-11-19): YT plan 1/máx 2.
-    assert rules["sebastian"]["youtube"]["plan"] == 1
-    assert rules["sebastian"]["youtube"]["max"] == 2
-    assert rules["sebastian"]["tiktok"]["plan"] == 2
-    assert rules["sebastian"]["tiktok"]["max"] == 3
+    # limits.yaml vigente: piso 3 / techo 5 por plataforma.
+    assert rules["sebastian"]["youtube"]["plan"] == 3
+    assert rules["sebastian"]["youtube"]["max"] == 5
+    assert rules["sebastian"]["tiktok"]["plan"] == 3
+    assert rules["sebastian"]["tiktok"]["max"] == 5
 
 
 # --- Republicaciones -------------------------------------------------------

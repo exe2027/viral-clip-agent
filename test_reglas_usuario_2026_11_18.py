@@ -153,6 +153,9 @@ class TestReglas20261118Streamers(unittest.TestCase):
             "kaicenat", "ishowspeed", "n3on", "xqc",
             "theburntpeanut", "burn", "kaysan", "willneff",
             "dasgasd3m", "arthurtv", "dylanpage", "bendadonnn",
+            # Fortnite Infinite (2026-12-07): 5 ES + 5 EN.
+            "agustin51", "lolito", "staxx", "vicens", "xfarganx",
+            "ninja", "sypherpk", "nickeh30", "couragejd", "clix",
         })
 
 
@@ -165,12 +168,14 @@ class TestReglas20261118SinFranja(unittest.TestCase):
             "morning": ("12:00", "14:00"),
             "afternoon": ("18:00", "20:00"),
             "night": ("21:00", "23:00")})
-        # Topes nuevos 2026-11-19 (anti-ban).
-        self.assertEqual(DAILY_LIMITS["youtube_shorts"], (1, 2))
-        self.assertEqual(DAILY_LIMITS["tiktok"], (2, 3))
-        self.assertEqual(DAILY_LIMITS["instagram_reels"], (1, 2))
-        self.assertEqual(DAILY_LIMITS["facebook_reels"], (1, 2))
-        self.assertEqual(MIN_SPACING_HOURS, 3)
+        # Cuotas vigentes 2026-11-30: piso 3 / techo 5 por
+        # plataforma y cuenta en 24 h (sustituyen los topes
+        # 2026-11-19).
+        self.assertEqual(DAILY_LIMITS["youtube_shorts"], (3, 5))
+        self.assertEqual(DAILY_LIMITS["tiktok"], (3, 5))
+        self.assertEqual(DAILY_LIMITS["instagram_reels"], (3, 5))
+        self.assertEqual(DAILY_LIMITS["facebook_reels"], (3, 5))
+        self.assertEqual(MIN_SPACING_HOURS, 2)  # espaciado 90-180 min
         self.assertEqual(NEW_ACCOUNT_DAILY, 1)
 
 

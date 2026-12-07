@@ -393,7 +393,12 @@ class TestEnqueuePanelQualityGate(unittest.TestCase):
             record = self._record(None)
             record.pop("quality_gate")
             session._enqueue_panel(record)
-            self.assertNotIn("viral", bridge.payloads[0])
+            # Sin veredicto no hay quality_gate; viral solo lleva
+            # viralidad numérica + prioridad para la puerta 45.
+            self.assertNotIn("quality_gate",
+                             bridge.payloads[0].get("viral") or {})
+            self.assertIsInstance(
+                bridge.payloads[0]["viral"]["viral_score"], float)
 
 
 class TestEnqueuePublishQualityGate(unittest.TestCase):

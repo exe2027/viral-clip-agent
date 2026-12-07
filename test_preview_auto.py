@@ -149,6 +149,8 @@ def _vod_clip():
             "title_es": "Rubius ríe", "title_en": "Rubius laughs",
             "viral": {"best_title": "Rubius ríe",
                       "description": "d", "tags": ["#GTA6"]},
+            "game": "GTA VI",
+            "moment_card": {"game": "GTA VI"},
             "viral_score": {"total": 55.0, "chat_multiple": 1.2},
             "seo_scores": _seo(92)}
 
@@ -201,15 +203,17 @@ class TestVodPreviewAuto(unittest.TestCase):
         self.assertEqual(bridge.seen, [101])
 
     def test_pendiente_queda_retenido_gate_v2(self):
-        # Gate duro 2026-12-03: pendiente = fail-closed, no encola.
+        # Pendiente (juez no disponible, p. ej. Gemini 429) se
+        # registra RETENIDO para revalidación: gate v2 fail-closed
+        # en el Worker, sin preview marcado y sin publicarse.
         self._patch_subtitles()
         self._patch_review("pendiente_revision")
         bridge = FakeBridge()
         panel_id, why = burn_and_enqueue(
             bridge, "rubius", "2932415021", self.tmp.name, _vod_clip())
-        self.assertIsNone(panel_id)
-        self.assertIn("gate duro", why)
-        self.assertEqual(bridge.created, [])
+        self.assertEqual(panel_id, 101, why)
+        self.assertEqual(len(bridge.created), 1)
+        self.assertEqual(bridge.seen, [])
 
     def test_rechazado_no_se_encola(self):
         self._patch_subtitles()

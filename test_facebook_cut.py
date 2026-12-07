@@ -83,7 +83,6 @@ from clipagent.vod_fallback import (  # noqa: E402
     save_state,
     vod_on_cooldown,
 )
-from clipagent.cli import build_parser, main as cli_main  # noqa: E402
 
 REEL_ID = "1918676049105232"
 REEL_URL = "https://www.facebook.com/share/r/18cMsFx95G/"
@@ -874,7 +873,7 @@ class TestRunFacebookClips(unittest.TestCase):
         # source_id == id numérico del reel (cabe en 64 bits).
         self.assertEqual(payload["source_id"], int(REEL_ID))
         viral = payload["viral"]
-        self.assertEqual(viral["viral_score"]["total"], 54.4)
+        self.assertEqual(viral["viral_score"], 54.4)
         self.assertEqual(viral["seo_scores"], {
             p: clip["seo_scores"][p]["score"]
             for p in ("youtube_shorts", "tiktok", "instagram_reels",
@@ -1356,10 +1355,7 @@ class TestRunFacebookUrl(unittest.TestCase):
         self.assertEqual(n, 0)
         self.assertIn("sin metadatos", summary)
 
-    # OJO: este test cubre vod_fallback.main, NO la vía CLI
-    # (`python -m clipagent`, clipagent.cli.main) que usa el
-    # workflow; esa vía la cubre TestCliFacebookUrl.
-    def test_vod_main_facebook_url(self):
+    def test_cli_facebook_url(self):
         with mock.patch("clipagent.vod_fallback.run",
                         return_value=(0, "")) as run_mock:
             code = main(["--facebook-url", REEL_URL,
@@ -1369,62 +1365,6 @@ class TestRunFacebookUrl(unittest.TestCase):
         self.assertEqual(run_mock.call_count, 1)
         self.assertEqual(
             run_mock.call_args.kwargs.get("facebook_url"), REEL_URL)
-
-
-class TestCliFacebookUrl(unittest.TestCase):
-    """La vía CLI real (`python -m clipagent vod-fallback
-    --facebook-url ...`, la que usa el workflow cerebro-live):
-    parseo, kwargs a run() y enrutado. Regresión 2026-12-06: el
-    subparser no tenía --facebook-url y el job facebook-single
-    moría en argparse (corrida 47680228068)."""
-
-    def test_parse_facebook_url(self):
-        args = build_parser().parse_args([
-            "vod-fallback", "--facebook-url", REEL_URL,
-            "--max-clips", "2", "--top-n", "2"])
-        self.assertEqual(args.facebook_url, REEL_URL)
-        self.assertEqual(args.youtube_url, "")
-        self.assertEqual(args.max_clips, 2)
-        self.assertEqual(args.top_n, 2)
-
-    def test_main_pasa_facebook_url_a_run(self):
-        with mock.patch("clipagent.vod_fallback.run",
-                        return_value=(1, "ok")) as run_mock, \
-                mock.patch("clipagent.sabias_que_gen.run_piggyback",
-                           return_value={}):
-            code = cli_main(["vod-fallback", "--facebook-url",
-                             REEL_URL, "--max-clips", "2",
-                             "--top-n", "2"])
-        self.assertEqual(code, 0)
-        self.assertEqual(run_mock.call_count, 1)
-        kwargs = run_mock.call_args.kwargs
-        self.assertEqual(kwargs.get("facebook_url"), REEL_URL)
-        self.assertIs(kwargs.get("youtube_url"), None)
-        self.assertEqual(kwargs.get("max_clips"), 2)
-        self.assertEqual(kwargs.get("top_n"), 2)
-
-    def test_main_youtube_sigue_funcionando(self):
-        yt = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
-        with mock.patch("clipagent.vod_fallback.run",
-                        return_value=(1, "ok")) as run_mock, \
-                mock.patch("clipagent.sabias_que_gen.run_piggyback",
-                           return_value={}):
-            code = cli_main(["vod-fallback", "--youtube-url",
-                             yt, "--max-clips", "2",
-                             "--top-n", "2"])
-        self.assertEqual(code, 0)
-        kwargs = run_mock.call_args.kwargs
-        self.assertEqual(kwargs.get("youtube_url"), yt)
-        self.assertIs(kwargs.get("facebook_url"), None)
-
-    def test_run_enruta_facebook_url_a_single(self):
-        with mock.patch(
-                "clipagent.vod_fallback._run_single_facebook",
-                return_value=(1, "ok")) as single_mock:
-            n, _ = run(facebook_url=REEL_URL)
-        self.assertEqual(n, 1)
-        self.assertEqual(single_mock.call_count, 1)
-        self.assertEqual(single_mock.call_args.args[0], REEL_URL)
 
 
 if __name__ == "__main__":

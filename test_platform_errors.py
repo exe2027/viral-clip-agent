@@ -80,19 +80,20 @@ class TestCheckLimits(unittest.TestCase):
         q = _queue(self.tmp.name)
         with mock.patch.object(publisher, "_now_chile",
                                return_value=self._now(20)):
-            for i in range(2):  # techo de youtube_shorts = 2
+            for i in range(5):  # techo/rolling youtube_shorts = 5
                 item = q.enqueue(f"/tmp/c{i}.mp4", "youtube_shorts")
                 q.mark_published(item, f"vid{i}")
             ok, msg = check_limits(q, "youtube_shorts")
             self.assertFalse(ok)
-            self.assertIn("tope diario", msg)
+            self.assertTrue("tope diario" in msg or "rolling 24 h" in msg, msg)
 
     def test_plan_cubierto_bloquea_antes_del_techo(self):
         q = _queue(self.tmp.name)
         with mock.patch.object(publisher, "_now_chile",
                                return_value=self._now(20)):
-            item = q.enqueue("/tmp/c0.mp4", "youtube_shorts")
-            q.mark_published(item, "vid0")  # plan YT = 1 (2026-11-19)
+            for i in range(3):  # piso/plan YT = 3 (2026-11-30)
+                item = q.enqueue(f"/tmp/c{i}.mp4", "youtube_shorts")
+                q.mark_published(item, f"vid{i}")
             ok, msg = check_limits(q, "youtube_shorts")
             self.assertFalse(ok)
             self.assertIn("plan del día cubierto", msg)

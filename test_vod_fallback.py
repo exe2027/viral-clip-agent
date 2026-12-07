@@ -603,8 +603,7 @@ class TestBurnAndEnqueueSeoPatch(unittest.TestCase):
         self.assertTrue(all(
             isinstance(v, (int, float))
             for v in payload["viral"]["seo_scores"].values()))
-        self.assertEqual(payload["viral"]["viral_score"]["total"],
-                         53.8)
+        self.assertEqual(payload["viral"]["viral_score"], 53.8)
         self.assertEqual(payload["viral"]["priority"],
                          panel_score(53.8, _seo(94), 1.9))
         self.assertNotIn("source_key", payload)

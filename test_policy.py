@@ -120,11 +120,16 @@ class TestEvaluate(unittest.TestCase):
         self.assertIn("GTA VI", r["reason"])
 
     def test_categoria_otro_juego_descarta(self):
+        # Fortnite Infinite es segundo juego AVC desde 2026-12-07:
+        # su categoría Twitch ("Fortnite") publica; otro juego no.
         c = clip()
         c["category"] = "Fortnite"
         r = policy.evaluate(c, "youtube_shorts", cfg=base_cfg())
+        self.assertEqual(r["decision"], "publicar")
+        c["category"] = "Valorant"
+        r = policy.evaluate(c, "youtube_shorts", cfg=base_cfg())
         self.assertEqual(r["decision"], "descartado")
-        self.assertIn("GTA VI", r["reason"])
+        self.assertIn("Fortnite Infinite", r["reason"])
 
     def test_sin_categoria_verificada_no_retiene_en_publicacion(self):
         # Sin categoría NO se retiene en publicación (commit 18d3a30):

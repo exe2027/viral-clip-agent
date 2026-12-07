@@ -57,7 +57,7 @@ PATTERNS = {
 # sigue siendo hallazgo. "password-de-prueba-no-imprimir" es la
 # fixture de test_avc_cli.py (credencial inventada para comprobar
 # que la CLI nunca la imprime), no una credencial real.
-PLACEHOLDERS = {"fake-key", "tu-clave", "tu-token", "clave123",
+PLACEHOLDERS = {"fake-key", "fish-key", "tu-clave", "tu-token", "clave123",
                 "desde_env_file", "DESDE_CONFIG",
                 "password-de-prueba-no-imprimir"}
 

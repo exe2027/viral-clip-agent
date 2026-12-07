@@ -71,7 +71,7 @@ class TestLiveScan(unittest.TestCase):
         self.assertEqual(r["live"], [])
         # 25 entries - Bobby Van Riper (desactivado por la regla de
         # fama 18:50): 24 vigilados.
-        self.assertEqual(r["checked"], 24)
+        self.assertEqual(r["checked"], 34)  # 24 GTA VI + 10 Fortnite
 
     def test_virales_campana_en_barrido_y_bobby_fuera(self):
         """Los 4 virales famosos de campaña entran al live scan (el
@@ -90,7 +90,7 @@ class TestLiveScan(unittest.TestCase):
         self.assertEqual({x["language"] for x in r["live"]}, {"en"})
         self.assertNotIn("bobby_vanriper", names)
         self.assertNotIn("bobby_vanriper", " ".join(r["skipped"]))
-        self.assertEqual(r["checked"], 24)
+        self.assertEqual(r["checked"], 34)  # 24 GTA VI + 10 Fortnite
 
     def test_matriz_lleva_el_idioma_del_canal(self):
         # 2026-11-19, calibración: el workflow pasa --lang al corte

@@ -1560,10 +1560,13 @@ export function parseClipInput(body: Record<string, unknown>, rawSettings: Recor
     if (typeof body.score !== "number" || !Number.isInteger(body.score) || body.score < 0) {
       return "score debe ser un número entero mayor o igual a 0.";
     }
-    // Viralidad mínima desde Ajustes (default 45): un clip que no
-    // llega no entra en la Cola, salvo rescate válido (arriba).
-    if (body.score < eff.min_virality && !isRescue) {
-      return `Viralidad ${body.score}: bajo el mínimo de ${eff.min_virality} en Ajustes. Busca un momento más fuerte.`;
+    // Viralidad mínima desde Ajustes (default 45): se mide con
+    // viral.viral_score cuando viaja; `score` es prioridad de
+    // orden y puede ser <45 en un clip viral válido.
+    const viralityForGate = typeof viralParsed.viral_score === "number"
+      ? viralParsed.viral_score : body.score;
+    if (viralityForGate < eff.min_virality && !isRescue) {
+      return `Viralidad ${viralityForGate}: bajo el mínimo de ${eff.min_virality} en Ajustes. Busca un momento más fuerte.`;
     }
     score = body.score;
   }
@@ -5002,14 +5005,14 @@ export default {
         // no tenían catch y un "Too many subrequests" cortaba la
         // cadena entera).
         const dispatchBudget = new HeavyDispatchBudget();
-        if ((r.ran || r.gate.liveDue) && dispatchBudget.allow("live")) await maybeDispatchLive(env, tenant).catch(() => {});
+        if (r.gate.liveDue && dispatchBudget.allow("live")) await maybeDispatchLive(env, tenant).catch(() => {});
         // Vigilante (2026-11-19): mismo sitio que panel-live —
         // dispara panel-watchdog con throttle de 10 min y sin
         // disparar si ya hay una corrida del vigilante en curso
         // para ese tenant (maybeDispatchWatchdog). Solo si el
         // Worker de ese tenant está en marcha (r.ran) o si la
         // puerta dice que el dispatch toca (r.gate.watchdogDue).
-        if ((r.ran || r.gate.watchdogDue) && dispatchBudget.allow("watchdog")) await maybeDispatchWatchdog(env, tenant).catch(() => {});
+        if (r.gate.watchdogDue && dispatchBudget.allow("watchdog")) await maybeDispatchWatchdog(env, tenant).catch(() => {});
         // Validador de suministro: en marcha pero sin clips en
         // Cola durante horas = atascado (avisa 1 vez cada 6 h).
         await maybeAlertWorkerStuck(env, tenant, event.scheduledTime);
@@ -5019,12 +5022,12 @@ export default {
         // analíticas en SU chat vinculado). Solo corre si el
         // Worker de ese tenant está en marcha (r.ran) o si la
         // puerta dice que toca el dispatch diario (r.gate.dailyDue).
-        if ((r.ran || r.gate.dailyDue) && dispatchBudget.allow("telegram_daily")) await maybeSendDailyTelegram(env, tenant, event.scheduledTime).catch(() => {});
+        if (r.gate.dailyDue && dispatchBudget.allow("telegram_daily")) await maybeSendDailyTelegram(env, tenant, event.scheduledTime).catch(() => {});
         // Pasada diaria del cerebro (09:00 Santiago, una vez al
         // día por tenant en marcha): dispara panel-daily al
         // workflow genérico. Solo si el Worker está en marcha
         // (r.ran) o si la puerta dice que toca (r.gate.dailyDue).
-        if ((r.ran || r.gate.dailyDue) && dispatchBudget.allow("dispatch_daily")) await maybeDispatchDaily(env, tenant, event.scheduledTime).catch(() => {});
+        if (r.gate.dailyDue && dispatchBudget.allow("dispatch_daily")) await maybeDispatchDaily(env, tenant, event.scheduledTime).catch(() => {});
         // Validación diaria de cuentas (spec 2026-11-23): primera
         // pasada >= 15:00 Chile, una vez al día, DESPUÉS del ciclo
         // publicador y con su propio catch: nunca bloquea el corte
@@ -5037,7 +5040,7 @@ export default {
         // Solo si el Worker está en marcha (r.ran) o la puerta
         // dice que toca (r.gate.revalidateDue); con su propio
         // catch: nunca bloquea el ciclo.
-        if ((r.ran || r.gate.revalidateDue) && dispatchBudget.allow("revalidate")) await maybeDispatchRevalidate(env, tenant, event.scheduledTime).catch(() => {});
+        if (r.gate.revalidateDue && dispatchBudget.allow("revalidate")) await maybeDispatchRevalidate(env, tenant, event.scheduledTime).catch(() => {});
         // Verificador de subidas (2026-12-04): cada hora, sin que
         // nadie mire el panel, revisa por plataforma + idioma si
         // se está subiendo (publicados 24 h con la misma fuente
@@ -5052,19 +5055,26 @@ export default {
         // tumba el ciclo.
         if (await isWorkerRunning(env.DB, tenant).catch(() => false)) {
           await maybeRunPublishHealthCheck(env.DB, tenant, event.scheduledTime, async (health) => {
-            const anyPublishable = health.channels.some(
-              (c) => c.queues.clips.publishable_queue > 0 || c.queues.sabias_que.publishable_queue > 0,
-            );
-            if (anyPublishable) {
-              await autoEnqueueTopClips(env, tenant).catch(() => {});
-              await autoEnqueueSabiasQue(env, tenant).catch(() => {});
-            } else {
-              // Sin material publicable: generación dentro del
-              // proyecto. panel-live corre el cerebro (clips
-              // ES/EN + piggyback «sabías que» EN/ES de
-              // clipagent.sabias_que_gen) sin login manual.
+            // Destrabado POR COLA: un «sabías que» publicable no
+            // debe tapar clips en cero (ni al revés).
+            const clipsPublishable = health.channels.some(
+              (c) => c.queues.clips.publishable_queue > 0);
+            const sabiasPublishable = health.channels.some(
+              (c) => c.queues.sabias_que.publishable_queue > 0);
+            const clipsNeed = health.channels.some(
+              (c) => c.queues.clips.projected < c.queues.clips.floor);
+            const sabiasNeed = health.channels.some(
+              (c) => c.queues.sabias_que.projected < c.queues.sabias_que.floor);
+            if (clipsPublishable) await autoEnqueueTopClips(env, tenant).catch(() => {});
+            if (sabiasPublishable) await autoEnqueueSabiasQue(env, tenant).catch(() => {});
+            if (clipsNeed || (sabiasNeed && !sabiasPublishable)) {
+              // Generación dentro del proyecto. panel-live corre
+              // el cerebro (clips ES/EN + piggyback «sabías que»)
+              // sin login manual; throttles internos mandan.
               await maybeDispatchLive(env, tenant).catch(() => {});
-              if (dispatchBudget.allow("revalidate")) await maybeDispatchRevalidate(env, tenant, event.scheduledTime).catch(() => {});
+              if (clipsNeed && dispatchBudget.allow("revalidate")) {
+                await maybeDispatchRevalidate(env, tenant, event.scheduledTime).catch(() => {});
+              }
             }
           }).catch(() => {});
         }
