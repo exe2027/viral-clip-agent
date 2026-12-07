@@ -19,6 +19,20 @@ export function isGtaViGame(game: unknown): boolean {
 }
 
 export const GTA_VI_GAME = "GTA VI";
+export const FORTNITE_INFINITE_GAME = "Fortnite Infinite";
+export const SUPPORTED_GAMES = [GTA_VI_GAME, FORTNITE_INFINITE_GAME] as const;
+
+/** Juego canónico soportado (2026-12-07: GTA VI + Fortnite Infinite
+ * en las mismas cuentas) o null. La categoría Twitch/Kick de
+ * Fortnite Infinite es "Fortnite". */
+export function supportedGame(game: unknown): string | null {
+  if (isGtaViGame(game)) return GTA_VI_GAME;
+  if (typeof game !== "string") return null;
+  const n = game.toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (n === "fortnite" || n === "fortniteinfinite" || n === "fortnitebattleroyale") return FORTNITE_INFINITE_GAME;
+  return null;
+}
+export function isSupportedGame(game: unknown): boolean { return supportedGame(game) !== null; }
 
 // ---------------------------------------------------------------------------
 // CONFIGURACIÓN del panel (pestaña Ajustes, 2026-11-18): todo lo que el
