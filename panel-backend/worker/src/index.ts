@@ -74,6 +74,8 @@ import {
   extractBaseSettings,
   isCampaignStreamer,
   isGtaViGame,
+  isSupportedGame,
+  supportedGame,
   isActivatableInfluencer,
   isPruneHour,
   isTokenRevoked,
@@ -206,7 +208,7 @@ import { HeavyDispatchBudget } from "./subrequest-budget";
 import { buildDailyPlanForTenant } from "./daily-plan";
 import { computeDailyCounters } from "./counters";
 import { computePublishHealth, maybeRunPublishHealthCheck } from "./publish-health";
-import {
+import { CLIP_KEY_RE,
   r2KeyForClip,
   r2KeyForSabiasQue,
   r2KeyForWatermark,
@@ -928,14 +930,14 @@ function parseInfluencerInput(body: Record<string, unknown>): NewInfluencer | st
   // Categoría (0018): este panel es solo GTA VI; sin game se pone
   // GTA VI. La fecha del permiso y las plataformas son opcionales
   // (defaults: "" y las 4).
-  if (body.game !== undefined && (typeof body.game !== "string" || !isGtaViGame(body.game))) {
-    return "Categoría no permitida: solo GTA VI.";
+  if (body.game !== undefined && (typeof body.game !== "string" || !isSupportedGame(body.game))) {
+    return "Categoría no permitida: solo GTA VI o Fortnite Infinite.";
   }
   const permissionDate = parsePermissionDate(body.permission_date);
   if (permissionDate === null) return "permission_date debe ser una fecha YYYY-MM-DD.";
   const platforms = parsePublishPlatforms(body.publish_platforms);
   if (typeof platforms === "string") return platforms;
-  return { name, platform, profile_url: profileUrl, language, permission, active, notes, game: GTA_VI_GAME, permission_date: permissionDate, publish_platforms: JSON.stringify(platforms) };
+  return { name, platform, profile_url: profileUrl, language, permission, active, notes, game: supportedGame(body.game) ?? GTA_VI_GAME, permission_date: permissionDate, publish_platforms: JSON.stringify(platforms) };
 }
 
 /** Valida el cuerpo de PATCH /api/influencers/:id. Solo los campos
@@ -983,10 +985,10 @@ function parseInfluencerPatch(body: Record<string, unknown>): Partial<NewInfluen
     patch.notes = body.notes;
   }
   if (body.game !== undefined) {
-    if (typeof body.game !== "string" || !isGtaViGame(body.game)) {
-      return "Categoría no permitida: solo GTA VI.";
+    if (typeof body.game !== "string" || !isSupportedGame(body.game)) {
+      return "Categoría no permitida: solo GTA VI o Fortnite Infinite.";
     }
-    patch.game = GTA_VI_GAME;
+    patch.game = supportedGame(body.game) ?? GTA_VI_GAME;
   }
   if (body.permission_date !== undefined) {
     const d = parsePermissionDate(body.permission_date);
@@ -1208,10 +1210,10 @@ function parseClipPatch(body: Record<string, unknown>, clip?: ClipRow, rawSettin
   }
   // Gate de categoría GTA VI: el juego solo puede ser GTA VI.
   if (body.game !== undefined) {
-    if (typeof body.game !== "string" || !isGtaViGame(body.game)) {
-      return "Categoría no permitida: solo GTA VI.";
+    if (typeof body.game !== "string" || !isSupportedGame(body.game)) {
+      return "Categoría no permitida: solo GTA VI o Fortnite Infinite.";
     }
-    columns.game = GTA_VI_GAME;
+    columns.game = supportedGame(body.game) ?? GTA_VI_GAME;
   }
   // Idioma del clip (0019, DOS COLAS SEPARADAS): "es" | "en".
   // Corregir el idioma mueve el clip de cola; cualquier otro valor
@@ -1418,14 +1420,14 @@ export function parseClipInput(body: Record<string, unknown>, rawSettings: Recor
   const isSabias = (body.viral as Record<string, unknown> | undefined)?.job_type === "sabias_que";
   const gameRaw = body.game;
   if (typeof gameRaw !== "string" || !gameRaw.trim()) {
-    return "Falta la categoría: este panel es solo GTA VI. Pasa game: \"GTA VI\".";
+    return "Falta la categoría: pasa game: \"GTA VI\" o \"Fortnite Infinite\".";
   }
   if (isSabias) {
-    if (gameRaw !== "GTA V" && gameRaw !== "GTA 6") {
-      return `Categoría no permitida en ¿Sabías que...?: solo "GTA V" o "GTA 6" (canónico). Recibido: "${gameRaw.trim()}".`;
+    if (gameRaw !== "GTA V" && gameRaw !== "GTA 6" && gameRaw !== "Fortnite Infinite") {
+      return `Categoría no permitida en ¿Sabías que...?: solo "GTA V", "GTA 6" o "Fortnite Infinite". Recibido: "${gameRaw.trim()}".`;
     }
-  } else if (!isGtaViGame(gameRaw)) {
-    return `Categoría no permitida: solo GTA VI. Recibido: "${gameRaw.trim()}".`;
+  } else if (!isSupportedGame(gameRaw)) {
+    return `Categoría no permitida: solo GTA VI o Fortnite Infinite. Recibido: "${gameRaw.trim()}".`;
   }
   const duration = endSec - startSec;
   // Sin mínimo ni rango prohibido desde 2026-11-21; mínimo/máximo
@@ -1648,7 +1650,7 @@ export function parseClipInput(body: Record<string, unknown>, rawSettings: Recor
     // aprobación humana).
     publish_blocked: isRescue || holdReason !== "" || isSabias ? 1 : (subtitlesComplete === 1 ? 0 : 1),
     needs_human_transcription: needsHuman,
-    game: isSabias ? gameRaw.trim() : GTA_VI_GAME,
+    game: isSabias ? gameRaw.trim() : (supportedGame(gameRaw) ?? GTA_VI_GAME),
     // Idioma (0019): decide la cola (español / inglés) y las
     // cuentas en las que se puede publicar (ver publishGate).
     language,
@@ -2273,7 +2275,7 @@ async function handleFetch(req: Request, env: Env, _ctx: ExecutionContext): Prom
       const key = url.searchParams.get("key") ?? "";
       const exp = Number(url.searchParams.get("exp") ?? "");
       const sig = url.searchParams.get("sig") ?? "";
-      if (!/^clips\/[a-z]+\/\d+\//.test(key) || !(await verifySignedVideoUrl(env, key, exp, sig))) {
+      if (!CLIP_KEY_RE.test(key) || !(await verifySignedVideoUrl(env, key, exp, sig))) {
         return err("URL de vídeo no válida o caducada.", 403);
       }
       const obj = await env.CLIPS_BUCKET.get(key);
