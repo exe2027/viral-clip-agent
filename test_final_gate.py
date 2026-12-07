@@ -616,6 +616,27 @@ class TestValidateFinalClip(_SrtCase):
         self.assertIn("caption_fiel", res["hard_gate_fallos"])
 
 
+    def test_gemini_429_y_detector_cara_no_fiable_queda_pendiente(self):
+        # Regresión 2026-12-07: Gemini 429 + Haar/YuNet no
+        # disponibles (solo edge) no es rechazo medido; queda
+        # pendiente retenido para revalidar, gate v2 sin bajar.
+        def yunet_no_disponible(clip_path, band_arrays):
+            return {"available": False, "fired": False,
+                    "frames_with_face": 0, "frames_total": 5,
+                    "face_widths": [], "detail": "YuNet no disponible"}
+        with mock.patch("clipagent.vision.get_api_key",
+                        return_value=""):
+            res = self._validate(
+                _make_video("rubius"), gemini_fn=None,
+                facecrop_fn=_face_stub(0, available=False),
+                edge_fn=_edge_stub(True, frames_with_face=0),
+                yunet_fn=yunet_no_disponible)
+        self.assertEqual(res["decision"], "pendiente_revision")
+        self.assertFalse(res["pasa"])
+        self.assertFalse(res["needs_rerender"])
+        self.assertIn("contenido_gameplay", res["hard_gate_fallos"])
+
+
 class TestConfigUnSoloSitio(unittest.TestCase):
     """Regla single_source_config: el gate lee sus valores de UN
     solo sitio (config.yaml, vía load_validator_config) y TODOS
