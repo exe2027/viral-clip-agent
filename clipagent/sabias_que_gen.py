@@ -117,12 +117,41 @@ FACT_BANK = [
                 "es": "Mira lo que muestra este jugador. Con una bolsa de botín que vale cincuenta y cuatro mil, se agacha, la suelta y solo mueve la cámara. Al recogerla, ya vale noventa y siete mil. Lo repite una y otra vez, y vende el botín por ochocientos cincuenta y cuatro mil cuatrocientos. Es un glitch que muestra su autor, no verificado por nosotros."},
      "seo_title": {"en": "GTA 6 Stash Bag Glitch: $54,000 to $854,400",
                    "es": "Glitch de la bolsa en GTA 6: de 54.000 a 854.400"}},
+    # Fortnite Infinite (2026-12-07, segundo juego mismas cuentas):
+    # hechos de la nota oficial de Epic (5-dic-2026) con B-roll de
+    # gameplay real de creadores, no tráiler. Una entrada por
+    # idioma porque la fuente de gameplay es distinta ES/EN.
+    {"tema": "Fortnite Infinite Runs Barrier Bay ES", "tipo": "actualizacion",
+     "fuente_url": "https://www.youtube.com/watch?v=KEvLhetvPUw",
+     "start_sec": 3600, "duration_s": 40,
+     "banner": {"es": "FORTNITE INFINITE: RUNS"},
+     "script": {"es": "Sabías que en Fortnite Infinite ganar ya no te devuelve al lobby. Epic lo confirmó: si ganas un Battle Royale te conviertes en Infinite y caes en medio de una partida en curso con el equipamiento ganador. Tu aterrizaje lanza una onda en Barrier Bay que desbloquea armas de rareza Infinite para cualquiera. Y si vuelves a ganar, sigues la racha. ¿Cuántas victorias seguidas aguantarías?"},
+     "seo_title": {"es": "Fortnite Infinite: ganar te mete en otra partida con tu loot"}},
+    {"tema": "Fortnite Infinite Runs Barrier Bay EN", "tipo": "actualizacion",
+     "fuente_url": "https://www.youtube.com/watch?v=L4W-sHZg4QE",
+     "start_sec": 300, "duration_s": 40,
+     "banner": {"en": "FORTNITE INFINITE RUNS"},
+     "script": {"en": "Did you know winning in Fortnite Infinite no longer sends you back to the lobby? Epic confirmed it: win a Battle Royale and you become an Infinite, dropping into a live match with your winning loadout. Your landing sends a shockwave across Barrier Bay that unlocks Infinite Rarity weapons for anyone to find. Win again and the Run continues. How many wins in a row could you survive?"},
+     "seo_title": {"en": "Fortnite Infinite Runs: Win and Drop Into a Live Match"}},
+    {"tema": "Fortnite Infinite primera persona Cero Construcción", "tipo": "truco",
+     "fuente_url": "https://www.youtube.com/watch?v=KEvLhetvPUw",
+     "start_sec": 3720, "duration_s": 40,
+     "banner": {"es": "PRIMERA PERSONA EN FORTNITE"},
+     "script": {"es": "Sabías que Fortnite Infinite trae Battle Royale en primera persona por primera vez. Es un modo temporal Cero Construcción: apuntas por la mira, te deslizas a cobertura y trepas bordes detrás de tu arma. Epic lo anunció el 5 de diciembre junto al mapa Barrier Bay. No es un ajuste de cámara, es una lista de juego aparte. ¿Lo jugarías en primera o tercera persona?"},
+     "seo_title": {"es": "Fortnite Infinite en primera persona: Cero Construcción temporal"}},
+    {"tema": "Fortnite Infinite first person Zero Build", "tipo": "truco",
+     "fuente_url": "https://www.youtube.com/watch?v=L4W-sHZg4QE",
+     "start_sec": 420, "duration_s": 40,
+     "banner": {"en": "FIRST PERSON FORTNITE"},
+     "script": {"en": "Did you know Fortnite Infinite adds first-person Battle Royale for the first time? It is a limited-time Zero Build mode: aim down sights, slide into cover and mantle ledges from behind your weapon. Epic announced it on December 5 with the Barrier Bay map. It is not a camera toggle, it is a separate playlist. First person or third person?"},
+     "seo_title": {"en": "Fortnite Infinite First Person Zero Build Is a Separate Mode"}},
 ]
 
 _REJECT_DRAFT = re.compile(
     r"trailer|tr[aá]iler|concept|fan ?made|predicci|rumou?r|"
     r"reaction|reacci[oó]n|gameplay reveal|official trailer", re.I)
 _GTA_RE = re.compile(r"gta|grand theft|vice city|leonida|luc[ií]a|jason", re.I)
+_FORTNITE_RE = re.compile(r"fortnite|barrier bay|infinite royale", re.I)
 
 
 def draft_script(d, lang):
@@ -131,7 +160,9 @@ def draft_script(d, lang):
     la fuente. None si el tema no es de GTA 6 o es tráiler/
     concepto/rumor (eso no es un «sabías que» verificable)."""
     tema = re.sub(r"\s+", " ", str(d.get("tema") or "")).strip()
-    if not tema or not _GTA_RE.search(tema) or _REJECT_DRAFT.search(tema):
+    game_label = ("Fortnite Infinite" if _FORTNITE_RE.search(tema)
+                  else "GTA 6" if _GTA_RE.search(tema) else None)
+    if not tema or not game_label or _REJECT_DRAFT.search(tema):
         return None
     desc = re.sub(r"\s+", " ", str(d.get("verificacion") or "")).strip()
     # La descripción guardada por el descubridor puede traer
@@ -139,14 +170,14 @@ def draft_script(d, lang):
     desc = re.sub(r"https?://\S+|#\S+", "", desc).strip()[:280]
     autor = str(d.get("fuente_autor") or "").strip()
     if lang == "en":
-        parts = [f"Look at what {autor or 'this player'} shows in GTA 6.",
+        parts = [f"Look at what {autor or 'this player'} shows in {game_label}.",
                  tema.rstrip(".") + "."]
         if desc and desc.lower() not in tema.lower():
             parts.append(desc.rstrip(".") + ".")
         parts.append("Shown by its author, not verified by us. "
                      "Have you seen it in your game?")
     else:
-        parts = [f"Mira lo que muestra {autor or 'este jugador'} en GTA 6.",
+        parts = [f"Mira lo que muestra {autor or 'este jugador'} en {game_label}.",
                  tema.rstrip(".") + "."]
         if desc and desc.lower() not in tema.lower():
             parts.append(desc.rstrip(".") + ".")
@@ -189,7 +220,21 @@ def pick_topic(lang, existing_temas, drafts, existing_fuentes=None):
     hay tema honesto."""
     done = {str(t).strip().lower() for t in existing_temas or [] if t}
     used_src = {str(u).strip() for u in existing_fuentes or [] if u}
-    for d in drafts or []:
+    # Fuente usada sin segmento bloquea toda la fuente; con
+    # "url#start" solo bloquea ese tramo. Así dos temas Fortnite
+    # pueden usar tramos distintos del mismo gameplay real sin
+    # repetir footage.
+    used_src_plain = {u for u in used_src if "#" not in u}
+    # Balance GTA/Fortnite dentro de la MISMA cuota (2026-12-07):
+    # se prefiere el juego con menos temas ya hechos en el idioma;
+    # así Fortnite entra sin crear cuota aparte ni matar GTA.
+    _fort_done = sum(1 for t in done if _FORTNITE_RE.search(t))
+    _prefer_fortnite = _fort_done <= (len(done) - _fort_done)
+    def _game_rank(text):
+        is_fort = bool(_FORTNITE_RE.search(str(text or "")))
+        return 0 if is_fort == _prefer_fortnite else 1
+    drafts = sorted(drafts or [], key=lambda d: _game_rank(d.get("tema")))
+    for d in drafts:
         # 2026-12-07: los borradores del descubridor nacen SIN
         # guion (guion="") y pick_topic lo exigía: el descubridor
         # nunca alimentaba producción y al agotarse el banco la
@@ -201,7 +246,9 @@ def pick_topic(lang, existing_temas, drafts, existing_fuentes=None):
                 and (d.get("tema") or "").strip() \
                 and d.get("estado") in (None, "borrador") \
                 and str(d.get("tema") or "").strip().lower() not in done \
-                and d["fuente_url"] not in used_src:
+                and d["fuente_url"] not in used_src_plain \
+                and not any(u.startswith(d["fuente_url"] + "#")
+                            for u in used_src):
             script = (d.get("guion") or "").strip() or draft_script(d, lang)
             if not script:
                 continue
@@ -211,10 +258,12 @@ def pick_topic(lang, existing_temas, drafts, existing_fuentes=None):
                     "script": {lang: script},
                     "seo_title": {lang: d.get("seo_title") or d.get("tema") or ""},
                     "draft_id": d.get("id")}
-    for fact in FACT_BANK:
+    for fact in sorted(FACT_BANK, key=lambda f: _game_rank(f.get("tema"))):
         if fact["tema"].lower() in done:
             continue
-        if fact["fuente_url"] in used_src:
+        if fact["fuente_url"] in used_src_plain:
+            continue
+        if f"{fact['fuente_url']}#{fact.get('start_sec', 0)}" in used_src:
             continue
         if not (fact["script"].get(lang) or "").strip():
             continue
@@ -305,10 +354,13 @@ def generate_one(bridge, lang, topic, workdir):
         "fuente_url": topic["fuente_url"],
         "guion": topic["script"][lang],
         "verificacion": "B-roll real de la fuente indicada; guion del "
-                        "banco verificado/borrador del panel.",
+                        "banco verificado/borrador del panel. "
+                        f"segmento_fuente={topic.get('start_sec', 0)}",
         "seo_title": topic["seo_title"].get(lang) or topic["tema"],
         "seo_description": topic["script"][lang],
-        "seo_tags": "#GTA6 #GTAVI #GTA6Shorts #RockstarGames #Shorts",
+        "seo_tags": ("#FortniteInfinite #Fortnite #FortniteClips #BarrierBay #Shorts"
+                     if _FORTNITE_RE.search(topic["tema"] + " " + topic["script"][lang])
+                     else "#GTA6 #GTAVI #GTA6Shorts #RockstarGames #Shorts"),
         "platforms": ["youtube_shorts", "tiktok"] if lang == "en"
         else ["youtube_shorts", "tiktok", "instagram_reels", "facebook_reels"],
     }
@@ -351,7 +403,14 @@ def run_piggyback(bridge=None):
                          if (d.get("idioma") or "es") == lang
                          and d.get("estado") not in (None, "borrador")]
             existing = [d.get("tema") for d in done_rows]
-            fuentes = [d.get("fuente_url") for d in done_rows]
+            fuentes = []
+            for d in done_rows:
+                url = d.get("fuente_url")
+                if not url:
+                    continue
+                m = re.search(r"segmento_fuente=(\d+)",
+                              d.get("verificacion") or "")
+                fuentes.append(f"{url}#{m.group(1)}" if m else url)
             made = []
             for _ in range(count):
                 topic = pick_topic(lang, existing, drafts, fuentes)
@@ -360,7 +419,8 @@ def run_piggyback(bridge=None):
                     break
                 # Marcar antes de generar: ni el fallo repite tema.
                 existing.append(topic["tema"])
-                fuentes.append(topic["fuente_url"])
+                fuentes.append(
+                    f"{topic['fuente_url']}#{topic.get('start_sec', 0)}")
                 try:
                     with tempfile.TemporaryDirectory() as td:
                         made.append({"tema": topic["tema"],
