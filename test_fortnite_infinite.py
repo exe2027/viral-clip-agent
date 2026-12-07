@@ -10,6 +10,11 @@ class TestFortniteInfinite(unittest.TestCase):
         self.assertEqual(supported_game("Fortnite Infinite"), "Fortnite Infinite")
         self.assertFalse(is_supported_game("Valorant"))
         self.assertFalse(is_supported_game("GTA V"))
+    def test_gta_vi_hashtags_canonicos(self):
+        hashtags, tags = game_hashtags_tags("GTA VI")
+        self.assertIn("#GTA6", hashtags)
+        self.assertIn("GTA VI", tags)
+
     def test_fortnite_hashtags(self):
         tags, _ = game_hashtags_tags("Fortnite Infinite")
         self.assertIn("#FortniteInfinite", tags)
