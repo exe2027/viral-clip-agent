@@ -73,7 +73,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from .category import (chapter_category_from_chat, is_gta6)
+from .category import (chapter_category_from_chat, is_gta6, supported_game)
 from .live import LiveLimits, LiveSession
 from .quality_gate import QualityDiscardTracker
 
@@ -158,7 +158,7 @@ class CategoryGate:
             category, source = self._twitch_live_category()
         reading = {"category": category or "",
                    "source": source, "at": now,
-                   "is_gta6": is_gta6(category)}
+                   "is_gta6": is_gta6(category), "game": supported_game(category)}
         self._last_check = now
         self._last_reading = reading
         return reading
@@ -171,14 +171,14 @@ class CategoryGate:
                         if path else None)
             source = f"capítulos del VOD ({path})" if path \
                 else "sin chat.json"
-            ok = bool(category) and is_gta6(category)
+            ok = bool(category) and bool(supported_game(category))
             entry = {"ts": ts, "category": category or "",
                      "source": source, "ok": ok,
                      "at": time.time()}
             self.log.append(entry)
             return ok, category or "", source
         reading = self.refresh()
-        ok = bool(reading["category"]) and reading["is_gta6"]
+        ok = bool(reading["category"]) and bool(reading.get("game"))
         entry = {"ts": ts, "category": reading["category"],
                  "source": reading["source"], "ok": ok,
                  "at": reading["at"]}
@@ -1981,7 +1981,7 @@ class LiveCutterSession(LiveSession):
                 # llevaba idioma y el panel lo dejaba en "es" por
                 # defecto, así que los clips EN iban a la cola ES.
                 "language": self.lang,
-                "game": "GTA VI",
+                "game": supported_game(record.get("category")) or "GTA VI",
                 "reason": _reason,
             }
             # 2026-11-19: el texto de miniatura viaja al panel
