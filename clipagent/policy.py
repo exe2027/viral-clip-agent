@@ -212,11 +212,11 @@ def evaluate(clip, platform, queue=None, cfg=None, red_flags=None,
     # de que no sea GTA VI. Retenerlo aquí rompía la cola de
     # publicación (streamer desactivado, topes, contadores) antes
     # de llegar a sus propias puertas.
-    from .category import effective_category, is_gta6
+    from .category import effective_category, is_supported_game
     cat = effective_category(clip, game)
-    if cat and not is_gta6(cat):
+    if cat and not is_supported_game(cat):
         return _deny("descartado",
-                     f"categoría {cat!r}: no es GTA VI")
+                     f"categoría {cat!r}: no es GTA VI ni Fortnite Infinite")
     if not cat:
         checks.append("categoría: sin verificar (gate en el corte)")
 

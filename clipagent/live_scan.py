@@ -38,7 +38,7 @@ def scan_live(only=None, twitch_cfg=None):
     twitch_cfg: {"twitch_client_id", "twitch_client_secret"} o None
     (usa env; sin credenciales, GQL público).
     """
-    from .category import is_gta6
+    from .category import supported_game
     from .streamers import load_streamers
     import watcher as _watcher
 
@@ -77,10 +77,11 @@ def scan_live(only=None, twitch_cfg=None):
             skipped.append(f"{name}: sin lectura ({exc})")
             continue
         print(f"{name} ({platform}): live={is_live} game={game!r} "
-              f"gta6={is_gta6(game)}", flush=True)
-        if is_live and is_gta6(game):
+              f"game_ok={supported_game(game)}", flush=True)
+        if is_live and supported_game(game):
             live.append({"name": name, "platform": platform,
-                         "language": (e.get("language") or "es")})
+                         "language": (e.get("language") or "es"),
+                         "game": supported_game(game)})
     return {"live": live, "skipped": skipped,
             "checked": len(entries), "twitch_mode": mode}
 
@@ -94,14 +95,14 @@ def main(argv=None) -> int:
     result = scan_live(only=only or None)
     # Conteo ES (fallback VOD, 2026-11-19): se sigue emitiendo
     # es_count por compatibilidad, pero el workflow dispara el modo
-    # VOD solo si count == 0 (nadie en GTA VI, ni ES ni EN —
+    # VOD solo si count == 0 (nadie en GTA VI/Fortnite Infinite, ni ES ni EN —
     # fallo 3 del test de día completo 2026-11-19).
     from .streamers import load_streamers
     _lang = {e["name"]: (e.get("language") or "")
              for e in load_streamers()}
     es_live = [x for x in result["live"]
                if _lang.get(x["name"], "") == "es"]
-    print(f"EN VIVO en GTA VI: {len(result['live'])}: "
+    print(f"EN VIVO en juegos AVC: {len(result['live'])}: "
           f"{[x['name'] for x in result['live']]} "
           f"(ES: {len(es_live)}, revisados: {result['checked']}, "
           f"twitch: {result['twitch_mode']})", flush=True)
@@ -116,7 +117,7 @@ def main(argv=None) -> int:
             names = ", ".join(x["name"] for x in result["live"])
             report_brain_phase("buscando_picos", f"en vivo: {names}")
         else:
-            report_brain_phase("sin_directos", "nadie en GTA VI")
+            report_brain_phase("sin_directos", "nadie en GTA VI/Fortnite Infinite")
     except Exception:  # noqa: BLE001 - la fase es informativa
         pass
     for s in result["skipped"]:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Categoría del stream/VOD: solo GTA VI vale para un clip.
+"""Categoría del stream/VOD: GTA VI y Fortnite Infinite valen para un clip.
 
 Regla del usuario 2026-11-18: un clip solo es válido si la
 categoría en la que está streameando el influencer es GTA VI
@@ -39,6 +39,32 @@ def normalize_category(name):
     if not name:
         return ""
     return " ".join(str(name).strip().lower().split())
+
+
+FORTNITE_NAMES = {
+    "fortnite",
+    "fortnite infinite",
+    "fortnite battle royale",
+}
+
+
+def is_fortnite(name):
+    """True si la categoría es Fortnite (era Infinite, 2026-12-07)."""
+    norm = normalize_category(name)
+    return norm in FORTNITE_NAMES or norm.startswith("fortnite ")
+
+
+def supported_game(name):
+    """Juego canónico soportado o None: GTA VI / Fortnite Infinite."""
+    if is_gta6(name):
+        return "GTA VI"
+    if is_fortnite(name):
+        return "Fortnite Infinite"
+    return None
+
+
+def is_supported_game(name):
+    return supported_game(name) is not None
 
 
 def is_gta6(name):

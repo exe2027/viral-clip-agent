@@ -392,13 +392,13 @@ def build_moment_card(clip_path, chat_path, srt_path=None, transcript_path=None,
         evidence_tokens += _tokens(quote_streamer["text"])
 
     game_label = game or "desconocido"
-    from .category import is_gta6
+    from .category import is_supported_game
     return {
         "clip_file": str(clip_path) if clip_path else None,
         "vod_id": vod_id,
         "streamer": streamer or "desconocido",
         "category": category,  # capítulo del VOD donde cae el pico
-        "category_ok": (is_gta6(category) if category is not None else None),
+        "category_ok": (is_supported_game(category) if category is not None else None),
         "game": game,                      # None = no se sabe, no se asume
         "game_label": game_label,
         "game_source": game_source or "no indicada (juego no verificado)",

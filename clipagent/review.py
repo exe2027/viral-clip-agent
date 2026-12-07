@@ -71,8 +71,8 @@ SHOUT_RESCUE_MIN = 2
 
 HUMAN_COMPONENTS = ("hook", "claridad", "novedad", "loop", "packaging")
 
-REVIEW_PROMPT = """Eres el juez de viralidad de un canal de clips de GTA 6 en español.
-Te paso 3 fotogramas de un momento de 40 segundos de un directo de GTA VI
+REVIEW_PROMPT = """Eres el juez de viralidad de un canal de clips de GTA 6 y Fortnite Infinite en español.
+Te paso 3 fotogramas de un momento de 40 segundos de un directo de GTA VI o Fortnite Infinite
 y la transcripción de lo que dice el streamer en ese momento. El título
 provisional del clip es: {title}
 
@@ -89,8 +89,8 @@ Responde SOLO con este JSON (sin texto fuera):
   "razones": {{"hook": "...", "claridad": "...", "novedad": "...", "loop": "...", "packaging": "..."}}}}
 """
 
-REVIEW_PROMPT_EN = """You are the virality judge for a GTA 6 clips channel in English.
-You get 3 frames from a 40-second moment of a GTA VI livestream
+REVIEW_PROMPT_EN = """You are the virality judge for a GTA 6 and Fortnite Infinite clips channel in English.
+You get 3 frames from a 40-second moment of a GTA VI or Fortnite Infinite livestream
 and the transcript of what the streamer says in that moment. The
 provisional title of the clip is: {title}
 
