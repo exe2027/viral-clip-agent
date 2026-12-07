@@ -30,7 +30,7 @@ Herramienta en Python para detectar automáticamente los mejores momentos de un 
 
 **Automático:** `auto_clips.py` hace todo en un solo comando — descarga chat, detecta, corta y empaqueta cada clip para viral. Ver [Automatización](#automatización-un-solo-comando). En Twitch baja el VOD; en Kick baja solo el segmento de 60 s de cada pico, nunca el VOD entero.
 
-## Estado y reglas vigentes (2026-12-04)
+## Estado y reglas vigentes (2026-12-07)
 
 Esta sección manda sobre cualquier regla anterior de este README,
 `CONFIGURACION.md`, `PUBLISHING.md`, `AUTOPUBLISH.md` o `docs/`
@@ -65,8 +65,18 @@ Detalle: [docs/FORMATO-CLIP-NOTICIA.md](docs/FORMATO-CLIP-NOTICIA.md).
   contenido principal, o título/descripción que no calzan con
   fotogramas y transcripción, el clip queda retenido con motivo.
   La cola vieja sin gate v2 queda retenida hasta revalidarse.
-- **Influencers: 24 activos** en `streamers.yaml` (12 ES, 12 EN),
-  con rotación y cupo por influencer para que no domine uno solo.
+- **Juegos soportados: GTA VI y Fortnite Infinite** en las mismas
+  cuentas y cuotas. Categoría, gate, descubridor, temas «sabías
+  que», hashtags/SEO y revalidación distinguen el juego; un clip de
+  otro juego, tráiler o navegador sigue retenido por gate v2.
+- **Influencers: 34 activos** en `streamers.yaml` (24 GTA VI:
+  12 ES y 12 EN; 10 Fortnite Infinite: 5 ES y 5 EN), con rotación
+  y cupo por influencer para que no domine uno solo.
+- **Clips pendientes por juez no disponible**: si Gemini devuelve
+  429/no responde, o el detector de cara no tiene un eslabón fiable,
+  el candidato queda `pendiente_revision` retenido para
+  revalidación. No se publica ni se descarta como rechazado; gate v2
+  no se baja.
 - SEO por plataforma con hashtags en el caption y tags reales en
   YouTube; portada del momento fuerte donde la API lo permite.
 
