@@ -350,7 +350,7 @@ export interface ViralData {
   // retención visible en la Cola (el trabajo nunca auto-publica).
   job_type?: "sabias_que" | "clip_noticia";
   fact_claim?: string;
-  fact_game?: "GTA V" | "GTA 6";
+  fact_game?: "GTA V" | "GTA 6" | "Fortnite Infinite";
   script_es?: string;
   subtitles_source?: "script";
   retention_reason?: string | null;
@@ -841,7 +841,7 @@ export function parseViralInput(body: Record<string, unknown>): Partial<ViralDat
     }
     // Formato ¿Sabías que...? (SPEC-sabias-que v2 §7): campos del
     // dato, conjunto cerrado. job_type solo vale "sabias_que";
-    // fact_game solo "GTA V" | "GTA 6" (canónico, nunca "gta5").
+    // fact_game solo "GTA V" | "GTA 6" | "Fortnite Infinite" (canónico, nunca "gta5").
     if (v.job_type !== undefined) {
       if (v.job_type !== "sabias_que" && v.job_type !== "clip_noticia") return "viral.job_type debe ser \"sabias_que\" o \"clip_noticia\".";
       out.job_type = v.job_type;
@@ -862,8 +862,8 @@ export function parseViralInput(body: Record<string, unknown>): Partial<ViralDat
       if (v[key] !== undefined) out[key] = (v[key] as string).trim();
     }
     if (v.fact_game !== undefined) {
-      if (v.fact_game !== "GTA V" && v.fact_game !== "GTA 6") {
-        return "viral.fact_game debe ser \"GTA V\" o \"GTA 6\" (canónico).";
+      if (v.fact_game !== "GTA V" && v.fact_game !== "GTA 6" && v.fact_game !== "Fortnite Infinite") {
+        return "viral.fact_game debe ser \"GTA V\", \"GTA 6\" o \"Fortnite Infinite\" (canónico).";
       }
       out.fact_game = v.fact_game;
     }
