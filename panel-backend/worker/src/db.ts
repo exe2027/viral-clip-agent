@@ -48,6 +48,9 @@ export {
   getSettings,
   GTA_VI_GAME,
   isGtaViGame,
+  isSupportedGame,
+  supportedGame,
+  FORTNITE_INFINITE_GAME,
   saveSettings,
   validateSettingsInput,
   type EffectiveSettings,
@@ -2996,7 +2999,8 @@ export function isCampaignStreamer(handle: string | null | undefined): boolean {
 }
 
 /** Puerta de activación (2026-12-02, orden del usuario: rotación
- *  y cupo por influencer): espejo exacto de los 24 habilitados
+ *  y cupo por influencer; 2026-12-07 +10 Fortnite Infinite):
+ *  espejo exacto de los 34 habilitados
  *  (`enabled: true`) de streamers.yaml, en su orden. Antes la
  *  puerta solo dejaba 14 (10 del lanzamiento + 4 de campaña) y
  *  peereira7, noni y los 8 EN principales recibían 400 al
@@ -3011,6 +3015,8 @@ export const ACTIVATABLE_INFLUENCER_HANDLES = [
   "kaicenat", "ishowspeed", "n3on", "xqc", "theburntpeanut",
   "burn", "kaysan", "willneff", "dasgasd3m", "arthurtv",
   "dylanpage", "bendadonnn",
+  "agustin51", "lolito", "staxx", "vicens", "xfarganx",
+  "ninja", "sypherpk", "nickeh30", "couragejd", "clix",
 ] as const;
 
 export function isActivatableInfluencer(handle: string): boolean {
