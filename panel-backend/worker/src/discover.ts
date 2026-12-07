@@ -95,6 +95,16 @@ export const DISCOVERY_QUERIES: Array<{ tipo: SabiasQueTipo; idioma: "es" | "en"
   { tipo: "tutorial", idioma: "en", query: "GTA 6 tutorial how to" },
   { tipo: "actualizacion", idioma: "es", query: "GTA 6 actualización parche novedades" },
   { tipo: "actualizacion", idioma: "en", query: "GTA 6 update patch news" },
+  { tipo: "bug_glitch", idioma: "es", query: "Fortnite Infinite glitch truco" },
+  { tipo: "bug_glitch", idioma: "en", query: "Fortnite Infinite glitch" },
+  { tipo: "easter_egg", idioma: "es", query: "Fortnite Infinite easter egg secreto" },
+  { tipo: "easter_egg", idioma: "en", query: "Fortnite Infinite easter egg" },
+  { tipo: "secreto", idioma: "es", query: "Fortnite Infinite secreto Barrier Bay" },
+  { tipo: "secreto", idioma: "en", query: "Fortnite Infinite secret Barrier Bay" },
+  { tipo: "truco", idioma: "es", query: "Fortnite Infinite truco primera persona" },
+  { tipo: "truco", idioma: "en", query: "Fortnite Infinite trick first person" },
+  { tipo: "actualizacion", idioma: "es", query: "Fortnite Infinite novedades temporada" },
+  { tipo: "actualizacion", idioma: "en", query: "Fortnite Infinite update new season" },
 ];
 
 // ---------------------------------------------------------------------------
