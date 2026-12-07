@@ -266,7 +266,8 @@ KNOWN_GAMES = {
     "gta 5": "GTA V", "gta online": "GTA V",
     "counter-strike 2": "Counter-Strike 2", "counter strike 2": "Counter-Strike 2",
     "cs2": "Counter-Strike 2", "cs:go": "Counter-Strike 2",
-    "fortnite": "Fortnite", "valorant": "Valorant",
+    "fortnite": "Fortnite Infinite", "fortnite infinite": "Fortnite Infinite",
+    "fortnite battle royale": "Fortnite Infinite", "valorant": "Valorant",
     "minecraft": "Minecraft", "roblox": "Roblox",
     "league of legends": "League of Legends", "lol": "League of Legends",
     "call of duty": "Call of Duty", "warzone": "Call of Duty",
@@ -277,7 +278,7 @@ GAME_ALIASES = {
     "GTA V RP": {"gta v rp", "gta 5 rp", "gta v", "gta 5"},
     "GTA V": {"gta v", "gta 5"},
     "Counter-Strike 2": {"counter-strike 2", "counter strike 2", "cs2"},
-    "Fortnite": {"fortnite"}, "Valorant": {"valorant"},
+    "Fortnite Infinite": {"fortnite", "fortnite infinite", "fortnite battle royale"}, "Valorant": {"valorant"},
     "Minecraft": {"minecraft"}, "Roblox": {"roblox"},
     "League of Legends": {"league of legends", "lol"},
     "Call of Duty": {"call of duty", "warzone"},
@@ -291,6 +292,8 @@ GAME_HASHTAGS = {
                  ["GTA V RP", "GTA 5 RP", "GTA V roleplay", "GTA 5 gameplay", "Rockstar Games"]),
     "GTA V": (["#GTAV", "#GTA5", "#GTA", "#RockstarGames"],
               ["GTA V", "GTA 5", "GTA 5 gameplay", "Rockstar Games"]),
+    "Fortnite Infinite": (["#FortniteInfinite", "#Fortnite", "#FortniteClips", "#BarrierBay"],
+                          ["Fortnite Infinite", "Fortnite", "Fortnite Infinite gameplay", "Barrier Bay", "Fortnite clips"]),
     "Counter-Strike 2": (["#CS2", "#CounterStrike2", "#CSGO", "#Gaming"],
                          ["Counter-Strike 2", "CS2", "CS2 clips", "Counter Strike gameplay"]),
 }
@@ -3057,11 +3060,17 @@ def _deterministic_fallback_package(check_card, visible, lang,
     has_moment = bool(card.get("what")
                       or (card.get("quote_streamer") or {}).get("text")
                       or (card.get("quote_chat") or {}).get("text"))
-    if len(transcript.split()) < 4 or not has_moment \
-            or card.get("evidence") == "low":
+    # 2026-12-07: evidence="low" solo significa que el léxico de
+    # acciones no repitió una acción; con transcripción real y
+    # cita del streamer/chat el fallback puede construir un
+    # paquete honesto y los checks de abajo (título, claims,
+    # lint, SEO>=80) siguen mandando. Antes, Gemini 429 + ficha
+    # low = título vacío/SEO 26-38 y clip descartado aunque había
+    # voz y momento citable.
+    if len(transcript.split()) < 4 or not has_moment:
         return None, ("fallback sin evidencia suficiente "
-                      "(falta transcripción, momento evidenciado o "
-                      "la evidencia de la ficha es baja)")
+                      "(falta transcripción o momento citable "
+                      "en la ficha)")
     if not titles:
         return None, "fallback sin título candidato válido de la ficha"
     game = card.get("game")
