@@ -120,3 +120,28 @@ def test_generate_one_registra_seo_completo(monkeypatch, tmp_path):
     assert seen["seo_description"] == topic["script"]["es"]
     assert "#GTA6" in seen["seo_tags"]
     assert seen["approve"] == 2
+
+
+def test_borrador_sin_guion_se_convierte_atribuido():
+    # Regresión 2026-12-07: borradores del descubridor nacen con
+    # guion="" y nunca alimentaban producción (banco agotado -> 0).
+    draft = {"id": 9, "idioma": "es", "estado": "borrador",
+             "tema": "GTA 6 glitch de dinero en Vice City",
+             "fuente_url": "https://www.youtube.com/watch?v=xyz",
+             "fuente_autor": "CanalX", "guion": "",
+             "verificacion": "Muestra el truco paso a paso"}
+    topic = pick_topic("es", [], [draft])
+    assert topic is not None and topic["draft_id"] == 9
+    assert "CanalX" in topic["script"]["es"]
+    assert "no verificado por nosotros" in topic["script"]["es"]
+
+
+def test_borrador_trailer_o_sin_gta_no_se_usa():
+    for tema in ("GTA 6 official trailer reaction", "Minecraft glitch"):
+        draft = {"id": 10, "idioma": "es", "estado": "borrador",
+                 "tema": tema, "fuente_url": "https://x.test/v",
+                 "guion": ""}
+        # Sin banco disponible tampoco inventa desde ese borrador.
+        temas = [f["tema"] for f in FACT_BANK]
+        fuentes = [f["fuente_url"] for f in FACT_BANK]
+        assert pick_topic("es", temas, [draft], fuentes) is None

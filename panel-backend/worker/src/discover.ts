@@ -3,8 +3,8 @@
 // tutoriales, easter eggs, datos curiosos, secretos, trucos,
 // actualizaciones — en TikTok / Instagram / YouTube. Los hallazgos
 // se clasifican (tipo + idioma) y entran como candidatos en estado
-// borrador: NUNCA se auto-encolan ni auto-publican; la aprobación
-// del usuario sigue siendo obligatoria antes de encolar.
+// borrador; el cerebro los convierte en producción atribuida a su
+// autor (guion desde título/descripción, gate y cuota del Worker).
 //
 // CADENCIA: el cron del Worker despierta cada 5 min (wrangler.toml)
 // y scheduled() llama a maybeRunSabiasQueDiscovery, que solo corre
@@ -361,7 +361,10 @@ export async function insertDiscoveryCandidate(
     fuente_url: hit.url,
     fuente_credito: hit.author ? `Fuente: ${hit.author} — ${hit.url}` : hit.url,
     guion: "",
-    verificacion: "",
+    // 2026-12-07: la descripción viaja en verificacion para que
+    // el cerebro convierta el borrador en producción atribuida
+    // (antes se perdía y el borrador nunca se usaba).
+    verificacion: (hit.description || "").slice(0, 500),
   });
   if (typeof parsed === "string") return "dup";
   await createSabiasQue(db, tenant, parsed);

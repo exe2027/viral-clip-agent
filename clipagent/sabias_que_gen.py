@@ -32,6 +32,7 @@ sesión del panel. Este módulo es el auto-destrabe de material:
 
 import json
 import os
+import re
 import subprocess
 import tempfile
 
@@ -118,6 +119,41 @@ FACT_BANK = [
                    "es": "Glitch de la bolsa en GTA 6: de 54.000 a 854.400"}},
 ]
 
+_REJECT_DRAFT = re.compile(
+    r"trailer|tr[aá]iler|concept|fan ?made|predicci|rumou?r|"
+    r"reaction|reacci[oó]n|gameplay reveal|official trailer", re.I)
+_GTA_RE = re.compile(r"gta|grand theft|vice city|leonida|luc[ií]a|jason", re.I)
+
+
+def draft_script(d, lang):
+    """Guion honesto desde un borrador del descubridor: atribuye
+    el hallazgo a su autor y narra solo el título/descripción de
+    la fuente. None si el tema no es de GTA 6 o es tráiler/
+    concepto/rumor (eso no es un «sabías que» verificable)."""
+    tema = re.sub(r"\s+", " ", str(d.get("tema") or "")).strip()
+    if not tema or not _GTA_RE.search(tema) or _REJECT_DRAFT.search(tema):
+        return None
+    desc = re.sub(r"\s+", " ", str(d.get("verificacion") or "")).strip()
+    # La descripción guardada por el descubridor puede traer
+    # enlaces/hashtags: fuera, y tope de largo para ~30 s.
+    desc = re.sub(r"https?://\S+|#\S+", "", desc).strip()[:280]
+    autor = str(d.get("fuente_autor") or "").strip()
+    if lang == "en":
+        parts = [f"Look at what {autor or 'this player'} shows in GTA 6.",
+                 tema.rstrip(".") + "."]
+        if desc and desc.lower() not in tema.lower():
+            parts.append(desc.rstrip(".") + ".")
+        parts.append("Shown by its author, not verified by us. "
+                     "Have you seen it in your game?")
+    else:
+        parts = [f"Mira lo que muestra {autor or 'este jugador'} en GTA 6.",
+                 tema.rstrip(".") + "."]
+        if desc and desc.lower() not in tema.lower():
+            parts.append(desc.rstrip(".") + ".")
+        parts.append("Lo muestra su autor, no verificado por nosotros. "
+                     "¿Te ha pasado en tu partida?")
+    return " ".join(parts)
+
 
 def needed_counts(health):
     """Cuántos «sabías que» faltan por idioma para cerrar en el
@@ -154,15 +190,25 @@ def pick_topic(lang, existing_temas, drafts, existing_fuentes=None):
     done = {str(t).strip().lower() for t in existing_temas or [] if t}
     used_src = {str(u).strip() for u in existing_fuentes or [] if u}
     for d in drafts or []:
+        # 2026-12-07: los borradores del descubridor nacen SIN
+        # guion (guion="") y pick_topic lo exigía: el descubridor
+        # nunca alimentaba producción y al agotarse el banco la
+        # cola volvía a cero. Ahora un borrador con tema+fuente
+        # se convierte: guion atribuido a su autor (solo afirma
+        # lo que el título/descripción de la fuente dice, marcado
+        # como mostrado por su autor, no verificado por nosotros).
         if (d.get("idioma") or "es") == lang and d.get("fuente_url") \
-                and (d.get("guion") or "").strip() \
+                and (d.get("tema") or "").strip() \
                 and d.get("estado") in (None, "borrador") \
                 and str(d.get("tema") or "").strip().lower() not in done \
                 and d["fuente_url"] not in used_src:
+            script = (d.get("guion") or "").strip() or draft_script(d, lang)
+            if not script:
+                continue
             return {"tema": d.get("tema") or "", "tipo": d.get("tipo") or "dato_curioso",
                     "fuente_url": d["fuente_url"], "start_sec": 0,
                     "duration_s": 40, "banner": {lang: (d.get("tema") or "")[:40]},
-                    "script": {lang: d["guion"]},
+                    "script": {lang: script},
                     "seo_title": {lang: d.get("seo_title") or d.get("tema") or ""},
                     "draft_id": d.get("id")}
     for fact in FACT_BANK:
