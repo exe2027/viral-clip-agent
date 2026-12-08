@@ -439,5 +439,81 @@ class TestF5OrdenYTope(unittest.TestCase):
         self.assertEqual(bridge.downloaded, [12])
 
 
+def _gate_juez_pendiente(**over):
+    gate = {"decision": "pendiente_revision", "pasa": None,
+            "juez_disponible": False, "juez_pendiente": True,
+            "motivo": "juez no disponible (transitorio): "
+                      "Gemini no responde: Gemini HTTP 503: "
+                      "overloaded — pendiente de re-juzgar"}
+    gate.update(over)
+    return gate
+
+
+def _review_juez_caido():
+    """Review de validate_final_clip con el juez caído (503): las
+    capas deterministas medidas y OK, sin clasificación."""
+    review = _review_aprobado()
+    review.update({
+        "decision": "pendiente_revision", "pasa": False,
+        "hard_pasa": True, "scores": {}, "clasificacion": None,
+        "juez_disponible": False, "juez_transitorio": True,
+        "juez_error": "Gemini no responde: Gemini HTTP 503: "
+                      "overloaded",
+        "motivo": "Gemini no responde: Gemini HTTP 503: overloaded",
+        "gemini": {"decision": "pendiente_revision"}})
+    return review
+
+
+class TestJuezPendiente(unittest.TestCase):
+    """Carril prioritario para «juez pendiente» (2026-12-08):
+    se re-juzgan primero cuando Gemini vuelve, respetando el
+    cooldown de 24 h, y se conserva la primera marca."""
+
+    def test_juez_pendiente_ordena_primero(self):
+        from clipagent.revalidate_pending import _candidate_key
+        aprobado = _clip_listo(1, score=90, origin="vod")
+        juez = _clip_listo(2, score=50, origin="vod", viral={
+            "quality_gate": _gate_juez_pendiente()})
+        viejo = _clip_listo(3, score=80, origin="vod", viral={
+            "quality_gate": {"decision": "pendiente_revision",
+                             "pasa": False,
+                             "motivo": "sin Gemini"}})
+        self.assertLess(_candidate_key(juez), _candidate_key(aprobado))
+        self.assertLess(_candidate_key(viejo), _candidate_key(aprobado))
+
+    def test_juez_pendiente_respeta_cooldown_24h(self):
+        juez = _clip_listo(1, score=60, origin="vod", viral={
+            "quality_gate": _gate_juez_pendiente()})
+        events = {1: [{"step": "revalidado_gate_v2",
+                       "at": 1795500000000 - 3600 * 1000}]}
+        bridge = FakeBridge([juez], events=events)
+        with tempfile.TemporaryDirectory() as tmp:
+            summary = run(bridge, cfg={}, limit=10, workdir=tmp,
+                          now_ms=1795500000000)
+        # Primero entre los elegibles, no a la fuerza: con intento
+        # hace < 24 h se salta como cualquier otro candidato.
+        self.assertEqual(summary["saltados"], 1)
+        self.assertEqual(summary["revisados"], 0)
+
+    def test_juez_pendiente_conserva_desde(self):
+        old_desde = 1795000000000
+        clip = _clip_listo(1, score=60, origin="vod", viral={
+            "seo_scores": {p: 90 for p in PLATFORMS},
+            "quality_gate": _gate_juez_pendiente(
+                juez_pendiente_desde=old_desde)})
+        bridge = FakeBridge([clip])
+        with tempfile.TemporaryDirectory() as tmp:
+            summary = run(
+                bridge, cfg={}, limit=10, workdir=tmp,
+                now_ms=1795500000000,
+                validate_fn=lambda *a, **k: _review_juez_caido(),
+                transcribe_fn=lambda *a, **k: None)
+        self.assertEqual(summary["veredictos"], 1)
+        self.assertEqual(len(bridge.patched), 1)
+        gate = bridge.patched[0][1]["viral"]["quality_gate"]
+        self.assertTrue(gate["juez_pendiente"])
+        self.assertEqual(gate["juez_pendiente_desde"], old_desde)
+
+
 if __name__ == "__main__":
     unittest.main()

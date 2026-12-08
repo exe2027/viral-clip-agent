@@ -266,6 +266,13 @@ export interface QualityGateVerdict {
   influencer_visible?: boolean | null;
   gameplay_verificado?: boolean | null;
   caption_verificado?: boolean | null;
+  // Juez pendiente (2026-12-08): el cerebro marca el veredicto
+  // cuando Gemini cae con error transitorio. publishGate lo
+  // retiene blando y el intento se reprograma en vez de ir a
+  // draft sin salida; el revalidador lo re-juzga cuando el juez
+  // vuelve.
+  juez_pendiente?: boolean | null;
+  juez_disponible?: boolean | null;
 }
 
 /** Paquete de publicación por plataforma (mejoras 2026-12-03):
@@ -696,6 +703,17 @@ export function parseQualityGateInput(v: unknown): QualityGateVerdict | string {
     out.contenido_principal = q.contenido_principal as string | null;
   }
   for (const key of ["influencer_visible", "gameplay_verificado", "caption_verificado"] as const) {
+    if (q[key] !== undefined) {
+      if (q[key] !== true && q[key] !== false && q[key] !== null) {
+        return `quality_gate.${key} debe ser true, false o null.`;
+      }
+      out[key] = q[key] as boolean | null;
+    }
+  }
+  // Juez pendiente (2026-12-08): mismo patrón que los campos v2.
+  // Sin esto el marcador se pierde: parseQualityGateInput solo
+  // conserva los campos conocidos.
+  for (const key of ["juez_pendiente", "juez_disponible"] as const) {
     if (q[key] !== undefined) {
       if (q[key] !== true && q[key] !== false && q[key] !== null) {
         return `quality_gate.${key} debe ser true, false o null.`;

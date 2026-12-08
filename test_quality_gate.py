@@ -204,6 +204,89 @@ class TestBuildQualityGate(unittest.TestCase):
         self.assertFalse(qg["pasa"])
         self.assertFalse(qg["hard_pasa"])
 
+    # Juez caído transitorio (2026-12-08): un 503 de Gemini NO es
+    # un veredicto de calidad. El clip queda «juez pendiente»
+    # (pasa None) para re-juzgarlo cuando Gemini vuelva, en vez
+    # de bloqueado para siempre. Contenido/caption quedan con pasa
+    # False y motivo «sin juez», pero NO entran en fallos_duros:
+    # sin juez no hay defecto medido que listar. Caso real: clip
+    # 291 (EN, score 74, 8-dic), con cara/miniatura medidas y OK.
+    def test_juez_503_pendiente_sin_bloqueo(self):
+        review = _review(decision="pendiente_revision", pasa=False,
+                         hard_pasa=True, scores={},
+                         clasificacion=None,
+                         juez_disponible=False,
+                         juez_transitorio=True,
+                         juez_error="Gemini no responde: "
+                                    "Gemini HTTP 503: overloaded",
+                         motivo="Gemini no responde: "
+                                "Gemini HTTP 503: overloaded")
+        qg = build_quality_gate(review, thumbnail_text="EL GOL")
+        self.assertEqual(qg["decision"], "pendiente_revision")
+        self.assertIsNone(qg["pasa"])
+        self.assertTrue(qg["juez_pendiente"])
+        self.assertFalse(qg["juez_disponible"])
+        self.assertIn("pendiente de re-juzgar", qg["motivo"])
+        self.assertNotIn("contenido", qg["fallos_duros"])
+        self.assertNotIn("caption", qg["fallos_duros"])
+        self.assertEqual(qg["criterios"]["contenido"]["motivo"],
+                         "sin juez (pendiente de re-juzgar)")
+        self.assertTrue(qg["hard_pasa"])
+
+    def test_juez_caido_con_fallo_duro_determinista_rechazado(self):
+        # Precedencia: un "rechazado" real del validador manda y
+        # la rama juez-pendiente no lo reescribe (aquí la cara
+        # falló medida en píxeles: el juez caído no rescata un
+        # defecto real).
+        review = _review(decision="rechazado", pasa=False,
+                         hard_pasa=False,
+                         face={"pasa": False, "method": "facecrop",
+                               "share": 0.0,
+                               "motivo": "sin cara verificada"},
+                         scores={}, clasificacion=None,
+                         juez_disponible=False,
+                         juez_transitorio=True,
+                         juez_error="Gemini no responde: "
+                                    "Gemini HTTP 503: overloaded")
+        qg = build_quality_gate(review, thumbnail_text="EL GOL")
+        self.assertEqual(qg["decision"], "rechazado")
+        self.assertFalse(qg["pasa"])
+        self.assertNotIn("juez_pendiente", qg)
+
+    def test_juez_caido_sin_hard_pasa_no_es_pendiente(self):
+        # Sin las capas deterministas medidas y pasadas, el clip
+        # no entra en la rama juez-pendiente: sigue bloqueado con
+        # el motivo del juez, como antes.
+        review = _review(decision="pendiente_revision", pasa=False,
+                         hard_pasa=False,
+                         face={"pasa": False, "method": "facecrop",
+                               "share": 0.0,
+                               "motivo": "sin cara verificada"},
+                         scores={}, clasificacion=None,
+                         juez_disponible=False,
+                         juez_transitorio=True,
+                         juez_error="Gemini no responde: "
+                                    "Gemini HTTP 503: overloaded")
+        qg = build_quality_gate(review, thumbnail_text="EL GOL")
+        self.assertEqual(qg["decision"], "pendiente_revision")
+        self.assertFalse(qg["pasa"])
+        self.assertNotIn("juez_pendiente", qg)
+
+    def test_juez_sin_key_bloqueo_actual(self):
+        # "sin key" NO es transitorio: es un problema de
+        # configuración y mantiene el bloqueo actual.
+        review = _review(decision="pendiente_revision", pasa=False,
+                         hard_pasa=True, scores={},
+                         clasificacion=None,
+                         juez_disponible=False,
+                         juez_transitorio=False,
+                         juez_error="sin GEMINI_API_KEY",
+                         motivo="sin GEMINI_API_KEY")
+        qg = build_quality_gate(review, thumbnail_text="EL GOL")
+        self.assertEqual(qg["decision"], "pendiente_revision")
+        self.assertFalse(qg["pasa"])
+        self.assertNotIn("juez_pendiente", qg)
+
     def test_desactivada_sin_veredicto(self):
         review = _review(decision="desactivada", pasa=None,
                          hard_pasa=None, face=None, template=None,
@@ -242,6 +325,13 @@ class TestPublishMode(unittest.TestCase):
     def test_pendiente_con_auto_draft(self):
         self.assertEqual(publish_mode_for_quality(
             {"decision": "pendiente_revision", "pasa": False},
+            True), "draft")
+
+    def test_juez_pendiente_con_auto_draft(self):
+        # Juez caído (2026-12-08): pasa None → draft, nunca "api".
+        self.assertEqual(publish_mode_for_quality(
+            {"decision": "pendiente_revision", "pasa": None,
+             "juez_disponible": False, "juez_pendiente": True},
             True), "draft")
 
     def test_pendiente_abierto_por_fallo_con_auto_api(self):

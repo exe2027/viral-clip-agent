@@ -181,6 +181,45 @@ class TestReview(unittest.TestCase):
         self.assertFalse(result["pasa"])
         self.assertEqual(result["revision"], "no_disponible")
 
+    # Juez caído (2026-12-08): el fallo transitorio viaja en el
+    # dict (juez_error + juez_transitorio) y NO inyecta
+    # hard_gate_fallos; cualquier otro fallo mantiene el bloqueo
+    # actual.
+    def test_juez_503_es_transitorio(self):
+        result, _ = _review_with_mock(
+            self, RuntimeError("Gemini HTTP 503: overloaded"))
+        self.assertEqual(result["decision"], "pendiente_revision")
+        self.assertFalse(result["pasa"])
+        self.assertTrue(result["juez_transitorio"])
+        self.assertIn("503", result["juez_error"])
+        self.assertEqual(result["hard_gate_fallos"], [])
+
+    def test_juez_429_es_transitorio(self):
+        result, _ = _review_with_mock(
+            self, RuntimeError("Gemini HTTP 429: quota exceeded"))
+        self.assertTrue(result["juez_transitorio"])
+        self.assertEqual(result["hard_gate_fallos"], [])
+
+    def test_juez_timeout_es_transitorio(self):
+        result, _ = _review_with_mock(
+            self, RuntimeError("Gemini no responde: "
+                               "Connection timed out"))
+        self.assertTrue(result["juez_transitorio"])
+
+    def test_juez_500_no_es_transitorio(self):
+        result, _ = _review_with_mock(
+            self, RuntimeError("Gemini HTTP 500"))
+        self.assertFalse(result["juez_transitorio"])
+        self.assertEqual(result["hard_gate_fallos"],
+                         ["contenido_gameplay", "caption_fiel"])
+
+    def test_juez_sin_key_no_es_transitorio(self):
+        result, _ = _review_with_mock(
+            self, RuntimeError("sin GEMINI_API_KEY"))
+        self.assertFalse(result["juez_transitorio"])
+        self.assertEqual(result["hard_gate_fallos"],
+                         ["contenido_gameplay", "caption_fiel"])
+
     def test_json_invalido_queda_pendiente(self):
         result, _ = _review_with_mock(self, "basura sin json")
         self.assertEqual(result["decision"], "pendiente_revision")

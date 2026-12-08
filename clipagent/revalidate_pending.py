@@ -29,9 +29,11 @@ created_at asc):
 4. Veredicto que falta o pendiente: descarga el MP4, transcribe a
    SRT (reutiliza `transcribe_clip_to_srt` de validate_all), corre
    `validate_final_clip` + `build_quality_gate` y hace PATCH con el
-   veredicto. Si sigue pendiente no se escribe nada. Si es
-   rechazado se escribe (bloqueo honesto). NO se llama a
-   `preview_seen`: el gate pasa por el veredicto solo.
+   veredicto. Se escribe SIEMPRE el veredicto v2 (también
+   pendiente/rechazado): la retención y su motivo quedan visibles
+   en el panel y el anti-atasco de 24 h evita reprocesar el mismo
+   clip en cada corrida. NO se llama a `preview_seen`: el gate pasa
+   por el veredicto solo.
 5. Cada intento deja un evento `revalidado` en el tracking del clip
    y un `worker_event`; nunca levanta por un clip.
 
@@ -113,6 +115,21 @@ def _has_hard_gate_v2(clip):
             and gate.get("caption_verificado") is True)
 
 
+def _is_juez_pendiente(clip):
+    """True si el clip espera al juez: veredicto con el marcador
+    juez_pendiente, o pendiente_revision sin verificación v2
+    (veredictos viejos sin marcador, como 211/219: equivalen al
+    carril sin necesitar backfill; al re-juzgarse adquieren el
+    marcador real)."""
+    gate = _viral(clip).get("quality_gate") or {}
+    if not isinstance(gate, dict):
+        return False
+    if gate.get("juez_pendiente") is True:
+        return True
+    return (gate.get("decision") == "pendiente_revision"
+            and not _has_hard_gate_v2(clip))
+
+
 def _needs_work(clip):
     """True si el clip necesita SEO y/o revalidación.
 
@@ -164,12 +181,20 @@ def _candidate_key(clip):
     expone): LIVE primero, luego `manual_rank` (NULL al final),
     luego `score` descendente, luego `created_at` ascendente."""
     ready = 0 if _is_ready(clip) else 1
-    # Publicables primero (2026-12-04): un aprobado/observado sin
-    # v2 puede salir hoy tras revalidar; un rechazado viejo solo
-    # confirma su retención. Sin esto, los rechazados con score
-    # alto consumían la tanda y ningún canal recibía material.
+    # Juez pendiente primero (2026-12-08): un clip que espera al
+    # juez se re-juzga antes que el resto — cuando Gemini vuelve,
+    # estos son los que pueden salir hoy. Después, los publicables
+    # (2026-12-04): un aprobado/observado sin v2 puede salir hoy
+    # tras revalidar; un rechazado viejo solo confirma su retención.
+    # Sin esto, los rechazados con score alto consumían la tanda y
+    # ningún canal recibía material.
     decision = _gate_decision(clip)
-    decision_key = 0 if decision in ("aprobado", "observado") else 1
+    if _is_juez_pendiente(clip):
+        decision_key = 0
+    elif decision in ("aprobado", "observado"):
+        decision_key = 1
+    else:
+        decision_key = 2
     live = 0 if clip.get("origin") == "live" else 1
     rank = _numeric(clip.get("manual_rank"))
     rank_key = (0, rank) if rank is not None else (1, 0)
@@ -319,6 +344,14 @@ def _revalidate_one(bridge, clip, cfg, workdir, validate_fn=None,
     gate = build_quality_gate(
         result, thumbnail_text=clip.get("thumb_text"),
         no_speech=False)
+    # Juez pendiente (2026-12-08): se conserva la primera marca
+    # (juez_pendiente_desde) del veredicto anterior para que el
+    # reloj del fallo abierto opcional no se reinicie en cada
+    # corrida.
+    _old_gate = _viral(clip).get("quality_gate") or {}
+    if (isinstance(_old_gate, dict) and gate.get("juez_pendiente")
+            and _old_gate.get("juez_pendiente_desde")):
+        gate["juez_pendiente_desde"] = _old_gate["juez_pendiente_desde"]
     decision = gate.get("decision") or "pendiente_revision"
     # Se escribe SIEMPRE el veredicto v2 (también pendiente/
     # rechazado): la retención y su motivo quedan visibles en el

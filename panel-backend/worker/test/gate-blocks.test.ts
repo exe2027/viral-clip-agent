@@ -50,6 +50,9 @@ const TRANSIENT: Case[] = [
   { reason: "reserva de cupo perdida: el job cambió de manos antes de publicar", transient: true, retry: "backoff" },
   { reason: "tope diario alcanzado: cupo no reservado en tiktok tras 3 intentos", transient: true, retry: "backoff" },
   { reason: "tope de reintentos por hoy: 3/3", transient: true, retry: "backoff" },
+  // Juez pendiente (2026-12-08): Gemini caído con error
+  // transitorio. Va ANTES que el /^calidad:/ genérico de los duros.
+  { reason: "calidad: juez no disponible, pendiente de re-juzgar", transient: true, retry: "backoff" },
 ];
 
 const HARD: Case[] = [

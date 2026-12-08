@@ -488,6 +488,26 @@ describe("qualityGateForClip (puro)", () => {
     expect(q.hard).toBe(false);
     expect(qualityGateUnmeasured(c)).toBeNull();
   });
+  test("juez pendiente (2026-12-08, clip 291) → retención BLANDA con el motivo, nunca draft sin salida", () => {
+    const c = clip({
+      viral: JSON.stringify({
+        quality_gate: { decision: "pendiente_revision", pasa: null, fallos: ["hook", "titulo"], fallos_duros: [], motivo: "juez no disponible (transitorio): Gemini no responde: Gemini HTTP 503: overloaded — pendiente de re-juzgar", hard_pasa: true, gate_version: 2, contenido_principal: null, influencer_visible: null, gameplay_verificado: null, caption_verificado: null, juez_disponible: false, juez_pendiente: true },
+      }),
+    });
+    const q = qualityGateForClip(c);
+    expect(q.reason).toBe("calidad: juez no disponible, pendiente de re-juzgar");
+    expect(q.hard).toBe(false);
+  });
+  test("pendiente_revision con pasa null y juez no disponible (sin marcador) → también blando", () => {
+    const c = clip({
+      viral: JSON.stringify({
+        quality_gate: { decision: "pendiente_revision", pasa: null, fallos: [], motivo: "juez no disponible", juez_disponible: false },
+      }),
+    });
+    const q = qualityGateForClip(c);
+    expect(q.reason).toBe("calidad: juez no disponible, pendiente de re-juzgar");
+    expect(q.hard).toBe(false);
+  });
   test("P0: parseViralInput conserva hard_pasa del veredicto", () => {
     const r = parseViralInput({ viral: { quality_gate: { decision: "pendiente_revision", pasa: false, hard_pasa: true, motivo: "x" } } });
     expect(typeof r).not.toBe("string");
@@ -530,6 +550,18 @@ describe("viral.quality_gate (db.ts: ida y vuelta)", () => {
     const parsed = JSON.parse(second);
     expect(parsed.quality_gate.decision).toBe("aprobado");
     expect(parsed.quality_gate.fallos).toEqual([]);
+  });
+  test("parseViralInput conserva juez_pendiente/juez_disponible y los rechaza si no son booleanos (2026-12-08)", () => {
+    const r = parseViralInput({ viral: { quality_gate: { decision: "pendiente_revision", pasa: null, juez_pendiente: true, juez_disponible: false, motivo: "x" } } });
+    expect(typeof r).not.toBe("string");
+    expect((r as { quality_gate?: { juez_pendiente?: boolean } }).quality_gate?.juez_pendiente).toBe(true);
+    expect((r as { quality_gate?: { juez_disponible?: boolean } }).quality_gate?.juez_disponible).toBe(false);
+    const bad = parseViralInput({ viral: { quality_gate: { decision: "pendiente_revision", pasa: null, juez_pendiente: "sí" } } });
+    expect(typeof bad).toBe("string");
+    expect(bad as string).toMatch(/juez_pendiente/);
+    // mergeViralJson guarda el marcador entero en el re-render.
+    const merged = mergeViralJson("{}", { quality_gate: { decision: "pendiente_revision", pasa: null, juez_pendiente: true, juez_disponible: false, motivo: "x" } });
+    expect(JSON.parse(merged).quality_gate.juez_pendiente).toBe(true);
   });
 });
 
@@ -584,6 +616,15 @@ describe("publishGate + calidad B4", () => {
   test("clip validado → pasa (auto y manual)", () => {
     expect(publishGate("youtube_shorts", gateCtx())).toBeNull();
     expect(publishGate("youtube_shorts", gateCtx({ manual: true }))).toBeNull();
+  });
+  test("juez pendiente → frena en automático Y a mano con el mismo motivo (2026-12-08: nunca publica sin verificar)", () => {
+    const c = clip({
+      viral: JSON.stringify({
+        quality_gate: { decision: "pendiente_revision", pasa: null, fallos: ["hook"], motivo: "juez no disponible (transitorio): Gemini HTTP 503 — pendiente de re-juzgar", hard_pasa: true, gate_version: 2, juez_disponible: false, juez_pendiente: true },
+      }),
+    });
+    expect(publishGate("youtube_shorts", gateCtx({ clip: c }))).toBe("calidad: juez no disponible, pendiente de re-juzgar");
+    expect(publishGate("youtube_shorts", gateCtx({ clip: c, manual: true }))).toBe("calidad: juez no disponible, pendiente de re-juzgar");
   });
 });
 

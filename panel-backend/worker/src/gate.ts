@@ -433,6 +433,11 @@ export const GATE_BLOCKS: GateBlockRule[] = [
   { match: /^plan del día cubierto: \d+\/\d+ en \S+ \(techo \d+\)$/, transient: true, retry: "tomorrow" },
   { match: /^calentamiento: \d+\/\d+ hoy en \S+ \(cuenta nueva: ni a mano se supera el tope de su etapa\)$/, transient: true, retry: "tomorrow" },
   { match: /^día libre de la cuenta en \S+: hoy no publica \(1 día libre por semana, rotativo\)$/, transient: true, retry: "tomorrow" },
+  // Juez pendiente (2026-12-08): Gemini caído con error
+  // transitorio. El tiempo (re-juzgar cuando vuelva) lo resuelve:
+  // backoff, no draft. Va ANTES que el /^calidad:/ genérico de
+  // los duros: el motivo empieza igual y es más específico.
+  { match: /^calidad: juez no disponible, pendiente de re-juzgar/, transient: true, retry: "backoff" },
   // --- Duros (acción humana o cambio del sistema; van a draft) ---
   { match: /^clip archivado$/, transient: false, retry: null },
   { match: /^clip ya publicado$/, transient: false, retry: null },

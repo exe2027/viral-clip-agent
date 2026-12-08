@@ -58,6 +58,9 @@ function parseWhere(where: string, params: unknown[]): (r: Row) => boolean {
     const ge = /^(\w+)\s*>=\s*\?$/.exec(c);
     const eqNum = /^(\w+)\s*=\s*(\d+)$/.exec(c);
     const inList = /^(\w+)\s+IN\s*\(([^)]+)\)$/i.exec(c);
+    // OR entre paréntesis (la usa el desempate anti-deadlock de
+    // recheckPublishGate: (state = 'posted' OR id < ?)).
+    const orPostedLt = /^\(\s*(\w+)\s*=\s*'([^']*)'\s+OR\s+(\w+)\s*<\s*\?\s*\)$/i.exec(c);
     if (eq) {
       const col = eq[1] as string;
       const val = params[pi++];
@@ -101,6 +104,12 @@ function parseWhere(where: string, params: unknown[]): (r: Row) => boolean {
       const col = inList[1] as string;
       const vals = (inList[2] as string).split(",").map((s) => s.trim().replace(/^'(.*)'$/, "$1"));
       tests.push((r) => vals.includes(String(r[col])));
+    } else if (orPostedLt) {
+      const colA = orPostedLt[1] as string;
+      const litA = orPostedLt[2] as string;
+      const colB = orPostedLt[3] as string;
+      const valB = params[pi++];
+      tests.push((r) => r[colA] === litA || (r[colB] as number) < (valB as number));
     } else {
       throw new Error(`WHERE no soportado en el mock: ${c}`);
     }
@@ -763,6 +772,37 @@ describe("dispatchPublishStep — guarda del Worker (0019)", () => {
     expect(result.mode).toBe("draft");
     expect(String((result as { reason?: string }).reason ?? "")).toContain("idioma");
     expect(String((result as { reason?: string }).reason ?? "")).toContain("nunca se publica en el canal del otro idioma");
+  });
+
+  test("clip con juez pendiente (2026-12-08) → retry con backoff, NUNCA draft", async () => {
+    const db = new FakeD1();
+    seedEsAccounts(db);
+    db.seed("clips", clipRow({
+      id: 1, language: "es", preview_seen: 1, publish_blocked: 0,
+      viral: JSON.stringify({
+        quality_gate: {
+          decision: "pendiente_revision", pasa: null, fallos: ["hook"], fallos_duros: [],
+          motivo: "juez no disponible (transitorio): Gemini no responde: Gemini HTTP 503: overloaded — pendiente de re-juzgar",
+          hard_pasa: true, gate_version: 2, contenido_principal: null,
+          influencer_visible: null, gameplay_verificado: null, caption_verificado: null,
+          juez_disponible: false, juez_pendiente: true,
+        },
+      }),
+    }));
+    const bucket = new FakeR2();
+    const env = makeEnv(db, bucket);
+    const job: JobRow = {
+      id: 1, tenant_id: "sebastian", kind: "publish", clip_id: 1, platform: "youtube_shorts",
+      api_account_id: 1, state: "scheduled", idempotency_key: "k", resume_data: null,
+      platform_id: null, evidence_url: null, title: "t", caption: "t",
+      r2_key: "clips/sebastian/1/x.mp4", language: "es", posted_day: null,
+      attempts: 0, last_error: null, retryable: 1, next_run_at: null,
+      created_at: 1000, updated_at: 1000,
+    };
+    const result = await dispatchPublishStep(env, job);
+    expect(result.mode).toBe("retry");
+    expect(String((result as { reason?: string }).reason ?? "")).toBe("calidad: juez no disponible, pendiente de re-juzgar");
+    expect((result as { retryAtMs?: number }).retryAtMs).toBeGreaterThan(Date.now());
   });
 });
 

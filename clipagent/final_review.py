@@ -479,14 +479,40 @@ def final_review_observe_only(cfg=None):
     return True
 
 
-def _pending(motivo, frames_n=0, model=MODEL_DEFAULT):
+def _es_juez_transitorio(exc):
+    """True si el fallo del juez es transitorio (reintentable):
+    HTTP 429/503 de Gemini, timeout o error de red. Cualquier otro
+    fallo (sin key, 400/401/403, respuesta vacía o sin JSON) NO es
+    transitorio: mantiene el bloqueo actual. La clasificación se
+    hace sobre el mensaje de la excepción que levanta
+    ``vision._call_gemini`` (``Gemini HTTP <código>: ...`` o
+    ``Gemini no responde: <motivo de red>``)."""
+    msg = str(exc).lower()
+    if re.search(r"http\s+(429|503)\b", msg):
+        return True
+    return any(p in msg for p in (
+        "timeout", "timed out", "connection", "unavailable",
+        "overloaded", "temporarily", "reset by peer", "broken pipe",
+        "network is unreachable"))
+
+
+def _pending(motivo, frames_n=0, model=MODEL_DEFAULT,
+             juez_error=None, juez_transitorio=False):
     """Resultado sin veredicto: a revisión humana, nunca aprobado.
 
     P0 (2026-11-27): ``juez_disponible`` False marca que el juez
     (Gemini) no corrió; las capas deterministas tampoco se midieron
     aquí (sin ``face``/``template``/``hard_pasa``), así que la
     puerta de calidad NO abre este veredicto: sigue bloqueando
-    hasta que validate_final_clip mida cara/layout/plantilla."""
+    hasta que validate_final_clip mida cara/layout/plantilla.
+
+    Juez caído (2026-12-08): ``juez_error`` lleva la causa concreta
+    y ``juez_transitorio`` True solo cuando el fallo es transitorio
+    (ver ``_es_juez_transitorio``). Con juez transitorio NO se
+    inventa un defecto determinista: ``hard_gate_fallos`` queda
+    vacío y ``validate_final_clip`` no fuerza ``hard_pasa`` a False;
+    la puerta (``quality_gate``) lo marca «juez pendiente» para
+    re-juzgarlo cuando Gemini vuelva."""
     return {
         "decision": "pendiente_revision",
         "pasa": False,
@@ -500,9 +526,12 @@ def _pending(motivo, frames_n=0, model=MODEL_DEFAULT):
         "model": model,
         "transcript_words": 0,
         "juez_disponible": False,
+        "juez_error": juez_error,
+        "juez_transitorio": juez_transitorio,
         "gate_version": HARD_GATE_VERSION,
         "clasificacion": None,
-        "hard_gate_fallos": ["contenido_gameplay", "caption_fiel"],
+        "hard_gate_fallos": ([] if juez_transitorio else
+                             ["contenido_gameplay", "caption_fiel"]),
     }
 
 
@@ -2034,8 +2063,13 @@ def review_final_clip(clip_path, title, transcript_text="",
         text = call(parts, model=model) if gemini_fn is None else call(parts)
     except Exception as exc:  # noqa: BLE001 - cualquier fallo de
         # Gemini (red, HTTP, key) deja el clip pendiente, no aprobado.
-        return _pending(f"Gemini no responde: {exc}",
-                        frames_n=len(frames), model=model)
+        # Juez caído (2026-12-08): el error y su carácter transitorio
+        # viajan en el dict para que la puerta lo marque «juez
+        # pendiente» en vez de inventar un defecto determinista.
+        _msg = f"Gemini no responde: {exc}"
+        return _pending(_msg, frames_n=len(frames), model=model,
+                        juez_error=_msg,
+                        juez_transitorio=_es_juez_transitorio(exc))
     try:
         scores, motivos, fallos, resumen = _parse_final_review(text)
     except ValueError as exc:
@@ -2819,10 +2853,16 @@ def validate_final_clip(clip_path, title, transcript_text="",
     # Gate duro 2026-12-03: contenido/caption bloquean siempre,
     # fuera de observación, y forman parte de hard_pasa (sin
     # clasificación verificada no hay fallo abierto del juez).
+    # Juez caído transitorio (2026-12-08): NO se inyectan como
+    # defecto determinista ni se fuerza hard_pasa a False — el
+    # veredicto queda pendiente de re-juzgar (ver quality_gate).
     hard_gate_fallos = list(gemini.get("hard_gate_fallos") or [])
     if gemini.get("decision") == "pendiente_revision":
         # Sin juez no hay clasificación: inconcluso = retenido.
-        hard_gate_fallos = ["contenido_gameplay", "caption_fiel"]
+        if gemini.get("juez_transitorio"):
+            hard_gate_fallos = []
+        else:
+            hard_gate_fallos = ["contenido_gameplay", "caption_fiel"]
     for fallo in hard_gate_fallos:
         nombre = ("contenido" if fallo == "contenido_gameplay"
                   else "caption")
@@ -2930,6 +2970,12 @@ def validate_final_clip(clip_path, title, transcript_text="",
         "influencer_visible": gemini.get("influencer_visible"),
         "gameplay_verificado": gemini.get("gameplay_verificado"),
         "caption_verificado": gemini.get("caption_verificado"),
+        # Juez caído (2026-12-08): la señal viaja a la puerta
+        # (quality_gate) para marcar «juez pendiente». Sin juez en
+        # el dict (veredicto real), disponible por defecto.
+        "juez_disponible": gemini.get("juez_disponible", True),
+        "juez_transitorio": gemini.get("juez_transitorio", False),
+        "juez_error": gemini.get("juez_error"),
         "face": face,
         "layout": layout,
         "template": template,

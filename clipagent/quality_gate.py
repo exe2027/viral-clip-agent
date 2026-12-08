@@ -398,6 +398,46 @@ def _build(final_review, thumbnail_text, no_speech):
                 "criterios": criterios, "fallos": fallos, **gate_fields,
                 "fallos_duros": fallos_duros, "hard_pasa": hard_pasa,
                 "motivo": motivo or (review.get("motivo") or "")}
+    # Juez caído transitorio (2026-12-08): un fallo transitorio del
+    # juez NO es un veredicto de calidad. Va ANTES de la rama
+    # pendiente_revision normal: el clip queda «juez pendiente»
+    # (pasa None) para re-juzgarlo cuando Gemini vuelva, en vez de
+    # bloqueado para siempre. Precedencia: un "rechazado" real del
+    # juez ya salió arriba; un fallo duro DETERMINISTA medido
+    # (hard_pasa False, o miniatura/audio que fallan) NO entra
+    # aquí — cae a la rama normal y sigue bloqueando. Los
+    # criterios contenido/caption quedan con pasa False y motivo
+    # «sin juez», pero se EXCLUYEN de fallos/fallos_duros: sin juez
+    # no hay defecto medido que listar.
+    if (decision_fr == "pendiente_revision"
+            and review.get("juez_disponible") is False
+            and review.get("juez_transitorio") is True
+            and hard_pasa is True
+            and criterios["miniatura"]["pasa"]
+            and criterios["audio"]["pasa"]):
+        _criterios = dict(criterios)
+        for _c in ("contenido", "caption"):
+            _entrada = dict(_criterios[_c])
+            _entrada["motivo"] = "sin juez (pendiente de re-juzgar)"
+            _criterios[_c] = _entrada
+        _juez_error = (review.get("juez_error")
+                       or review.get("motivo") or "")
+        return {"decision": "pendiente_revision", "pasa": None,
+                "criterios": _criterios,
+                "fallos": [c for c in fallos
+                           if c not in ("contenido", "caption")],
+                **gate_fields,
+                "fallos_duros": [c for c in fallos_duros
+                                 if c not in ("contenido", "caption")],
+                "hard_pasa": True,
+                "juez_disponible": False,
+                "juez_pendiente": True,
+                "juez_pendiente_desde": int(
+                    datetime.now(timezone.utc).timestamp() * 1000),
+                "juez_error": _juez_error,
+                "motivo": ("juez no disponible (transitorio): "
+                           + _juez_error
+                           + " — pendiente de re-juzgar")}
     if decision_fr == "pendiente_revision":
         if fail_open_ok:
             return {"decision": "pendiente_revision", "pasa": True,

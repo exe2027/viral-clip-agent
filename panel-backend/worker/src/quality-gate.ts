@@ -128,6 +128,11 @@ export interface QualityGateVerdict {
   influencer_visible?: boolean | null;
   gameplay_verificado?: boolean | null;
   caption_verificado?: boolean | null;
+  /** Juez pendiente (2026-12-08): el cerebro marca el veredicto
+   *  cuando Gemini cae con error transitorio. Sin estos campos el
+   *  Worker no puede distinguir «juez caído» de «sin veredicto». */
+  juez_pendiente?: boolean | null;
+  juez_disponible?: boolean | null;
 }
 
 export interface QualityGateCheck {
@@ -177,6 +182,8 @@ export function parseQualityGate(clip: ClipRow): QualityGateVerdict | null {
     influencer_visible: v.influencer_visible === true || v.influencer_visible === false ? v.influencer_visible : null,
     gameplay_verificado: v.gameplay_verificado === true || v.gameplay_verificado === false ? v.gameplay_verificado : null,
     caption_verificado: v.caption_verificado === true || v.caption_verificado === false ? v.caption_verificado : null,
+    juez_pendiente: v.juez_pendiente === true || v.juez_pendiente === false ? v.juez_pendiente : null,
+    juez_disponible: v.juez_disponible === true || v.juez_disponible === false ? v.juez_disponible : null,
   };
 }
 
@@ -290,6 +297,17 @@ export function qualityGateForClip(
     if (v.decision === "pendiente_revision" && v.hard_pasa === true
         && (exemptHardGate || !hardGateReason(v, clip))) {
       return { reason: null, hard: false, unmeasured: true, unmeasuredReason: v.motivo || "juez no disponible" };
+    }
+    // Juez pendiente (2026-12-08): Gemini caído con error
+    // transitorio. Retención BLANDA: no se publica contenido sin
+    // verificar, pero el intento no va a draft sin salida — el
+    // revalidador lo re-juzga cuando el juez vuelve y el intento
+    // se reprograma (classifyGateBlock lo marca transitorio).
+    // La publicación manual pasa por el mismo publishGate, así
+    // que tampoco publica a mano: mismo motivo, mismo freno.
+    if (v.juez_pendiente === true
+        || (v.decision === "pendiente_revision" && v.pasa === null && v.juez_disponible === false)) {
+      return { reason: "calidad: juez no disponible, pendiente de re-juzgar", hard: false };
     }
     if (v.pasa === true) {
       // Gate v2: un aprobado/observado viejo sin verificación de
