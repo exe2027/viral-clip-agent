@@ -133,6 +133,9 @@ export interface QualityGateVerdict {
    *  Worker no puede distinguir «juez caído» de «sin veredicto». */
   juez_pendiente?: boolean | null;
   juez_disponible?: boolean | null;
+  /** Juez pendiente (2026-12-08): epoch ms de la primera marca
+   *  (reloj del fail-open de 6 h, hoy apagado). */
+  juez_pendiente_desde?: number | null;
 }
 
 export interface QualityGateCheck {
@@ -184,6 +187,7 @@ export function parseQualityGate(clip: ClipRow): QualityGateVerdict | null {
     caption_verificado: v.caption_verificado === true || v.caption_verificado === false ? v.caption_verificado : null,
     juez_pendiente: v.juez_pendiente === true || v.juez_pendiente === false ? v.juez_pendiente : null,
     juez_disponible: v.juez_disponible === true || v.juez_disponible === false ? v.juez_disponible : null,
+    juez_pendiente_desde: typeof v.juez_pendiente_desde === "number" && Number.isFinite(v.juez_pendiente_desde) ? v.juez_pendiente_desde : null,
   };
 }
 

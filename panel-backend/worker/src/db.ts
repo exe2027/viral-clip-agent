@@ -273,6 +273,10 @@ export interface QualityGateVerdict {
   // vuelve.
   juez_pendiente?: boolean | null;
   juez_disponible?: boolean | null;
+  /** Juez pendiente (2026-12-08): epoch ms de la primera marca
+   *  (reloj del fail-open de 6 h, hoy apagado). Sin este campo el
+   *  PATCH del revalidador lo pierde. */
+  juez_pendiente_desde?: number | null;
 }
 
 /** Paquete de publicación por plataforma (mejoras 2026-12-03):
@@ -720,6 +724,14 @@ export function parseQualityGateInput(v: unknown): QualityGateVerdict | string {
       }
       out[key] = q[key] as boolean | null;
     }
+  }
+  // Juez pendiente (2026-12-08): epoch ms de la primera marca.
+  if (q.juez_pendiente_desde !== undefined) {
+    if (q.juez_pendiente_desde !== null
+        && (typeof q.juez_pendiente_desde !== "number" || !Number.isFinite(q.juez_pendiente_desde))) {
+      return "quality_gate.juez_pendiente_desde debe ser un número o null.";
+    }
+    out.juez_pendiente_desde = q.juez_pendiente_desde as number | null;
   }
   if (q.criterios !== undefined) {
     if (typeof q.criterios !== "object" || q.criterios === null || Array.isArray(q.criterios)) {

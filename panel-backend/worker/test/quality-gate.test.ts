@@ -25,6 +25,7 @@ import {
 import {
   QUALITY_ALERT_MIN_SAMPLE,
   QUALITY_DISCARD_ALERT_PCT,
+  parseQualityGate,
   qualityGateForClip,
   qualityGateUnmeasured,
 } from "../src/quality-gate";
@@ -551,17 +552,23 @@ describe("viral.quality_gate (db.ts: ida y vuelta)", () => {
     expect(parsed.quality_gate.decision).toBe("aprobado");
     expect(parsed.quality_gate.fallos).toEqual([]);
   });
-  test("parseViralInput conserva juez_pendiente/juez_disponible y los rechaza si no son booleanos (2026-12-08)", () => {
-    const r = parseViralInput({ viral: { quality_gate: { decision: "pendiente_revision", pasa: null, juez_pendiente: true, juez_disponible: false, motivo: "x" } } });
+  test("parseViralInput conserva juez_pendiente_desde (epoch ms) y lo rechaza si no es número (2026-12-08)", () => {
+    const desde = 1765220000000;
+    const r = parseViralInput({ viral: { quality_gate: { decision: "pendiente_revision", pasa: null, juez_pendiente: true, juez_disponible: false, juez_pendiente_desde: desde, motivo: "x" } } });
     expect(typeof r).not.toBe("string");
-    expect((r as { quality_gate?: { juez_pendiente?: boolean } }).quality_gate?.juez_pendiente).toBe(true);
-    expect((r as { quality_gate?: { juez_disponible?: boolean } }).quality_gate?.juez_disponible).toBe(false);
-    const bad = parseViralInput({ viral: { quality_gate: { decision: "pendiente_revision", pasa: null, juez_pendiente: "sí" } } });
+    expect((r as { quality_gate?: { juez_pendiente_desde?: number } }).quality_gate?.juez_pendiente_desde).toBe(desde);
+    const bad = parseViralInput({ viral: { quality_gate: { decision: "pendiente_revision", pasa: null, juez_pendiente_desde: "ayer" } } });
     expect(typeof bad).toBe("string");
-    expect(bad as string).toMatch(/juez_pendiente/);
-    // mergeViralJson guarda el marcador entero en el re-render.
-    const merged = mergeViralJson("{}", { quality_gate: { decision: "pendiente_revision", pasa: null, juez_pendiente: true, juez_disponible: false, motivo: "x" } });
-    expect(JSON.parse(merged).quality_gate.juez_pendiente).toBe(true);
+    expect(bad as string).toMatch(/juez_pendiente_desde/);
+    const merged = mergeViralJson("{}", { quality_gate: { decision: "pendiente_revision", pasa: null, juez_pendiente: true, juez_pendiente_desde: desde } });
+    expect(JSON.parse(merged).quality_gate.juez_pendiente_desde).toBe(desde);
+  });
+  test("parseQualityGate conserva juez_pendiente_desde y lo anula si no es número (2026-12-08)", () => {
+    const row = (gate: Record<string, unknown>) => ({ viral: JSON.stringify({ quality_gate: gate }) }) as ClipRow;
+    const v = parseQualityGate(row({ decision: "pendiente_revision", pasa: null, juez_pendiente: true, juez_disponible: false, juez_pendiente_desde: 1765220000000 }));
+    expect(v?.juez_pendiente_desde).toBe(1765220000000);
+    const v2 = parseQualityGate(row({ decision: "pendiente_revision", pasa: null, juez_pendiente_desde: "ayer" }));
+    expect(v2?.juez_pendiente_desde).toBeNull();
   });
 });
 
