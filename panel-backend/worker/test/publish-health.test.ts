@@ -7,7 +7,7 @@ import { describe, expect, test } from "bun:test";
 import { createSessionToken } from "../src/auth";
 import type { Env } from "../src/cloudflare";
 import worker from "../src/index";
-import { computePublishHealth, maybeRunPublishHealthCheck } from "../src/publish-health";
+import { computePublishHealth, gateReasonBucket, maybeRunPublishHealthCheck } from "../src/publish-health";
 import { santiagoDayKeyMs, santiagoWeekKey } from "../src/db";
 
 const SECRET = Buffer.from("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb").toString("base64"); // SOLO TEST
@@ -387,5 +387,26 @@ describe("GET /api/publish-health", () => {
     expect(json.tenant).toBe("sebastian");
     expect(Array.isArray(json.channels)).toBe(true);
     expect(Array.isArray(json.alerts)).toBe(true);
+  });
+});
+
+describe("Fase 1 colchón + embudo", () => {
+  test("buffer por idioma×formato y funnel de rechazos medido", async () => {
+    const db = new FakeD1();
+    seedNoRestDay(db, [1]);
+    seedAccount(db, 1, "tiktok", "es");
+    seedPublishableClip(db, 10);
+    seedRetainedClip(db, 20, "es");
+    const h = await computePublishHealth(db as never, "sebastian", NOW);
+    expect(h.buffer["es:clips"]).toEqual({ target: 6, inventory: 1, deficit: 5 });
+    expect(h.buffer["es:sabias_que"].deficit).toBe(6);
+    expect(h.funnel.es.candidatos).toBe(2);
+    expect(h.funnel.es.publicables).toBe(1);
+    expect(Object.values(h.funnel.es.rechazos).reduce((a, b) => a + b, 0)).toBe(1);
+  });
+  test("gateReasonBucket categoriza motivos", () => {
+    expect(gateReasonBucket("SEO 30: bajo la puerta")).toBe("seo");
+    expect(gateReasonBucket("sin subtítulos completos")).toBe("subtitulos");
+    expect(gateReasonBucket("categoría: solo GTA VI")).toBe("categoria");
   });
 });

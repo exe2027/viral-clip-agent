@@ -68,6 +68,23 @@ export const PUBLISH_HEALTH_LAST_KEY = "publish_health_last_at_ms";
  *  = canal parado: alerta. El espaciamiento normal es 90–180 min,
  *  así que 6 h sin subir no es cadencia, es un atasco. */
 export const PUBLISH_HEALTH_STALE_MS = 6 * 3600 * 1000;
+/** Colchón objetivo por idioma×formato: 3/día (mezcla 3+3) ×
+ *  2 días. Generar solo para hoy dejaba la cola en cero mañana. */
+export const BUFFER_TARGET_PER_QUEUE = 6;
+
+export function gateReasonBucket(reason: string): string {
+  const r = reason.toLowerCase();
+  if (r.includes("seo")) return "seo";
+  if (r.includes("subtítul") || r.includes("subtitul")) return "subtitulos";
+  if (r.includes("viralidad") || r.includes("rescatado")) return "viralidad";
+  if (r.includes("categoría") || r.includes("categoria")) return "categoria";
+  if (r.includes("permiso")) return "permiso_streamer";
+  if (r.includes("duración") || r.includes("duracion")) return "duracion";
+  if (r.includes("retenido")) return "retenido_revision";
+  if (r.includes("preview")) return "preview";
+  if (r.includes("idioma") || r.includes("cuenta")) return "cuenta_idioma";
+  return "gate_calidad";
+}
 /** Candidatos a evaluar por idioma al contar cola publicable.
  *  Acotado para D1; la Cola real es de cientos, no miles. */
 const CLIP_CANDIDATE_LIMIT = 150; // 2026-12-11 cuota D1: antes 500 filas/idioma por corrida
@@ -128,6 +145,13 @@ export interface PublishHealth {
   window_hours: 24;
   channels: ChannelHealth[];
   alerts: string[];
+  /** Colchón Fase 1: inventario futuro (publicable+programado,
+   *  máximo entre canales del idioma = vídeos distintos aprox.)
+   *  contra objetivo 6 = 3/día × 2 días por idioma×formato. */
+  buffer: Record<string, { target: number; inventory: number; deficit: number }>;
+  /** Embudo de rechazos de clips por idioma: candidatos
+   *  evaluados con el gate real y motivos categorizados. */
+  funnel: Record<string, { candidatos: number; publicables: number; rechazos: Record<string, number> }>;
   summary: {
     channels: number;
     ok: number;
@@ -206,8 +230,9 @@ async function publishableClipsByChannel(
   settings: Record<string, unknown>,
   nowMs: number,
   degraded: { value: boolean },
-): Promise<Map<string, number>> {
+): Promise<{ counts: Map<string, number>; funnel: PublishHealth["funnel"] }> {
   const out = new Map<string, number>();
+  const funnel: PublishHealth["funnel"] = {};
   const languages = [...new Set(channels.map((c) => c.language))];
   for (const language of languages) {
     const rows = await db
@@ -222,6 +247,7 @@ async function publishableClipsByChannel(
       .all<ClipCandidate>()
       .catch(() => { degraded.value = true; return { results: [] as ClipCandidate[] }; });
     const candidates = rows.results ?? [];
+    funnel[language] = { candidatos: candidates.length, publicables: 0, rechazos: {} };
     if (candidates.length === 0) continue;
     // Clips que ya tienen job publicado/programado en algún canal:
     // no son cola disponible para ese canal (mismo clip, misma
@@ -235,6 +261,7 @@ async function publishableClipsByChannel(
       .all<{ clip_id: number; platform: string }>()
       .catch(() => { degraded.value = true; return { results: [] as Array<{ clip_id: number; platform: string }> }; });
     const busySet = new Set((busy.results ?? []).map((r) => `${r.clip_id}|${r.platform}`));
+    let funnelCounted = false;
     for (const ch of channels.filter((c) => c.language === language)) {
       let n = 0;
       for (const clip of candidates) {
@@ -257,11 +284,19 @@ async function publishableClipsByChannel(
           nowMs,
         });
         if (reason === null) n++;
+        if (!funnelCounted) {
+          if (reason === null) funnel[language].publicables++;
+          else {
+            const b = gateReasonBucket(reason);
+            funnel[language].rechazos[b] = (funnel[language].rechazos[b] ?? 0) + 1;
+          }
+        }
       }
+      funnelCounted = true;
       out.set(`${ch.platform}|${language}`, n);
     }
   }
-  return out;
+  return { counts: out, funnel };
 }
 
 /** Cola publicable de «sabías que» por canal: filas `listo` con
@@ -397,7 +432,7 @@ export async function computePublishHealth(
   const counters = await computeDailyCounters(db, tenant, nowMs);
   const settings = await getSettings(db, tenant).catch(() => ({} as Record<string, unknown>));
   const degraded = { value: false };
-  const [aggs, clipQueue, sqQueue, dayAgg] = await Promise.all([
+  const [aggs, clipRes, sqQueue, dayAgg] = await Promise.all([
     jobAggregates(db, tenant, nowMs, degraded),
     publishableClipsByChannel(db, tenant, counters.channels, settings, nowMs, degraded),
     publishableSabiasQueByChannel(db, tenant, counters.channels, settings, degraded),
@@ -414,7 +449,7 @@ export async function computePublishHealth(
       const counter = ch.queues[kind];
       const agg = aggs.get(`${ch.platform}|${ch.language}|${QUEUE_JOB_KIND[kind]}`);
       const publishable =
-        (kind === "clips" ? clipQueue : sqQueue).get(`${ch.platform}|${ch.language}`) ?? 0;
+        (kind === "clips" ? clipRes.counts : sqQueue).get(`${ch.platform}|${ch.language}`) ?? 0;
       const scheduled = Number(agg?.scheduled_jobs ?? 0);
       const failed = Number(agg?.failed_jobs_24h ?? 0);
       const lastError = agg?.last_error ?? null;
@@ -521,7 +556,24 @@ export async function computePublishHealth(
     });
   }
 
+  const buffer: PublishHealth["buffer"] = {};
+  for (const ch of channels) {
+    if (ch.bloqueo) continue;
+    for (const kind of ["clips", "sabias_que"] as const) {
+      const key = `${ch.language}:${kind}`;
+      const inv = ch.queues[kind].publishable_queue + ch.queues[kind].scheduled_jobs;
+      const prev = buffer[key]?.inventory ?? 0;
+      const inventory = Math.max(prev, inv);
+      buffer[key] = {
+        target: BUFFER_TARGET_PER_QUEUE,
+        inventory,
+        deficit: Math.max(0, BUFFER_TARGET_PER_QUEUE - inventory),
+      };
+    }
+  }
   return {
+    buffer,
+    funnel: clipRes.funnel,
     day_data_ok: dayAgg.ok,
     degraded: degraded.value,
     tenant,
@@ -607,7 +659,10 @@ export async function maybeRunPublishHealthCheck(
     const dayBelowTarget = health.day_data_ok && health.channels.some(
       (c) => c.day.projection.projectedClose < c.day.projection.target && c.total.publishable_queue > 0,
     );
-    if ((health.alerts.length > 0 || visibility.invisible.length > 0 || dayBelowTarget) && unblock) {
+    // Fase 1: déficit de colchón dispara generación aunque hoy
+    // cierre bien; sin esto mañana amanece en cero.
+    const bufferDeficit = Object.values(health.buffer ?? {}).some((b) => b.deficit > 0);
+    if ((health.alerts.length > 0 || visibility.invisible.length > 0 || dayBelowTarget || bufferDeficit) && unblock) {
       unblockAttempted = true;
       await unblock(health).catch(() => {});
       // Recalcular tras el intento: la alerta que queda registrada

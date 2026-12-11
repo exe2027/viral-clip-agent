@@ -5077,8 +5077,13 @@ export default {
             const totalNeed = health.channels.some(
               (c) => c.total.projected < c.total.floor ||
                 (health.day_data_ok && c.day.projection.projectedClose < c.day.projection.target));
-            const clipsNeed = totalNeed;
-            const sabiasNeed = totalNeed;
+            // Fase 1: déficit de colchón por formato dispara
+            // generación aunque el día cierre (3+3 × 2 días).
+            const buf = health.buffer ?? {};
+            const clipsNeed = totalNeed ||
+              Object.entries(buf).some(([k, b]) => k.endsWith(":clips") && b.deficit > 0);
+            const sabiasNeed = totalNeed ||
+              Object.entries(buf).some(([k, b]) => k.endsWith(":sabias_que") && b.deficit > 0);
             if (clipsPublishable) await autoEnqueueTopClips(env, tenant).catch(() => {});
             if (sabiasPublishable) await autoEnqueueSabiasQue(env, tenant).catch(() => {});
             if (clipsNeed || (sabiasNeed && !sabiasPublishable)) {

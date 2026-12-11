@@ -43,6 +43,13 @@ VOICES = {"en": os.environ.get("AVC_ADRIAN_VOICE_ID",
 # Tope por idioma y corrida: el piso es 3; generar más de 3 de
 # golpe no ayuda a cerrar el día y quema temas del banco.
 MAX_PER_LANG = 6
+# Colchón Fase 1 (2026-12-11, mezcla B 3+3): inventario
+# publicable+programado objetivo = 3/día × 2 días por
+# tenant×idioma×formato. Generar solo para el piso del día
+# dejaba la cola en cero al día siguiente.
+BUFFER_PER_DAY = 3
+BUFFER_DAYS = 2
+BUFFER_TARGET = BUFFER_PER_DAY * BUFFER_DAYS
 FISH_TTS_URL = "https://api.fish.audio/v1/tts"
 
 # Banco verificado (v3-v9, verificación plano por plano en
@@ -186,24 +193,38 @@ def draft_script(d, lang):
     return " ".join(parts)
 
 
-def needed_counts(health):
-    """Cuántos «sabías que» faltan por idioma para cerrar en el
-    piso: floor - projected - cola publicable (projected ya
-    cuenta publicados + programados; ver publish-health.ts).
-    Varios canales del mismo idioma comparten vídeo: manda el
-    mayor faltante, no la suma. Tope MAX_PER_LANG por corrida.
-    Puro, testeable."""
-    out = {}
+def buffer_deficits(health):
+    """Déficit de colchón por idioma×formato (Fase 1): objetivo
+    BUFFER_TARGET vídeos distintos de inventario futuro
+    (publicable + programados) por tenant×idioma×formato.
+    Los canales del mismo idioma comparten vídeo: el inventario
+    distinto se aproxima con el MÁXIMO entre canales, no la
+    suma (el mismo vídeo programado en 4 redes es 1). Canales
+    bloqueados no cuentan: sin credencial no hay inventario que
+    valga. Puro, testeable."""
+    inv = {}
     for ch in (health or {}).get("channels") or []:
-        q = ch.get("total") or ((ch.get("queues") or {}).get("sabias_que") or {})
         if ch.get("bloqueo"):
             continue
-        missing = (q.get("floor", 6) - q.get("projected", 0)
-                   - q.get("publishable_queue", 0))
-        if missing <= 0:
-            continue
         lang = ch.get("language") or "es"
-        out[lang] = max(out.get(lang, 0), min(missing, MAX_PER_LANG))
+        for kind in ("clips", "sabias_que"):
+            q = (ch.get("queues") or {}).get(kind) or {}
+            n = int(q.get("publishable_queue") or 0) + int(q.get("scheduled_jobs") or 0)
+            key = (lang, kind)
+            inv[key] = max(inv.get(key, 0), n)
+    return {f"{lang}:{kind}": max(0, BUFFER_TARGET - n)
+            for (lang, kind), n in sorted(inv.items())}
+
+
+def needed_counts(health):
+    """Cuántos «sabías que» generar por idioma: el déficit de
+    colchón (2 días × 3), tope MAX_PER_LANG por corrida. Antes
+    solo cubría el piso del día y la cola amanecía en cero."""
+    out = {}
+    for key, deficit in buffer_deficits(health).items():
+        lang, kind = key.split(":")
+        if kind == "sabias_que" and deficit > 0:
+            out[lang] = min(deficit, MAX_PER_LANG)
     return out
 
 
@@ -377,7 +398,7 @@ def generate_one(bridge, lang, topic, workdir):
     return item["id"]
 
 
-def run_piggyback(bridge=None):
+def run_piggyback(bridge=None, other_bridge="auto"):
     """Entrada piggyback. Nunca levanta; devuelve resumen.
     Genera por idioma los que faltan para el piso (tope
     MAX_PER_LANG), sin repetir tema ni fuente; un fallo en un
@@ -392,9 +413,27 @@ def run_piggyback(bridge=None):
                 return {"skipped": "sin sesión del cerebro"}
         health = bridge.publish_health()
         counts = needed_counts(health)
+        funnel = {"deficits": buffer_deficits(health),
+                  "generados": 0, "errores": 0, "sin_tema": 0,
+                  "dedup_cruzada_excluidos": 0,
+                  "dedup_cruzada_verificado": False}
         if not counts:
-            return {"needed": []}
+            return {"needed": [], "funnel": funnel}
         drafts = bridge.list_sabias_que() or []
+        # Dedup cruzada seba↔kaez CONECTADA (Fase 1): temas y
+        # fuentes ya usados por el otro tenant se excluyen de la
+        # elección. Fail-open registrado si no se puede leer.
+        other_rows = []
+        try:
+            ob = other_bridge
+            if ob == "auto":
+                from .cross_tenant import other_tenant_bridge
+                ob, _motivo = other_tenant_bridge()
+            if ob is not None:
+                other_rows = list(ob.list_sabias_que() or [])
+                funnel["dedup_cruzada_verificado"] = True
+        except Exception:  # noqa: BLE001 - fail-open con registro
+            other_rows = []
         results = {}
         for lang, count in counts.items():
             # Lo ya hecho en ESTE idioma (no borradores): el mismo
@@ -403,7 +442,17 @@ def run_piggyback(bridge=None):
                          if (d.get("idioma") or "es") == lang
                          and d.get("estado") not in (None, "borrador")]
             existing = [d.get("tema") for d in done_rows]
+            for d in other_rows:
+                if (d.get("idioma") or "es") == lang and \
+                        d.get("estado") not in (None, "borrador"):
+                    if d.get("tema"):
+                        existing.append(d["tema"])
+                        funnel["dedup_cruzada_excluidos"] += 1
             fuentes = []
+            for d in other_rows:
+                if (d.get("idioma") or "es") == lang and d.get("fuente_url") \
+                        and d.get("estado") not in (None, "borrador"):
+                    fuentes.append(d["fuente_url"])
             for d in done_rows:
                 url = d.get("fuente_url")
                 if not url:
@@ -415,6 +464,7 @@ def run_piggyback(bridge=None):
             for _ in range(count):
                 topic = pick_topic(lang, existing, drafts, fuentes)
                 if topic is None:
+                    funnel["sin_tema"] += 1
                     made.append("sin tema verificado con B-roll disponible")
                     break
                 # Marcar antes de generar: ni el fallo repite tema.
@@ -426,10 +476,12 @@ def run_piggyback(bridge=None):
                         made.append({"tema": topic["tema"],
                                      "sabias_que_id": generate_one(
                                          bridge, lang, topic, td)})
+                        funnel["generados"] += 1
                 except Exception as exc:  # noqa: BLE001
+                    funnel["errores"] += 1
                     made.append({"tema": topic["tema"], "error": str(exc)})
             results[lang] = made
         return {"needed": list(counts), "counts": counts,
-                "results": results}
+                "results": results, "funnel": funnel}
     except Exception as exc:  # noqa: BLE001 - piggyback nunca tumba
         return {"error": str(exc)}
