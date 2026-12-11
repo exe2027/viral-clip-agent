@@ -668,11 +668,11 @@ describe("GET /api/channels", () => {
       expect(c.health).toBe("sin_datos");
     }
     const byKey = Object.fromEntries(channels.map((c) => [`${c.platform}|${c.language}`, c]));
-    expect((byKey["youtube|es"] as Row).daily_cap).toBe(5);
-    expect((byKey["youtube|es"] as Row).remaining_today).toBe(5);
-    expect((byKey["youtube|en"] as Row).daily_cap).toBe(5);
-    expect((byKey["tiktok|es"] as Row).daily_cap).toBe(5);
-    expect((byKey["tiktok|es"] as Row).remaining_today).toBe(5);
+    expect((byKey["youtube|es"] as Row).daily_cap).toBe(6);
+    expect((byKey["youtube|es"] as Row).remaining_today).toBe(6);
+    expect((byKey["youtube|en"] as Row).daily_cap).toBe(6);
+    expect((byKey["tiktok|es"] as Row).daily_cap).toBe(6);
+    expect((byKey["tiktok|es"] as Row).remaining_today).toBe(6);
     expect(JSON.stringify(r.json)).not.toContain("credential");
   });
 
@@ -712,7 +712,7 @@ describe("GET /api/channels", () => {
     const r = await call(env, "GET", "/api/channels", { token: await tokenFor("seba", "sebastian") });
     const ytEs = (r.json.channels as Row[]).find((c) => c.platform === "youtube" && c.language === "es") as Row;
     expect(ytEs.used_today).toBe(1);
-    expect(ytEs.remaining_today).toBe(4); // tope YT 5 (CUOTAS 2026-11-30 13:18), 1 usado
+    expect(ytEs.remaining_today).toBe(5); // tope 6 (2026-12-09), 1 usado
     expect(ytEs.published_total).toBe(3);
     expect(ytEs.published_last_7d).toBe(2);
     // DOS COLAS (0019): los publicados en español no gastan la
@@ -720,7 +720,7 @@ describe("GET /api/channels", () => {
     const ytEn = (r.json.channels as Row[]).find((c) => c.platform === "youtube" && c.language === "en") as Row;
     expect(ytEn.used_today).toBe(0);
     expect(ytEn.published_total).toBe(0);
-    expect(ytEn.remaining_today).toBe(5);
+    expect(ytEn.remaining_today).toBe(6);
     const tt = (r.json.channels as Row[]).find((c) => c.platform === "tiktok" && c.language === "es") as Row;
     expect(tt.used_today).toBe(0);
     expect(tt.published_total).toBe(0);

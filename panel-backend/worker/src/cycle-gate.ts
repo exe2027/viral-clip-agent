@@ -50,9 +50,13 @@ import { getSettings, hasRecentWorkerEvent } from "./db";
 import { santiagoParts } from "./telegram";
 import { walHasPending } from "./wal";
 
-/** Revisión periódica de lo programado: 12 min (dentro de la
- *  ventana 10-15 min del encargo; un solo valor, aquí). */
-export const CYCLE_REVIEW_INTERVAL_MS = 12 * 60 * 1000;
+/** Revisión periódica de lo programado: 30 min (2026-12-11,
+ *  cuota D1 gratis; antes 12). Los jobs vencidos despiertan el
+ *  ciclo igual (due-job) y el espaciamiento es 90–120 min, así
+ *  que reevaluar la Cola cada 30 min no retrasa ninguna
+ *  publicación: solo retrasa el auto-enqueue de material nuevo
+ *  como mucho 30 min, con 6 huecos que caben en ~10 h. */
+export const CYCLE_REVIEW_INTERVAL_MS = 30 * 60 * 1000;
 
 /** "Vence en el próximo minuto": un job con next_run_at dentro de
  *  esta ventana ya despierta el ciclo (el cron es cada minuto, así
@@ -60,13 +64,13 @@ export const CYCLE_REVIEW_INTERVAL_MS = 12 * 60 * 1000;
 export const CYCLE_DUE_WINDOW_MS = 60 * 1000;
 
 /** Throttle del dispatch en vivo: como mucho 1 panel-live cada
- *  15 min por tenant (antes en index.ts; movido aquí para que la
+ *  30 min por tenant (antes en index.ts; movido aquí para que la
  *  puerta y el dispatch lean el mismo valor). */
-export const LIVE_DISPATCH_MIN_INTERVAL_MS = 15 * 60 * 1000;
+export const LIVE_DISPATCH_MIN_INTERVAL_MS = 30 * 60 * 1000; // 2026-12-11 cuota D1 (antes 15)
 
 /** Throttle del vigilante: como mucho 1 panel-watchdog cada
  *  10 min por tenant (antes en index.ts). */
-export const WATCHDOG_DISPATCH_MIN_INTERVAL_MS = 10 * 60 * 1000;
+export const WATCHDOG_DISPATCH_MIN_INTERVAL_MS = 20 * 60 * 1000; // 2026-12-11 cuota D1 (antes 10)
 
 /** Prefijo del evento que deja un dispatch panel-watchdog enviado
  *  (antes en index.ts): el throttle se lee de worker_events. */
@@ -117,7 +121,7 @@ export interface CycleGateDecision {
   /** Próxima publicación programada (ms epoch) o null si no hay
    *  jobs scheduled/processing pendientes. */
   nextDueAtMs: number | null;
-  /** La revisión periódica toca (última revisión hace >= 12 min o nunca). */
+  /** La revisión periódica toca (última revisión hace >= 30 min o nunca). */
   reviewDue: boolean;
   /** Un dispatch del cerebro está pendiente (el freno lo permite). */
   liveDue: boolean;
@@ -220,9 +224,13 @@ export async function isDailyDispatchDue(db: D1Database, tenant: Tenant, nowMsVa
 }
 
 /** Intervalo de la revalidación automática (spec 2026-11-24,
- *  auto-seo): cada 6 h se dispara `panel-revalidate` al workflow
- *  cerebro-revalidate. La marca vive en settings (sin migración). */
-export const REVALIDATE_INTERVAL_MS = 6 * 3600 * 1000;
+ *  auto-seo): cada 12 h se dispara `panel-revalidate` al workflow
+ *  cerebro-revalidate (2026-12-11 cuota D1; antes 6 h: el SEO
+ *  pendiente no es crítico para los 6/día si hay material listo,
+ *  y el verificador puede dispararla antes si un canal proyecta
+ *  bajo 6 — ese camino respeta este mismo throttle). La marca
+ *  vive en settings (sin migración). */
+export const REVALIDATE_INTERVAL_MS = 12 * 3600 * 1000;
 export const REVALIDATE_LAST_KEY = "last_revalidate_at_ms";
 
 /** ¿Toca disparar la revalidación? Sin marca (nunca se disparó)
@@ -270,7 +278,7 @@ export async function isLiveDispatchDue(env: Env, tenant: Tenant, nowMsValue: nu
 }
 
 /** ¿Está pendiente un dispatch del vigilante? Espejo del throttle
- *  de maybeDispatchWatchdog: si ya se envió uno hace <10 min, no
+ *  de maybeDispatchWatchdog: si ya se envió uno hace <20 min, no
  *  toca. Solo lectura (hasRecentWorkerEvent falla cerrado a false,
  *  así que ante un fallo de lectura se dispara, como antes). */
 export async function isWatchdogDispatchDue(db: D1Database, tenant: Tenant, nowMsValue: number): Promise<boolean> {

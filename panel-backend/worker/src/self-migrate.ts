@@ -177,15 +177,15 @@ export async function ensureMigration0046(
     }
     const raw = await getSettings(db, tenant);
     if (
-      raw.rolling_24h_max !== 5 ||
-      raw.rolling_24h_max_youtube !== 5 ||
+      raw.rolling_24h_max !== 6 ||
+      raw.rolling_24h_max_youtube !== 6 ||
       raw.auto_publish_top === false ||
       raw.auto_publish_top === 0
     ) {
       const merged = {
         ...raw,
-        rolling_24h_max: 5,
-        rolling_24h_max_youtube: 5,
+        rolling_24h_max: 6,
+        rolling_24h_max_youtube: 6,
         auto_publish_top: true,
       };
       await saveSettings(db, tenant, effectiveSettings(merged));
@@ -294,6 +294,115 @@ export async function ensureMigration0047(
       idx_jobs_rolling: false,
       idx_jobs_due: false,
       idx_clip_stats_tenant_recorded: false,
+      applied: false,
+      error: message,
+    };
+  }
+}
+
+// --- Migración 0048: índices para bajar rows_read de D1 (2026-12-10) ---
+//
+// Segundo aviso de Cloudflare (9 y 10-dic, 77% del límite diario
+// gratis de 5.000.000 rows_read; 9-dic total 4.877.055, clips-avc
+// ~95%). Causas medidas en código:
+// - COUNT posted_day (gate/enqueue/floor): el índice rolling
+//   (…, state, updated_at) obliga a escanear TODO el historial
+//   posted de la plataforma para filtrar posted_day.
+// - findSameMomentPostedJob: clips solo tenía índice por tenant;
+//   cada evaluación escaneaba todos los clips del tenant.
+// - Cola/candidatos: clips por tenant+archived+status sin índice.
+// - Verificador horario (publish-health): agregados GROUP BY y
+//   DISTINCT busy escanean todos los jobs del tenant.
+// - Contadores/atascados: jobs por tenant+state+updated_at sin
+//   índice (el de posted_day no sirve para rango de updated_at).
+// Mismo patrón que 0046/0047: DDL idempotente desde dentro del
+// Worker (el token guardado no tiene scope D1), en AMBOS tenants.
+
+export const MIGRATION_0048_INDEXES = [
+  "idx_jobs_posted_day",
+  "idx_clips_same_moment",
+  "idx_clips_queue",
+  "idx_jobs_health",
+  "idx_jobs_state_updated",
+  "idx_jobs_busy",
+  "idx_jobs_tenant_created",
+  "idx_clips_tenant_created",
+] as const;
+
+export const MIGRATION_0048_DDL: string[] = [
+  "CREATE INDEX IF NOT EXISTS idx_jobs_posted_day ON jobs (tenant_id, platform, language, kind, state, posted_day)",
+  "CREATE INDEX IF NOT EXISTS idx_clips_same_moment ON clips (tenant_id, influencer_id, language, archived, start_sec, end_sec)",
+  "CREATE INDEX IF NOT EXISTS idx_clips_queue ON clips (tenant_id, archived, status, language, score)",
+  "CREATE INDEX IF NOT EXISTS idx_jobs_health ON jobs (tenant_id, kind, platform, language, state, updated_at)",
+  "CREATE INDEX IF NOT EXISTS idx_jobs_state_updated ON jobs (tenant_id, state, updated_at)",
+  "CREATE INDEX IF NOT EXISTS idx_jobs_busy ON jobs (tenant_id, kind, language, state, clip_id, platform)",
+  "CREATE INDEX IF NOT EXISTS idx_jobs_tenant_created ON jobs (tenant_id, created_at DESC)",
+  "CREATE INDEX IF NOT EXISTS idx_clips_tenant_created ON clips (tenant_id, created_at DESC)",
+];
+
+export interface Migration0048Status {
+  ok: boolean;
+  idx_jobs_posted_day: boolean;
+  idx_clips_same_moment: boolean;
+  idx_clips_queue: boolean;
+  idx_jobs_health: boolean;
+  idx_jobs_state_updated: boolean;
+  idx_jobs_busy: boolean;
+  idx_jobs_tenant_created: boolean;
+  idx_clips_tenant_created: boolean;
+  /** true solo si ESTA llamada creó algún índice. */
+  applied: boolean;
+  error?: string;
+}
+
+/** Solo lecturas: qué índices de la 0048 existen ya. */
+export async function readMigration0048Status(
+  db: D1Database,
+): Promise<Omit<Migration0048Status, "applied" | "error">> {
+  const names = await indexNames(db);
+  return {
+    ok: true,
+    idx_jobs_posted_day: names.has("idx_jobs_posted_day"),
+    idx_clips_same_moment: names.has("idx_clips_same_moment"),
+    idx_clips_queue: names.has("idx_clips_queue"),
+    idx_jobs_health: names.has("idx_jobs_health"),
+    idx_jobs_state_updated: names.has("idx_jobs_state_updated"),
+    idx_jobs_busy: names.has("idx_jobs_busy"),
+    idx_jobs_tenant_created: names.has("idx_jobs_tenant_created"),
+    idx_clips_tenant_created: names.has("idx_clips_tenant_created"),
+  };
+}
+
+/**
+ * Crea los índices de la 0048 si falta alguno. Idempotente y sin
+ * lanzar: si algo falla, devuelve ok:false con el error.
+ */
+export async function ensureMigration0048(
+  db: D1Database,
+): Promise<Migration0048Status> {
+  try {
+    const before = await readMigration0048Status(db);
+    let applied = false;
+    if (MIGRATION_0048_INDEXES.some((name) => !before[name])) {
+      for (const sql of MIGRATION_0048_DDL) {
+        await db.prepare(sql).run();
+      }
+      applied = true;
+    }
+    const after = await readMigration0048Status(db);
+    return { ...after, applied };
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    return {
+      ok: false,
+      idx_jobs_posted_day: false,
+      idx_clips_same_moment: false,
+      idx_clips_queue: false,
+      idx_jobs_health: false,
+      idx_jobs_state_updated: false,
+      idx_jobs_busy: false,
+      idx_jobs_tenant_created: false,
+      idx_clips_tenant_created: false,
       applied: false,
       error: message,
     };

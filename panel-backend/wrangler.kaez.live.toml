@@ -37,14 +37,29 @@ workers_dev = true
 # salud (/api/health), la D1 y los 6 secretos.
 
 
-# Cron ENCENDIDO (2026-11-27): franjas de publicación, como seba.
-# SOLO en franjas (2026-11-21, ahorro D1): el Worker solo despierta
-# en hora Chile 12:00-15:00 y 18:00-00:00 (UTC 15-18 y 21-23,0-3).
-# Fuera de franja ni despierta, así que no quema escrituras D1
-# (motivo A5, 2026-11-20: sin */5 todo el día). La puerta (gate.ts)
-# filtra la franja exacta en hora Chile.
+# Cron ENCENDIDO — BANDAS 2026-12-11 (6/día en día calendario +
+# cuota D1 gratis): cada 10 min de 12:00 a 03:50 UTC, continuo.
+# En hora Chile: verano (-03) 09:00–00:50, invierno (-04)
+# 08:00–23:50. Antes: */5 en 12:00–15:55 y 18:00–00:55 Chile,
+# con hueco 15:55–18:00: el primer post no podía salir antes de
+# las 12:00 y con huecos de 120 min + el hueco de la tarde el
+# sexto caía pasada la medianoche (contaba al día siguiente:
+# 5/día). Ahora el primer post sale ≤09:00 y el sexto ≤19:00
+# en el peor caso (5×120 min), con colchón para reemplazos.
+# Despertares/día: 16 h × 6 = 96, MENOS que antes (11 h × 12 =
+# 132): más ventana y menos cuota D1.
+#
+# OJO LIVE-ONLY: los crons de kaez viven por API en su cuenta
+# (schedules del Worker avc-kaez), NO por este toml: el deploy
+# usa wrangler.kaez.toml SIN triggers. Este archivo es el
+# REGISTRO de lo que debe estar vivo; al desplegar hay que
+# aplicar/verificar por API (PUT schedules) exactamente:
+#   ["*/10 12-23 * * *", "*/10 0-3 * * *"]
+# y leerlo de vuelta. Un cambio aquí sin PUT no cambia nada en
+# vivo, y un deploy sin verificar schedules puede dejar los
+# crons viejos.
 [triggers]
-crons = ["*/5 15-18 * * *", "*/5 21-23,0-3 * * *"]
+crons = ["*/10 12-23 * * *", "*/10 0-3 * * *"]
 
 [[d1_databases]]
 binding = "DB"

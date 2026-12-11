@@ -43,6 +43,7 @@ import type { D1Database } from "./cloudflare";
 import type { Tenant } from "./auth";
 import {
   DAILY_FLOOR_PER_PLATFORM,
+  allVisiblePosted,
   countPublishedLast24h,
   effectiveSettings,
   getSettings,
@@ -164,13 +165,10 @@ export async function computeDailyCounters(
   // Canales con publicados en la ventana aunque no tengan fila de
   // cuenta: misma fuente que el gate, sin filtro de kind (el
   // desglose por cola se cuenta después, por kind).
-  const postedChannels = await db
-    .prepare(
-      "SELECT platform, language FROM jobs WHERE tenant_id = ? AND state = 'posted' AND updated_at > ?",
-    )
-    .bind(tenant, from)
-    .all<{ platform: string; language: string }>()
-    .catch(() => ({ results: [] as Array<{ platform: string; language: string }> }));
+  const postedChannels = await allVisiblePosted<{ platform: string; language: string }>(db,
+    "SELECT platform, language FROM jobs WHERE tenant_id = ? AND state = 'posted' AND deleted_at IS NULL AND updated_at > ?",
+    [tenant, from],
+  ).catch(() => ({ results: [] as Array<{ platform: string; language: string }> }));
   for (const row of postedChannels.results ?? []) {
     if (!(PANEL_PLATFORMS as string[]).includes(String(row.platform))) continue;
     const language: "es" | "en" = row.language === "en" ? "en" : "es";
@@ -225,7 +223,7 @@ export async function computeDailyCounters(
           ? sabiasQueRollingMaxFor(ch.platform, eff)
           : rollingMaxFor(ch.platform, eff);
       const capEfectivo = hardBlocked ? 0 : mat ? Math.min(cap, mat.effective_daily_limit) : cap;
-      queues[kind] = counterFor(published, DAILY_FLOOR_PER_PLATFORM, cap, capEfectivo);
+      queues[kind] = counterFor(published, 0, cap, capEfectivo); // desglose; piso/tope son del TOTAL canal
     }
     if (!bloqueo && mat && mat.effective_daily_limit < queues.clips.cap) {
       bloqueo = `calentamiento: tope ${mat.effective_daily_limit}/día en ${panelPlatformLabel(ch.platform)} (cuenta nueva)`;
@@ -235,7 +233,7 @@ export async function computeDailyCounters(
       language: ch.language,
       label: `${panelPlatformLabel(ch.platform)} · ${ch.language === "en" ? "inglés" : "español"}`,
       queues,
-      total: sumCounters([queues.clips, queues.sabias_que]),
+      total: counterFor(queues.clips.published + queues.sabias_que.published, DAILY_FLOOR_PER_PLATFORM, DAILY_FLOOR_PER_PLATFORM, hardBlocked ? 0 : mat ? Math.min(DAILY_FLOOR_PER_PLATFORM, mat.effective_daily_limit) : DAILY_FLOOR_PER_PLATFORM),
       bloqueo,
     });
   }

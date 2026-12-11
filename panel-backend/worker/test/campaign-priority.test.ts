@@ -270,7 +270,7 @@ describe("buildDailyPlan — piso 3/día (SPEC piso-3-por-dia v2 §3)", () => {
     const eff = effectiveSettings({});
     const plan = buildDailyPlan({
       fecha: "2026-11-23",
-      accounts: [acc({ publishedToday: 0, publishedLast24h: 5, lastPublishedAtMs: null })], // rolling 5 lleno (CUOTAS 2026-11-30 13:18)
+      accounts: [acc({ publishedToday: 0, publishedLast24h: 6, lastPublishedAtMs: null })], // rolling 6 lleno (regla 2026-12-09)
       queue: [clipInput(1, 95), clipInput(2, 90), clipInput(3, 85)],
       eff,
       nowMs: now,

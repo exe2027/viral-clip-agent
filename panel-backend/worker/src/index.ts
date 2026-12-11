@@ -182,7 +182,7 @@ import { maybeRunSabiasQueDiscovery, runSabiasQueDiscovery } from "./discover";
 // TEMPORAL 2026-11-30: aplicar la migración 0046 desde dentro del
 // Worker (ver self-migrate.ts); se retira la llamada tras verificar
 // en vivo, se conserva solo la lectura de estado en /api/health.
-import { readMigration0046Status, readMigration0047Status } from "./self-migrate";
+import { ensureMigration0048, readMigration0046Status, readMigration0047Status, readMigration0048Status } from "./self-migrate";
 import { dispatchRetryAllowed, isD1QuotaError, isQuotaBreakerOpen, noteDispatchFailure, tripQuotaBreaker } from "./retry";
 import { GOOGLE_SCOPES, META_SCOPES } from "./publish/oauth-scopes";
 import {
@@ -2264,7 +2264,10 @@ async function handleFetch(req: Request, env: Env, _ctx: ExecutionContext): Prom
       // la vía temporal que creaba los índices se retiró el
       // 2026-12-01 tras verificar en vivo en ambas D1.
       const migration47 = await readMigration0047Status(env.DB).catch(() => null);
-      return json({ ok: true, app: "avc", tenant, worker_running: running, time: new Date().toISOString(), ...(migration ? { migration_0046: migration } : {}), ...(migration47 ? { migration_0047: migration47 } : {}) });
+      // Estado de la 0048 (solo lecturas, ver self-migrate.ts):
+      // índices D1 2026-12-10, aplicados desde scheduled().
+      const migration48 = await readMigration0048Status(env.DB).catch(() => null);
+      return json({ ok: true, app: "avc", tenant, worker_running: running, time: new Date().toISOString(), ...(migration ? { migration_0046: migration } : {}), ...(migration47 ? { migration_0047: migration47 } : {}), ...(migration48 ? { migration_0048: migration48 } : {}) });
     }
 
     // --- Vídeo por URL firmada (sin sesión; la firma manda) ---
@@ -4858,6 +4861,12 @@ export function isAllowedPanelOrigin(origin: string | null): boolean {
   }
 }
 
+// Migración 0048 (índices D1, 2026-12-10): se asegura UNA vez por
+// isolate desde scheduled(); ensureMigration0048 es idempotente y
+// nunca lanza. Tras verificar en vivo en ambas D1 se retira la
+// llamada, como se hizo con la 0046/0047.
+let migration0048Ensured = false;
+
 export default {
   async fetch(req: Request, env: Env, _ctx: ExecutionContext): Promise<Response> {
     // CORS: el front vive en Pages (avc-em9.pages.dev) y llama a este
@@ -4958,6 +4967,10 @@ export default {
         // en la transición 1→0 y una sola vez (la marca vive en
         // settings); la parada desde Telegram ya actualizó la
         // marca, así que no duplica. Nunca rompe el ciclo.
+        if (!migration0048Ensured) {
+          migration0048Ensured = true;
+          await ensureMigration0048(env.DB).catch(() => {});
+        }
         await maybeAlertWorkerStopped(env, tenant, event.scheduledTime);
         // Monitoreo del presupuesto D1 (A6, 2026-11-20): chequeo
         // horario (cada hora en punto) + informe diario 20:50.
@@ -5044,9 +5057,9 @@ export default {
         // Verificador de subidas (2026-12-04): cada hora, sin que
         // nadie mire el panel, revisa por plataforma + idioma si
         // se está subiendo (publicados 24 h con la misma fuente
-        // del gate, última publicación, piso 3/tope 5, cola
+        // del gate, última publicación, piso/tope 6 total, cola
         // publicable). Si un canal lleva demasiado sin publicar o
-        // va a cerrar bajo el mínimo, primero intenta destrabar
+        // va a cerrar bajo el mínimo 6, primero intenta destrabar
         // dentro de las reglas — encolar lo publicable por el
         // auto-enqueue de siempre y disparar revalidación por su
         // camino con throttle — y la alerta que siga viva queda
@@ -5055,16 +5068,17 @@ export default {
         // tumba el ciclo.
         if (await isWorkerRunning(env.DB, tenant).catch(() => false)) {
           await maybeRunPublishHealthCheck(env.DB, tenant, event.scheduledTime, async (health) => {
-            // Destrabado POR COLA: un «sabías que» publicable no
-            // debe tapar clips en cero (ni al revés).
+            // Regla 2026-12-09: el piso es el TOTAL del canal
+            // (clips + «sabías que» = 6); las colas son desglose.
             const clipsPublishable = health.channels.some(
               (c) => c.queues.clips.publishable_queue > 0);
             const sabiasPublishable = health.channels.some(
               (c) => c.queues.sabias_que.publishable_queue > 0);
-            const clipsNeed = health.channels.some(
-              (c) => c.queues.clips.projected < c.queues.clips.floor);
-            const sabiasNeed = health.channels.some(
-              (c) => c.queues.sabias_que.projected < c.queues.sabias_que.floor);
+            const totalNeed = health.channels.some(
+              (c) => c.total.projected < c.total.floor ||
+                (health.day_data_ok && c.day.projection.projectedClose < c.day.projection.target));
+            const clipsNeed = totalNeed;
+            const sabiasNeed = totalNeed;
             if (clipsPublishable) await autoEnqueueTopClips(env, tenant).catch(() => {});
             if (sabiasPublishable) await autoEnqueueSabiasQue(env, tenant).catch(() => {});
             if (clipsNeed || (sabiasNeed && !sabiasPublishable)) {
@@ -5076,12 +5090,25 @@ export default {
                 await maybeDispatchRevalidate(env, tenant, event.scheduledTime).catch(() => {});
               }
             }
-          }).catch(() => {});
+          }, { env }).catch(() => {});
+        }
+        // Informe diario de cierre 6/canal mezcla 3+3 (2026-12-11,
+        // decisión c): 23:40 Santiago, una vez por día. Solo en
+        // ventana se compone el verificador (fuera, ni una lectura).
+        {
+          const parts = santiagoParts(new Date(event.scheduledTime));
+          if (parts.hour === 23 && parts.minute >= 40) {
+            const health = await computePublishHealth(env.DB, tenant, event.scheduledTime).catch(() => null);
+            await maybeSendMixDailyReport(
+              env, tenant, event.scheduledTime,
+              health ? mixAlertChannels(health, { includeBlocked: true }) : null,
+            ).catch(() => {});
+          }
         }
         // Descubridor "SABÍAS QUE" (0046, 2026-11-30): búsqueda
         // continua de temas (glitches, tutoriales, easter eggs,
         // datos curiosos, secretos, trucos, actualizaciones) con
-        // su propio throttle (cada 3 h por defecto) y su propio
+        // su propio throttle (cada 6 h por defecto, 2026-12-11 cuota D1) y su propio
         // interruptor en settings (por defecto OFF: sin
         // YOUTUBE_API_KEY no hay nada que buscar). Los hallazgos
         // entran como borradores: NUNCA se auto-encolan ni se

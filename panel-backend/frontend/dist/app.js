@@ -2623,7 +2623,7 @@ async function loadChannels() {
         <div><dt>Cuenta API</dt><dd>${hasData ? channelAccountHtml(ch) : `<span class="dim">No se pudieron cargar las cuentas API.</span>`}</dd></div>
         <div><dt>Cuota de hoy</dt><dd>${hasData ? `Usada hoy: ${ch.used_today} · Restante: ${ch.remaining_today} · Tope: ${ch.daily_cap} al día (por idioma: ES y EN tienen su propio tope)` : "Usada hoy: sin datos · Restante: sin datos · Tope: sin datos"}</dd></div>
         <div><dt>Publicados</dt><dd>${hasData ? `Total: ${ch.published_total} · Últimos 7 días: ${ch.published_last_7d}` : "Total: sin datos · Últimos 7 días: sin datos"}</dd></div>
-        <div><dt>Ventana de publicación</dt><dd>${hasData ? `${esc(ch.publish_window)} (hora de Chile) · Espaciamiento mínimo: ${ch.min_spacing_hours} h entre subidas · Rolling 24 h: máx ${ch.rolling_24h_max ?? 5} por cuenta` : "Franjas Chile 12:00–14:00, 18:00–20:00, 21:00–23:00 · Espaciamiento mínimo: 3 h (YouTube 4 h) entre subidas · Rolling 24 h: máx 5 por cuenta"}</dd></div>
+        <div><dt>Ventana de publicación</dt><dd>${hasData ? `${esc(ch.publish_window)} (hora de Chile) · Espaciamiento mínimo: ${ch.min_spacing_hours} h entre subidas · Rolling 24 h: máx ${ch.rolling_24h_max ?? 6} por cuenta` : "Franjas Chile 12:00–14:00, 18:00–20:00, 21:00–23:00 · Espaciamiento mínimo: 3 h (YouTube 4 h) entre subidas · Rolling 24 h: máx 6 por cuenta"}</dd></div>
       </dl>
       <p class="dim channel-note">${hasData ? esc(ch.health_note || "Sin datos de salud para este canal. El Worker aún no expone la salud por plataforma.") : "Sin datos de salud para este canal. Cuando el Worker exponga la salud por plataforma, aparecerá aquí la última comprobación, los errores y la última publicación."}</p>
       <div class="row"><button type="button" class="ghost" data-goto-cuentas>Ir a Cuentas</button></div>
@@ -3550,11 +3550,9 @@ async function loadCounters() {
       `<p><b>Total (clips + “sabías que”):</b> ${tot("combined")}</p>` +
       (channels.length
         ? `<div>${channels.map((c) => {
-            const row = (q, name) => {
-              const x = (c.queues || {})[q] || { published: 0, floor: 0, cap: 0, remaining_to_floor: 0, remaining_to_cap: 0 };
-              return `<p class="dim user-meta">${esc(name)}: ${esc(String(x.published))}/${esc(String(x.floor))}–${esc(String(x.cap))} · faltan ${esc(String(x.remaining_to_floor))} para el mínimo, ${esc(String(x.remaining_to_cap))} hasta el tope</p>`;
-            };
-            return `<div class="user-row"><div class="user-text"><p class="user-name">${esc(c.label || "")}</p>${row("clips", "Clips")}${row("sabias_que", "“Sabías que”")}</div></div>`;
+            const x = c.total || { published: 0, floor: 6, cap: 6, remaining_to_floor: 0, remaining_to_cap: 0 };
+            const clips = (c.queues || {}).clips || {}; const sq = (c.queues || {}).sabias_que || {};
+            return `<div class="user-row"><div class="user-text"><p class="user-name">${esc(c.label || "")}</p><p class="dim user-meta">Total canal: ${esc(String(x.published))}/6 · faltan ${esc(String(x.remaining_to_floor))} (clips ${esc(String(clips.published ?? 0))} + “sabías que” ${esc(String(sq.published ?? 0))})</p></div></div>`;
           }).join("")}</div>`
         : `<p class="dim">Sin cuentas conectadas ni publicaciones en las últimas 24 h.</p>`);
   } catch (e) {
@@ -3566,7 +3564,7 @@ async function loadCounters() {
 
 // --- Verificador de subidas (2026-12-04, GET /api/publish-health) ---
 // Estado por plataforma + idioma y cola: publicados 24 h, último
-// vídeo, piso 3/tope 5, cola publicable y causa si está en cero.
+// vídeo, piso=tope=6 total, cola publicable y causa si está en cero.
 // Solo lectura: el destrabado lo hace el Worker en su ciclo.
 async function loadPublishHealth() {
   const box = $("publishHealthBox");
@@ -3579,9 +3577,9 @@ async function loadPublishHealth() {
     box.innerHTML = channels.length ? channels.map((c) => {
       const row = (q, name) => {
         const x = (c.queues || {})[q] || {};
-        return `<p class="dim user-meta">${esc(name)}: ${esc(String(x.published ?? 0))} en 24 h (piso ${esc(String(x.floor ?? 3))} / tope ${esc(String(x.cap ?? 5))}) · cola publicable ${esc(String(x.publishable_queue ?? 0))} · programados ${esc(String(x.scheduled_jobs ?? 0))}${x.zero_reason ? ` · <b>${esc(x.zero_reason)}</b>` : ""}</p>`;
+        return `<p class="dim user-meta">${esc(name)}: ${esc(String(x.published ?? 0))} en 24 h · cola publicable ${esc(String(x.publishable_queue ?? 0))} · programados ${esc(String(x.scheduled_jobs ?? 0))}</p>`;
       };
-      return `<div class="user-row"><div class="user-text"><p class="user-name">${esc(c.label || "")} — ${esc(c.status || "")}</p><p class="dim user-meta">Último vídeo: ${esc(ago(c.last_published_ago_ms))} · total 24 h: ${esc(String((c.total || {}).published ?? 0))}</p>${row("clips","Clips")}${row("sabias_que","“Sabías que”")}</div></div>`;
+      return `<div class="user-row"><div class="user-text"><p class="user-name">${esc(c.label || "")} — ${esc(c.status || "")}</p><p class="dim user-meta">Último vídeo: ${esc(ago(c.last_published_ago_ms))} · total 24 h: ${esc(String((c.total || {}).published ?? 0))}/6 · proyectado ${esc(String((c.total || {}).projected ?? 0))}/6${(c.total || {}).zero_reason ? ` · <b>${esc((c.total || {}).zero_reason)}</b>` : ""}</p>${row("clips","Clips")}${row("sabias_que","“Sabías que”")}</div></div>`;
     }).join("") : `<p class="dim">Sin canales conectados.</p>`;
   } catch (e) {
     box.innerHTML = `<p><b>No se pudo cargar el verificador.</b></p><p class="dim">${esc(e.message)}</p>`;

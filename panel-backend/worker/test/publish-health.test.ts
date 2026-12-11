@@ -215,10 +215,10 @@ describe("computePublishHealth", () => {
     const h = await computePublishHealth(db as never, "sebastian", NOW);
     const tt = h.channels.find((c) => c.platform === "tiktok")!;
     expect(tt.queues.clips).toMatchObject({
-      published: 3, floor: 3, cap: 5, remaining_to_floor: 0, remaining_to_cap: 2, publishable_queue: 1,
+      published: 3, floor: 0, cap: 6, remaining_to_floor: 0, remaining_to_cap: 3, publishable_queue: 1,
     });
-    expect(tt.queues.sabias_que).toMatchObject({ published: 1, remaining_to_floor: 2, publishable_queue: 1 });
-    expect(tt.total.published).toBe(4);
+    expect(tt.queues.sabias_que).toMatchObject({ published: 1, floor: 0, publishable_queue: 1 });
+    expect(tt.total).toMatchObject({ published: 4, floor: 6, cap: 6, remaining_to_floor: 2, projected: 4, publishable_queue: 2 });
     expect(tt.last_published_ago_ms).toBe(HOUR);
     expect(tt.status).toBe("ok");
     expect(h.alerts).toEqual([]);
@@ -234,10 +234,10 @@ describe("computePublishHealth", () => {
     const tt = h.channels.find((c) => c.platform === "tiktok" && c.language === "en")!;
     expect(tt.queues.clips.published).toBe(0);
     expect(tt.queues.clips.publishable_queue).toBe(0);
-    expect(tt.queues.clips.zero_reason).toContain("sin material que pase el gate");
+    expect(tt.total.zero_reason).toContain("sin material que pase el gate");
     expect(tt.last_published_ago_ms).toBe(72 * HOUR);
     expect(tt.status).toBe("alerta");
-    expect(h.alerts.join("\n")).toContain("va a cerrar bajo el mínimo 3");
+    expect(h.alerts.join("\n")).toContain("va a cerrar bajo el mínimo 6");
     expect(h.alerts.join("\n")).toContain("sin publicar desde hace 3 d");
   });
 
@@ -255,17 +255,17 @@ describe("computePublishHealth", () => {
     expect(h.alerts.join("\n")).toContain("bloqueado");
   });
 
-  test("cuota llena 5+5: no es alerta", async () => {
+  test("cuota llena total 3+3=6: no es alerta", async () => {
     const db = new FakeD1();
     seedNoRestDay(db, [1]);
     seedAccount(db, 1, "tiktok", "es");
-    for (let i = 0; i < 5; i++) seedJob(db, "tiktok", "es", "publish", "posted", 1);
-    for (let i = 0; i < 5; i++) seedJob(db, "tiktok", "es", "publish_sabias_que", "posted", 1);
+    for (let i = 0; i < 3; i++) seedJob(db, "tiktok", "es", "publish", "posted", 1);
+    for (let i = 0; i < 3; i++) seedJob(db, "tiktok", "es", "publish_sabias_que", "posted", 1);
     const h = await computePublishHealth(db as never, "sebastian", NOW);
     const tt = h.channels[0];
     expect(tt.status).toBe("cuota_llena");
-    expect(tt.queues.clips.remaining_to_cap).toBe(0);
-    expect(tt.queues.clips.zero_reason).toBeNull();
+    expect(tt.total.remaining_to_cap).toBe(0);
+    expect(tt.total.zero_reason).toBeNull();
     expect(h.alerts).toEqual([]);
   });
 
@@ -279,7 +279,7 @@ describe("computePublishHealth", () => {
     const h = await computePublishHealth(db as never, "sebastian", NOW);
     const tt = h.channels[0];
     expect(tt.queues.clips.failed_jobs_24h).toBe(2);
-    expect(tt.queues.clips.zero_reason).toContain("fallando");
+    expect(tt.total.zero_reason).toContain("fallando");
     expect(tt.queues.clips.last_error).toBe("gate: calidad");
     expect(tt.status).toBe("alerta");
   });
@@ -296,7 +296,7 @@ describe("computePublishHealth", () => {
     seedJob(db, "tiktok", "es", "publish_sabias_que", "scheduled", 0);
     const h = await computePublishHealth(db as never, "sebastian", NOW);
     const tt = h.channels[0];
-    expect(tt.queues.clips.projected).toBe(3);
+    expect(tt.total.projected).toBe(6);
     expect(tt.status).toBe("ok");
     expect(h.alerts).toEqual([]);
   });

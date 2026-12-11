@@ -89,7 +89,7 @@ function freshDb(): StubD1 {
 }
 
 describe("ensureMigration0046", () => {
-  test("base sin 0046: crea las 3 tablas, la columna y sube settings 3→5", async () => {
+  test("base sin 0046: crea las 3 tablas, la columna y sube settings a rolling 6", async () => {
     const db = freshDb();
     const r = await ensureMigration0046(db as never, TENANT);
     expect(r.ok).toBe(true);
@@ -98,14 +98,14 @@ describe("ensureMigration0046", () => {
     expect(r.sabias_que_discovery_runs).toBe(true);
     expect(r.sabias_que_publish_slots).toBe(true);
     expect(r.jobs_sabias_que_id).toBe(true);
-    expect(r.settings_rolling_24h_max).toBe(5);
-    expect(r.settings_rolling_24h_max_youtube).toBe(5);
+    expect(r.settings_rolling_24h_max).toBe(6);
+    expect(r.settings_rolling_24h_max_youtube).toBe(6);
     expect(r.settings_auto_publish_top).toBe(true);
-    // Lo guardado queda explícito en 5/true, no solo en efectivo.
-    expect(db.settings?.rolling_24h_max).toBe(5);
+    // Lo guardado queda explícito en 6/true, no solo en efectivo.
+    expect(db.settings?.rolling_24h_max).toBe(6);
     expect(db.settings?.auto_publish_top).toBe(true);
     // Las claves que no tocamos se conservan.
-    expect(db.settings?.youtube_plan).toBe(5);
+    expect(db.settings?.youtube_plan).toBe(6);
   });
 
   test("segunda llamada: idempotente, no vuelve a aplicar nada", async () => {
@@ -129,13 +129,13 @@ describe("ensureMigration0046", () => {
     expect(r.jobs_sabias_que_id).toBe(true);
   });
 
-  test("settings ya en 5/true y tablas presentes: no escribe nada", async () => {
+  test("settings ya en 6/true y tablas presentes: no escribe nada", async () => {
     const db = freshDb();
     db.tables.add("sabias_que");
     db.tables.add("sabias_que_discovery_runs");
     db.tables.add("sabias_que_publish_slots");
     db.jobsSql = db.jobsSql.replace(/\)\s*$/, ", sabias_que_id INTEGER)");
-    db.settings = { rolling_24h_max: 5, rolling_24h_max_youtube: 5, auto_publish_top: true };
+    db.settings = { rolling_24h_max: 6, rolling_24h_max_youtube: 6, auto_publish_top: true };
     const before = JSON.stringify(db.settings);
     const r = await ensureMigration0046(db as never, TENANT);
     expect(r.applied).toBe(false);
@@ -147,7 +147,7 @@ describe("ensureMigration0046", () => {
     const s = await readMigration0046Status(db as never, TENANT);
     expect(s.sabias_que).toBe(false);
     expect(s.jobs_sabias_que_id).toBe(false);
-    expect(s.settings_rolling_24h_max).toBe(3);
+    expect(s.settings_rolling_24h_max).toBe(6);
     expect(s.settings_auto_publish_top).toBe(false);
   });
 

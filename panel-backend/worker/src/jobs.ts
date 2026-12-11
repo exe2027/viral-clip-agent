@@ -593,7 +593,7 @@ export interface AutoEnqueueSabiasQueResult {
  *  ciclo volviera a chocar con "Too many subrequests", bajar de
  *  nuevo a 3 NO cambia el volumen diario (el ciclo siguiente, 5
  *  min después, encola el resto), solo retrasa el llenado. */
-const AUTO_ENQUEUE_MAX_SABIAS_QUE_PER_CYCLE = 5;
+const AUTO_ENQUEUE_MAX_SABIAS_QUE_PER_CYCLE = 6;
 
 export async function autoEnqueueSabiasQue(env: Env, tenant: Tenant): Promise<AutoEnqueueSabiasQueResult> {
   const none: AutoEnqueueSabiasQueResult = { enabled: false, considered: 0, enqueued: 0, blocked: 0 };
@@ -698,7 +698,7 @@ export interface AutoEnqueueResult {
 }
 
 /** Motivos de déficit del piso 3/día (SPEC piso-3-por-dia v2 §2). */
-export type FloorBlockMotive = "sin clips" | "rolling" | "calentamiento" | "calidad" | "pausa" | "día libre" | "sin cuenta";
+export type FloorBlockMotive = "sin clips" | "rolling" | "calentamiento" | "calidad" | "pausa" | "día libre" | "sin cuenta" | "mezcla 3+3";
 
 /**
  * Clasifica una entrada de `blocked` ("<plataforma>: <motivo>") en
@@ -709,6 +709,7 @@ export type FloorBlockMotive = "sin clips" | "rolling" | "calentamiento" | "cali
  */
 export function classifyFloorBlockReason(blockedEntry: string): FloorBlockMotive | null {
   const m = blockedEntry.toLowerCase();
+  if (m.includes("mezcla 3+3")) return "mezcla 3+3";
   if (m.includes("calentamiento")) return "calentamiento";
   if (m.includes("rolling")) return "rolling";
   if (m.includes("calidad")) return "calidad";
@@ -769,7 +770,7 @@ export function resetFloorEventLogForTests(): void {
   floorEventLoggedDays.clear();
 }
 
-const AUTO_ENQUEUE_MAX_CLIPS_PER_CYCLE = 5;
+const AUTO_ENQUEUE_MAX_CLIPS_PER_CYCLE = 6;
 
 /** Cupo de diversidad (2026-12-02, orden del usuario): máximo 2
  *  momentos distintos por influencer, día (Chile) e idioma en el
@@ -1049,6 +1050,19 @@ export async function autoEnqueueTopClips(env: Env, tenant: Tenant): Promise<Aut
     // plataforma+idioma; no toca cuotas, dedup ni el freno A4
     // (los motivos cortos no son duros, así que no aparcan el clip).
     const waitingShortLived = new Set<string>(); // `${platform}|${language}`
+    // 0048 (2026-12-10, cuota D1): plataformas vinculadas por
+    // idioma, una sola lectura por idioma y ciclo (antes: 3
+    // lecturas de api_accounts por clip escaneado/evaluado).
+    const linkedByLang = new Map<string, PanelPlatform[]>();
+    const linkedFor = async (clip: ClipRow): Promise<PanelPlatform[]> => {
+      const lang = clipLanguage(clip);
+      let linked = linkedByLang.get(lang);
+      if (!linked) {
+        linked = await linkedPlatforms(env.DB, tenant, lang);
+        linkedByLang.set(lang, linked);
+      }
+      return linked;
+    };
     // Intenta encolar un clip (F1/F1b/F3/F4): calcula las
     // plataformas que aún necesitan trabajo, respeta el freno A4
     // y llama a tryEnqueueClipPublish con ese conjunto como
@@ -1077,7 +1091,8 @@ export async function autoEnqueueTopClips(env: Env, tenant: Tenant): Promise<Aut
         noteSkippedOverCap(clip);
         return false;
       }
-      const need = await platformsNeedingWork(env.DB, tenant, clip);
+      const linked = await linkedFor(clip);
+      const need = await platformsNeedingWork(env.DB, tenant, clip, linked);
       if (need.length === 0) return false;
       const clipLang = clipLanguage(clip);
       const needOpen = need.filter((p) => !waitingShortLived.has(`${p}|${clipLang}`));
@@ -1097,7 +1112,7 @@ export async function autoEnqueueTopClips(env: Env, tenant: Tenant): Promise<Aut
       // hasVigente y por A4 son gratis).
       considered++;
       if (countEvaluated) evaluated++;
-      const r = await tryEnqueueClipPublish(env, tenant, clip, { actor: "worker", logToWorkerEvents: true, platforms: needOpen });
+      const r = await tryEnqueueClipPublish(env, tenant, clip, { actor: "worker", logToWorkerEvents: true, platforms: needOpen, linkedPlatforms: linked });
       blocked += r.blocked.length;
       // REGLA 2026-12-01: plataformas que frenaron este clip solo
       // por minutos esperan a este clip en este ciclo (ver arriba).
@@ -1216,15 +1231,16 @@ export async function autoEnqueueTopClips(env: Env, tenant: Tenant): Promise<Aut
       // (posted_day = hoy, con su última hora para la cota de
       // derrame) y programados (next_run_at dentro de hoy).
       const jobRows = await env.DB.prepare(
-        "SELECT platform, language, state, posted_day, next_run_at, updated_at FROM jobs WHERE tenant_id = ? AND kind = 'publish' AND state IN ('posted','scheduled','processing')",
+        "SELECT platform, language, state, posted_day, next_run_at, updated_at, deleted_at FROM jobs WHERE tenant_id = ? AND kind IN ('publish','publish_sabias_que') AND state IN ('posted','scheduled','processing')",
       )
         .bind(tenant)
-        .all<{ platform: string; language: string; state: string; posted_day: string | null; next_run_at: number | null; updated_at: number }>()
-        .catch(() => ({ results: [] as Array<{ platform: string; language: string; state: string; posted_day: string | null; next_run_at: number | null; updated_at: number }> }));
+        .all<{ platform: string; language: string; state: string; posted_day: string | null; next_run_at: number | null; updated_at: number; deleted_at?: number | null }>()
+        .catch(() => ({ results: [] as Array<{ platform: string; language: string; state: string; posted_day: string | null; next_run_at: number | null; updated_at: number; deleted_at?: number | null }> }));
       for (const ch of channels) {
         for (const j of jobRows.results) {
           if (j.platform !== ch.platform || j.language !== ch.language) continue;
           if (j.state === "posted") {
+            if (j.deleted_at !== null && j.deleted_at !== undefined) continue; // no visible: no cuenta
             if (j.posted_day === today) ch.postedToday++;
             if (j.updated_at > (ch.lastPostedAtMs ?? 0)) ch.lastPostedAtMs = j.updated_at;
           } else if (j.next_run_at !== null && j.next_run_at >= dayStartMs && j.next_run_at < dayEndMs) {
@@ -1372,6 +1388,10 @@ export async function autoEnqueueTopClips(env: Env, tenant: Tenant): Promise<Aut
         if (floorEventLoggedDays.has(eventKey)) continue;
         floorEventLoggedDays.add(eventKey);
         const motivo = dominantFloorMotive(ch.blocked);
+        // Mezcla 3+3: el hueco es de «sabías que» (hay material
+        // honesto); su pase corre después en el mismo ciclo. No
+        // es un déficit de clips: sin evento de piso.
+        if (motivo === "mezcla 3+3") continue;
         await logWorkerEvent(
           env.DB,
           "auto_publish",
@@ -1414,6 +1434,7 @@ async function platformsNeedingWork(
   db: D1Database,
   tenant: Tenant,
   clip: ClipRow,
+  linkedOverride?: PanelPlatform[],
 ): Promise<PanelPlatform[]> {
   const vigente = await db.prepare(
     "SELECT id, platform, state, posted_day FROM jobs WHERE tenant_id = ? AND kind = 'publish' AND clip_id = ?",
@@ -1421,7 +1442,10 @@ async function platformsNeedingWork(
     .bind(tenant, clip.id)
     .all<{ id: number; platform: string; state: string; posted_day: string | null }>()
     .catch(() => ({ results: [] as Array<{ id: number; platform: string; state: string; posted_day: string | null }> }));
-  const linked = await linkedPlatforms(db, tenant, clipLanguage(clip));
+  // 0048 (2026-12-10, cuota D1): linkedPlatforms son 3 lecturas de
+  // api_accounts; el auto-enqueue las cachea por idioma y ciclo en
+  // vez de repetirlas por cada clip escaneado (hasta 60/ciclo).
+  const linked = linkedOverride ?? await linkedPlatforms(db, tenant, clipLanguage(clip));
   // Solo plataformas con cuenta lista EN EL IDIOMA del clip: la
   // lista guardada en el clip trae las 4 siempre, y un clip EN
   // pedía Instagram/Facebook en inglés (cuentas que no existen),
@@ -1488,7 +1512,7 @@ export async function dueJobs(db: D1Database, tenant: Tenant, limit = 5): Promis
       const clip = await getClip(db, job.clip_id, tenant).catch(() => null);
       if (clip) clips.set(job.clip_id, clip);
     }
-    const boost = boostBonusByClip(await listClipStats(db, tenant).catch(() => []));
+    const boost = boostBonusByClip(await listClipStats(db, tenant, Date.now() - 7 * 86400_000).catch(() => []));
     rows.sort((a, b) => {
       const ca = a.clip_id === null ? undefined : clips.get(a.clip_id);
       const cb = b.clip_id === null ? undefined : clips.get(b.clip_id);

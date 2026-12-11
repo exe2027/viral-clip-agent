@@ -1,6 +1,6 @@
 # Configuración inicial — preguntas para Muse (una sola vez)
 
-> **Estado vigente 2026-12-04:** panel https://avc-em9.pages.dev; formatos clip / «sabías que» ES (Nandez) y EN (Adrian) con subtítulos bajo el vídeo / meme / clip de noticia del influencer (su voz, sin narración, idioma del influencer); cuotas 3–5/día por plataforma/cuenta, espaciado 90–180 min; duración variable tope 60 s; gate v2 fail-closed; verificador de subidas en el panel (`GET /api/publish-health`). Si algo de abajo contradice esto o el README §2026-12-04, manda lo vigente.
+> **Estado vigente 2026-12-09:** panel https://avc-em9.pages.dev; formatos clip / «sabías que» ES (Nandez) y EN (Adrian) con subtítulos bajo el vídeo / meme / clip de noticia del influencer (su voz, sin narración, idioma del influencer); cuotas 6/día por canal total, espaciado 90–120 min; duración variable tope 60 s; gate v2 fail-closed; verificador de subidas en el panel (`GET /api/publish-health`). Si algo de abajo contradice esto o el README vigente, manda lo vigente.
 
 Cuando alguien le entrega este repo a Muse, Muse tiene que hacer **todas** las preguntas de este archivo **en un solo mensaje**, no una por una. La persona responde todo junto, en un solo mensaje, y recién ahí Muse configura el repo.
 
@@ -55,7 +55,7 @@ Solo se cortan y se publican clips de streamers que están en esta lista. Estar 
 | ¿Cuál es el page_id de la Página de Facebook (para publicar Reels por API)? | El número de la Página en Meta | Por configurar en el panel (Cuentas > Meta, extra) | Panel web > Cuentas > Meta (extra) |
 | ¿Dónde están servidos los clips con HTTPS (para que Instagram los descargue)? | La base de tu hosting estático, ej: https://clips.tudominio.com/ | R2 del panel (dominio público de Cloudflare, configurado en el Worker) | `wrangler.toml > PUBLIC_BASE_URL` / Worker |
 | Al publicar en YouTube, ¿se publica también en TikTok, Instagram y Facebook automáticamente (fan-out)? | sí / no | Sí (cada plataforma con sus propias puertas; el fallo de una no bloquea a las otras) | `config.yaml > fanout.enabled` |
-| ¿Cuántos clips al día se pueden publicar por plataforma? | Números por plataforma | 3–5 vídeos/día por plataforma y cuenta (piso 3, tope 5 en 24 h, por plataforma × idioma × cola); espaciado 90–180 min, sin franjas fijas | `limits.yaml` |
+| ¿Cuántos clips al día se pueden publicar por plataforma? | Números por plataforma | 6 vídeos/día por red social/canal (piso=tope=6 en 24 h, total clips+«sabías que» por plataforma × idioma); espaciado 90–120 min, sin franjas fijas | `limits.yaml` |
 | ¿En qué horario se publica? | Ej: 18:00-23:59 hora de Chile | **Sin franja horaria** (decisión 2026-11-18: se publica a cualquier hora; los topes diarios se respetan igual) | Sin franja (eliminada 2026-11-18) |
 
 ## 4. Clips
@@ -363,7 +363,7 @@ CUENTAS
 - TikTok (@tu-cuenta, creada, app sin auditar; por Zernio, draft-first)
 - Instagram (@tu-cuenta, profesional, vinculada a la Página TuCanal, Meta por verificar en el panel)
 - Facebook (TuCanal, creada, Meta por verificar en el panel)
-- Clips por día: 3–5 vídeos/día por plataforma y cuenta (piso 3, tope 5 en 24 h, por plataforma × idioma × cola); espaciado 90–180 min, sin franjas fijas
+- Clips por día: 6 vídeos/día por red social/canal (piso=tope=6 en 24 h, total clips+«sabías que» por plataforma × idioma); espaciado 90–120 min, sin franjas fijas
 - Horario: sin franja horaria (se publica a cualquier hora)
 
 CLIPS
@@ -386,7 +386,7 @@ SUBTÍTULOS
 TÍTULOS Y HASHTAGS
 - Hashtags ES: #GTA6 #GTA6Clips #TuCanal #GTA #RockstarGames #gaming
 - Hashtags EN: #GTA6 #GTA6Clips #GTA #RockstarGames #gaming #clips
-- ¿Publicar sin mi aprobación? Sí, automática con gate v2 fail-closed, SEO por plataforma, subtítulos y cuotas 3–5
+- ¿Publicar sin mi aprobación? Sí, automática con gate v2 fail-closed, SEO por plataforma, subtítulos y cuotas 6/día total
 
 APIS Y CLAVES
 - Gemini API key: por crear en AI Studio, gratis y sin tarjeta; se guarda en secreto de GitHub y en .env, nunca en el repo; visión para miniaturas implementada, veto de títulos todavía sin cablear en auto_clips.py

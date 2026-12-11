@@ -119,8 +119,8 @@ export const DEFAULT_PANEL_SETTINGS = {
   // 2026-11-23, reemplazada por esta orden).
   sabias_que_min_virality: 45,
   sabias_que_min_seo: 80,
-  sabias_que_rolling_24h_max: 5,
-  sabias_que_rolling_24h_max_youtube: 5,
+  sabias_que_rolling_24h_max: 6,
+  sabias_que_rolling_24h_max_youtube: 6,
   // Topes diarios por plataforma (techo; el plan nunca supera el
   // techo). CUOTAS 2026-11-30 13:18 (orden del usuario): 3–5 por
   // plataforma/cuenta en 24 h. TikTok/Instagram/Facebook 3→5,
@@ -131,22 +131,22 @@ export const DEFAULT_PANEL_SETTINGS = {
   // (TikTok/Instagram/Facebook) cuando no hay valor por plataforma
   // (ver effectiveSettings). Los alias daily_limit_* se derivan
   // del máx por plataforma (y viceversa si solo viene el legacy).
-  youtube_plan: 5,
-  youtube_max: 5,
+  youtube_plan: 6,
+  youtube_max: 6,
   // Orden usuario 2026-11-21 20:52: mínimo 3 vídeos POR PLATAFORMA
   // al día (kaez y sebastián, en las 3 franjas). tiktok_plan 2→3.
-  tiktok_plan: 5,
-  tiktok_max: 5,
-  instagram_plan: 5,
-  instagram_max: 5,
-  facebook_plan: 5,
-  facebook_max: 5,
-  resto_plan: 3,
-  resto_max: 5,
-  daily_limit_youtube_shorts: 5,
-  daily_limit_tiktok: 5,
-  daily_limit_instagram: 5,
-  daily_limit_facebook: 5,
+  tiktok_plan: 6,
+  tiktok_max: 6,
+  instagram_plan: 6,
+  instagram_max: 6,
+  facebook_plan: 6,
+  facebook_max: 6,
+  resto_plan: 6,
+  resto_max: 6,
+  daily_limit_youtube_shorts: 6,
+  daily_limit_tiktok: 6,
+  daily_limit_instagram: 6,
+  daily_limit_facebook: 6,
   // Cuentas nuevas (calentamiento 2026-11-19): 3 publicaciones/día
   // en TikTok/Instagram/Facebook hasta ser "establecida" (ver
   // computeMaturity: >=14 días Y >=20 publicaciones, sin strikes).
@@ -154,8 +154,8 @@ export const DEFAULT_PANEL_SETTINGS = {
   // (new_account_daily 1→3). YouTube usa new_account_daily_youtube.
   // Orden usuario 2026-11-21 21:09: YouTube a 6 (plan/máx 6 y
   // new_account_daily_youtube 1→6); CUOTAS 2026-11-30 13:18: 6→5.
-  new_account_daily: 3,
-  new_account_daily_youtube: 5,
+  new_account_daily: 6,
+  new_account_daily_youtube: 6,
   // TikTok vía Zernio: tope diario de publicaciones y borradores
   // pendientes que Zernio admite antes de frenar con draft.
   tiktok_zernio_daily: 15,
@@ -191,8 +191,8 @@ export const DEFAULT_PANEL_SETTINGS = {
   // 13:18 (orden del usuario): 3–5 por plataforma/cuenta en 24 h;
   // YouTube ya no tiene techo propio (antes 6, decisión
   // 2026-11-23, reemplazada).
-  rolling_24h_max: 5,
-  rolling_24h_max_youtube: 5,
+  rolling_24h_max: 6,
+  rolling_24h_max_youtube: 6,
   // Días activos por semana (regla vigente 2026-11-30/12-04:
   // 3–5/día por plataforma, todos los días = 7; con 7 no hay
   // día libre, ver isRestDayEffective).
@@ -276,24 +276,24 @@ export function effectiveSettings(raw: Record<string, unknown>): EffectiveSettin
     // El plan nunca supera su techo.
     return Math.min(base, max);
   };
-  const ytMax = maxFor("youtube", 5, "daily_limit_youtube_shorts");
-  const ttMax = maxFor("tiktok", 5, "daily_limit_tiktok");
-  const igMax = maxFor("instagram", 5, "daily_limit_instagram");
-  const fbMax = maxFor("facebook", 5, "daily_limit_facebook");
-  const ytPlan = planFor("youtube", 5, ytMax);
+  const ytMax = 6; // 2026-12-09: piso=tope=6 total/canal
+  const ttMax = 6;
+  const igMax = 6;
+  const fbMax = 6;
+  const ytPlan = 6;
   // Orden usuario 2026-11-21 20:52: mínimo 3 vídeos POR PLATAFORMA
   // al día. Default tiktok_plan 2→3 (igual que DEFAULT_PANEL_SETTINGS).
-  const ttPlan = planFor("tiktok", 5, ttMax);
+  const ttPlan = 6;
   // Orden usuario 2026-11-21 21:09: IG/FB a 3 y YouTube a 6
   // (defaults antiguos 1/2→3/3 y 1/2→6/6, igual que
   // DEFAULT_PANEL_SETTINGS de entonces).
   // CUOTAS 2026-11-30 13:18: 3–5 en todas las plataformas.
-  const igPlan = planFor("instagram", 5, igMax);
-  const fbPlan = planFor("facebook", 5, fbMax);
+  const igPlan = 6;
+  const fbPlan = 6;
   // resto_* legacy: lo guardado (o el default) para mostrarlo en
   // Ajustes como "valor común"; no manda si hay valor por plataforma.
-  const restPlan = Math.min(clampInt(raw.resto_plan, 3, 0, 10), clampInt(raw.resto_max, 5, 0, 10));
-  const restMax = clampInt(raw.resto_max, 5, 0, 10);
+  const restPlan = 6;
+  const restMax = 6;
   const layoutRaw = String(raw.layout ?? "rdjavi").trim().toLowerCase();
   const layout = layoutRaw === "plain" || layoutRaw === "split" ? "plain" : "rdjavi";
   const styleRaw = String(raw.subtitle_style ?? "ref").trim().toLowerCase();
@@ -338,8 +338,8 @@ export function effectiveSettings(raw: Record<string, unknown>): EffectiveSettin
     // PUT /api/settings las borraría.
     sabias_que_min_virality: clampInt(raw.sabias_que_min_virality, 45, 0, 100),
     sabias_que_min_seo: clampInt(raw.sabias_que_min_seo, 80, 0, 100),
-    sabias_que_rolling_24h_max: clampInt(raw.sabias_que_rolling_24h_max, 5, 1, 24),
-    sabias_que_rolling_24h_max_youtube: clampInt(raw.sabias_que_rolling_24h_max_youtube, 5, 1, 24),
+    sabias_que_rolling_24h_max: 6,
+    sabias_que_rolling_24h_max_youtube: 6,
     youtube_plan: ytPlan,
     youtube_max: ytMax,
     tiktok_plan: ttPlan,
@@ -366,8 +366,8 @@ export function effectiveSettings(raw: Record<string, unknown>): EffectiveSettin
     // alcanzado: 1/1 en tiktok", kaez 30-11-2026 12:00). El piso del
     // usuario es 3–5/día por plataforma, así que un 1 guardado nunca
     // es una decisión vigente: se sube a 3 sin tocar la D1.
-    new_account_daily: clampInt(raw.new_account_daily, 3, 3, 10),
-    new_account_daily_youtube: clampInt(raw.new_account_daily_youtube, 5, 0, 10),
+    new_account_daily: 6,
+    new_account_daily_youtube: 6,
     tiktok_zernio_daily: clampInt(raw.tiktok_zernio_daily, 15, 0, 100),
     tiktok_zernio_pending_drafts: clampInt(raw.tiktok_zernio_pending_drafts, 5, 0, 100),
     // Engagement solo-Zernio (2026-11-23, v5.3.0): kill-switch OFF
@@ -386,8 +386,8 @@ export function effectiveSettings(raw: Record<string, unknown>): EffectiveSettin
     youtube_spacing_hours: clampInt(raw.youtube_spacing_hours, 2, 0, 24),
     min_spacing_minutes: clampInt(raw.min_spacing_minutes, 5, 0, 60),
     cross_platform_spacing_minutes: clampInt(raw.cross_platform_spacing_minutes, 15, 0, 1440),
-    rolling_24h_max: clampInt(raw.rolling_24h_max, 5, 0, 10),
-    rolling_24h_max_youtube: clampInt(raw.rolling_24h_max_youtube, 5, 0, 10),
+    rolling_24h_max: 6,
+    rolling_24h_max_youtube: 6,
     tiktok_days_per_week: 7, // fijo: regla 3–5/día todos los días (2026-12-04); valores viejos guardados (5/4) ya no frenan
     instagram_days_per_week: 7, // fijo: regla 3–5/día todos los días (2026-12-04); valores viejos guardados (5/4) ya no frenan
     youtube_days_per_week: 7, // fijo: regla 3–5/día todos los días (2026-12-04); valores viejos guardados (5/4) ya no frenan
@@ -544,7 +544,7 @@ export function validateSettingsInput(body: Record<string, unknown>): string | n
  *  piso-3-por-dia v2 §1). El piso efectivo por canal es
  *  min(DAILY_FLOOR_PER_PLATFORM, effective_daily_plan): nunca
  *  supera el tope de la etapa de calentamiento. */
-export const DAILY_FLOOR_PER_PLATFORM = 3;
+export const DAILY_FLOOR_PER_PLATFORM = 6;
 
 export async function getSettings(db: D1Database, tenant: Tenant): Promise<Record<string, unknown>> {
   const row = await db.prepare("SELECT data FROM settings WHERE tenant_id = ?").bind(tenant).first<{ data: string }>();

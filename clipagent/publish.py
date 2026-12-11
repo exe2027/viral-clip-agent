@@ -112,29 +112,29 @@ PLATFORMS = ("youtube_shorts", "tiktok", "instagram_reels", "facebook_reels")
 
 _DEFAULT_LIMITS = {
     # Cuotas vigentes 2026-12-04: piso 3 / tope 5 por plataforma.
-    "youtube_shorts": {"plan_per_day": 3, "max_per_day": 5,
+    "youtube_shorts": {"plan_per_day": 6, "max_per_day": 6,
                        "days_per_week_min": 7, "days_per_week_max": 7,
                        "quota_upload_cost_units": 1,
                        "quota_upload_calls_per_day": 100,
                        "quota_other_daily_units": 10000},
-    "tiktok": {"plan_per_day": 3, "max_per_day": 5,
+    "tiktok": {"plan_per_day": 6, "max_per_day": 6,
                "days_per_week_min": 7, "days_per_week_max": 7,
                "zernio_per_day": 15, "zernio_pending_drafts_max": 5},
-    "instagram_reels": {"plan_per_day": 3, "max_per_day": 5,
+    "instagram_reels": {"plan_per_day": 6, "max_per_day": 6,
                         "days_per_week_min": 7, "days_per_week_max": 7},
-    "facebook_reels": {"plan_per_day": 3, "max_per_day": 5,
+    "facebook_reels": {"plan_per_day": 6, "max_per_day": 6,
                        "days_per_week_min": 7, "days_per_week_max": 7},
-    "min_spacing_hours": 2,
-    "youtube_spacing_hours": 3,
+    "min_spacing_hours": 1.5,
+    "youtube_spacing_hours": 1.5,
     "min_spacing_minutes": 5,
     "cross_platform_min_minutes": 15,
     "cross_platform_ideal_hours_min": 12,
-    "rolling_24h_max": 5,
+    "rolling_24h_max": 6,
     "rest_day_per_week": 0,
     "hashtag_max": {"instagram_reels": 5, "default": 5},
     "warmup": {"new_if_days": 14, "new_if_publishes": 20,
-               "week1_max_per_day": 1, "week2_max_per_day": 1},
-    "new_account_daily": 1,
+               "week1_max_per_day": 6, "week2_max_per_day": 6},
+    "new_account_daily": 6,
     "hard_max_min_age_days": 30,
     "pause_hours": 48,
     "retry_backoff_minutes": [5, 15, 45],
@@ -216,8 +216,8 @@ DAYS_PER_WEEK = {
         int(_LIMITS[p].get("days_per_week_max", 5)))
     for p in PLATFORMS
 }
-MIN_SPACING_HOURS = int(_LIMITS["min_spacing_hours"])
-YOUTUBE_SPACING_HOURS = int(_LIMITS["youtube_spacing_hours"])
+MIN_SPACING_HOURS = float(_LIMITS["min_spacing_hours"])
+YOUTUBE_SPACING_HOURS = float(_LIMITS["youtube_spacing_hours"])
 MIN_SPACING_MINUTES = int(_LIMITS["min_spacing_minutes"])
 CROSS_PLATFORM_MIN_MINUTES = int(_LIMITS["cross_platform_min_minutes"])
 CROSS_PLATFORM_IDEAL_HOURS_MIN = int(
@@ -235,6 +235,14 @@ PUBLISH_WINDOW = {
     for slot, times in _LIMITS["time_slots"].items()
 }
 SLOT_JITTER_MINUTES = int(_LIMITS["slot_jitter_minutes"])
+# Regla 2026-12-09: 6/día por canal. plan_daily necesita 6 huecos
+# reales (las 3 franjas clásicas truncaban el plan a 3): centros cada
+# 2 h con jitter ±10 min => separación >=100 min (>90 de piso).
+PLAN_WINDOWS_6 = {
+    "slot1": ("08:15", "09:45"), "slot2": ("10:15", "11:45"),
+    "slot3": ("12:15", "13:45"), "slot4": ("14:15", "15:45"),
+    "slot5": ("16:15", "17:45"), "slot6": ("18:15", "19:45"),
+}
 HASHTAG_MAX = dict(_LIMITS["hashtag_max"])
 WARMUP = dict(_LIMITS["warmup"])
 HARD_MAX_MIN_AGE_DAYS = int(_LIMITS["hard_max_min_age_days"])
@@ -724,7 +732,7 @@ def _order_items(items, platform):
 
 def spacing_hours_for(platform):
     """Espaciamiento mínimo entre subidas de la misma cuenta:
-    3 h, 4 h en YouTube Shorts (regla 4, 2026-11-19)."""
+    1,5 h en todas (regla 2026-12-09: 6/día, piso 90 min)."""
     return YOUTUBE_SPACING_HOURS if platform == "youtube_shorts" \
         else MIN_SPACING_HOURS
 
@@ -782,15 +790,15 @@ def check_limits(queue, platform, now=None, warmup_stage=None,
                  rest_day=False, enforce_window=False):
     """Topes antes de publicar: (ok, motivo).
 
-    Reglas de publicación vigentes 2026-12-04:
+    Reglas de publicación vigentes 2026-12-09 (6/día por canal):
     - Tope diario (plan) y techo (máx) por plataforma; YT además
       el bucket de videos.insert (100 llamadas/día).
-    - Rolling 24 h: nunca más de ROLLING_24H_MAX (5) por cuenta
+    - Rolling 24 h: nunca más de ROLLING_24H_MAX (6) por cuenta
       en 24 h móviles, no día calendario.
-    - Espaciado 90–180 min (configurado 2 h; YouTube 3 h),
+    - Espaciado 90–120 min (configurado 1,5 h en todas),
       con mínimo absoluto de 5 min. Sin franjas fijas.
     - Calentamiento: si warmup_stage es "week1"/"week2", máx
-      1/día (el llamador lo calcula con accounts.warmup_stage).
+      6/día igual (regla fija 2026-12-09).
     - Día libre: si rest_day, la cuenta no publica hoy.
     - Franja: las franjas 12-14 / 18-20 / 21-23 se aplican al
       PLANIFICAR el día (plan_daily), no aquí: check_limits no
@@ -808,7 +816,7 @@ def check_limits(queue, platform, now=None, warmup_stage=None,
         if len(today) >= cap:
             return False, (f"calentamiento {warmup_stage}: "
                            f"{len(today)}/{cap} hoy en {platform} "
-                           f"(máx 1/día hasta la semana 3)")
+                           f"(máx 6/día, regla fija 2026-12-09)")
     last_24h = queue.published_in_last_24h(platform, now=now)
     if len(last_24h) >= ROLLING_24H_MAX:
         return False, (f"rolling 24 h: {len(last_24h)}/"
@@ -951,7 +959,7 @@ def _normalize_text(text):
 # ---------------------------------------------------------------------------
 def _slot_minutes(slot):
     """(inicio, fin) de una franja en minutos desde medianoche."""
-    start, end = PUBLISH_WINDOW[slot]
+    start, end = PUBLISH_WINDOW.get(slot) or PLAN_WINDOWS_6[slot]
     def _to_min(hhmm):
         h, m = hhmm.split(":")
         return int(h) * 60 + int(m)
@@ -980,7 +988,9 @@ def _slot_times_for_count(count, platform):
         return ["night"]
     if count == 2:
         return ["morning", "night"]
-    return ["morning", "afternoon", "night"]
+    if count == 3:
+        return ["morning", "afternoon", "night"]
+    return list(PLAN_WINDOWS_6)[:count]
 
 
 def _time_in_slot(slot, clip_id, day_iso):
@@ -1076,7 +1086,8 @@ def _verify_plan(plan, limits=None):
         hh, mm = (int(x) for x in pub["hora_local"].split(":"))
         moment = hh * 60 + mm
         if not any(s <= moment < e for s, e in
-                   (_slot_minutes(slot) for slot in PUBLISH_WINDOW)):
+                   (_slot_minutes(slot) for slot in
+                    list(PUBLISH_WINDOW) + list(PLAN_WINDOWS_6))):
             violations.append((clip_id, platform,
                                f"hora {pub['hora_local']} fuera de franja"))
         prev = clip_times.get(clip_id)
@@ -1136,7 +1147,7 @@ def plan_daily(clips, queue=None, day=None, accounts_info=None,
     queued = []
     scheduled = []
 
-    # Capacidad por cuenta: plan normal, o 1/día en calentamiento,
+    # Capacidad por cuenta: plan 6/día (también en calentamiento),
     # o máximo duro solo si cumple la regla 6 (cuenta > 30 días
     # sin restricción + cola con viral alto + alcance en subida).
     capacity = {}
@@ -1159,7 +1170,7 @@ def plan_daily(clips, queue=None, day=None, accounts_info=None,
         if stage in ("week1", "week2"):
             capacity[platform] = NEW_ACCOUNT_DAILY
             alerts.append(f"{platform}: en calentamiento {stage} "
-                          f"(máx 1/día)")
+                          f"(máx {NEW_ACCOUNT_DAILY}/día)")
             continue
         plan_n, max_n = DAILY_LIMITS[platform]
         age = info.get("age_days")
@@ -1280,8 +1291,8 @@ def plan_daily(clips, queue=None, day=None, accounts_info=None,
                 "descripcion": item["_desc"],
                 "hashtags": tags,
                 "motivo": (f"viral {_clip_viral(item):.0f}, "
-                           f"franja {slot} ({PUBLISH_WINDOW[slot][0]}-"
-                           f"{PUBLISH_WINDOW[slot][1]}), "
+                           f"franja {slot} ({(PUBLISH_WINDOW.get(slot) or PLAN_WINDOWS_6[slot])[0]}-"
+                           f"{(PUBLISH_WINDOW.get(slot) or PLAN_WINDOWS_6[slot])[1]}), "
                            f"{len(per_platform[platform])}º del día "
                            f"en {platform}"),
             })

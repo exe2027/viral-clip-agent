@@ -519,15 +519,15 @@ const EVIL = "https://evil.example";
 // M1 — el gate se re-evalúa en ejecución
 // ---------------------------------------------------------------------------
 describe("M1 gate re-check en ejecución (dispatchPublishStep)", () => {
-  test("6º clip resto con 5/día ya cubierto → retry (reprogramado), no publica [F2]", async () => {
+  test("7º clip resto con 6/día ya cubierto → retry (reprogramado), no publica [F2]", async () => {
     const db = new FakeD1();
     seedAccount(db);
     db.seed("clips", clipRow({ id: 1 }));
-    // 5 publicados hoy hace 3 h (espaciamiento 2 h ya cumplido):
+    // 6 publicados hoy hace 3 h (espaciamiento 2 h ya cumplido):
     // el freno es el plan, no el espaciamiento.
     const today = santiagoDayKey();
     const postedAt = Date.now() - 3 * 3600_000;
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 6; i++) {
       db.seed("jobs", {
         id: 90 + i, tenant_id: "sebastian", kind: "publish", clip_id: 900 + i, platform: "tiktok",
         api_account_id: 10, state: "posted", language: "es", posted_day: today,
@@ -542,10 +542,10 @@ describe("M1 gate re-check en ejecución (dispatchPublishStep)", () => {
     // manda a draft: reprograma al momento en que la ventana de
     // 24 h libera (el posted más viejo + 24 h).
     expect(result.mode).toBe("retry");
-    // Plan 5 = rolling 5: el rolling se chequea antes que el plan (gate.ts:258),
+    // Plan 6 = rolling 6: el rolling se chequea antes que el plan (gate.ts:258),
     // así que el que frena es el rolling. El comportamiento (no publica) es el mismo.
     expect(String((result as { reason?: string }).reason ?? "")).toContain("tope rolling 24 h alcanzado");
-    expect(String((result as { reason?: string }).reason ?? "")).toContain("5/5");
+    expect(String((result as { reason?: string }).reason ?? "")).toContain("6/6");
     expect((result as { retryAtMs?: number }).retryAtMs).toBe(postedAt + 24 * 3600_000);
   });
 
@@ -576,7 +576,7 @@ describe("M1 gate re-check en ejecución (dispatchPublishStep)", () => {
 });
 
 describe("M1 gate re-check en runWorkerCycle", () => {
-  test("5 clips resto encolados con 5/día cubierto: los 5 se reprograman (retry), ninguno publica [F2]", async () => {
+  test("5 clips resto encolados con 6/día cubierto: los 5 se reprograman (retry), ninguno publica [F2]", async () => {
     const db = new FakeD1();
     seedAccount(db);
     db.seed("worker_state", { tenant_id: "sebastian", running: 1, started_at: 1, last_note: "", updated_at: 1 });
@@ -586,7 +586,7 @@ describe("M1 gate re-check en runWorkerCycle", () => {
     }
     const today = santiagoDayKey();
     const postedAt = Date.now() - 3 * 3600_000;
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 6; i++) {
       db.seed("jobs", {
         id: 90 + i, tenant_id: "sebastian", kind: "publish", clip_id: 900 + i, platform: "tiktok",
         api_account_id: 10, state: "posted", language: "es", posted_day: today,
@@ -612,7 +612,7 @@ describe("M1 gate re-check en runWorkerCycle", () => {
       expect(j?.next_run_at).toBe(postedAt + 24 * 3600_000);
       expect(String(j?.last_error ?? "")).toContain("tope rolling 24 h alcanzado");
     }
-    expect(jobs.filter((j) => j.state === "posted")).toHaveLength(5);
+    expect(jobs.filter((j) => j.state === "posted")).toHaveLength(6);
   });
 
   test("clip archivado en cola → el ciclo lo deja en draft", async () => {
@@ -887,6 +887,6 @@ describe("publishGate sin cambios", () => {
   test("61 s, SEO < 80 y tope diario siguen frenando igual (puerta única 45/80, P0 #3)", () => {
     expect(publishGate("tiktok", gateCtx({ clip: gateClip({ end_sec: 61 }) }))).toMatch(/duración/);
     expect(publishGate("tiktok", gateCtx({ seoScore: 79 }))).toMatch(/SEO 79/);
-    expect(publishGate("tiktok", gateCtx({ publishedToday: 5 }))).toMatch(/tope diario/);
+    expect(publishGate("tiktok", gateCtx({ publishedToday: 6 }))).toMatch(/tope diario/);
   });
 });

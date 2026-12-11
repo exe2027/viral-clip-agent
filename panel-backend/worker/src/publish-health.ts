@@ -32,23 +32,37 @@
 // de jobs + 1 de candidatos clips + 1 de «sabías que» listos, todo
 // acotado con LIMIT. Una vez por hora y tenant.
 
-import type { D1Database } from "./cloudflare";
+import type { D1Database, Env } from "./cloudflare";
 import type { Tenant } from "./auth";
 import { computeDailyCounters, type ChannelCounter, type CounterQueueKind, type QueueCounter } from "./counters";
 import {
+  allVisiblePosted,
   effectiveSettings,
   getSettings,
   logWorkerEvent,
   saveSettings,
+  santiagoDayKeyMs,
+  santiagoWallToUtcMs,
   type ClipRow,
   type PanelPlatform,
 } from "./db";
+import {
+  maybeAlertProjectedBelowSix,
+  projectDayClose,
+  type DayProjection,
+  type MixAlertChannel,
+  type MixNotifyResult,
+} from "./daily-mix";
+import { checkPostedVisibility, type VisibilityRunResult } from "./visibility";
 import { publishGate, seoForPlatform } from "./gate";
 
-/** Cada cuánto corre el verificador en el scheduled. El cron es
- *  cada 5 min; una hora basta para detectar un canal parado sin
- *  gastar lecturas D1 en cada ciclo. */
-export const PUBLISH_HEALTH_INTERVAL_MS = 3600 * 1000;
+/** Cada cuánto corre el verificador en el scheduled (2026-12-11,
+ *  cuota D1 gratis): cada 2 h. El cron principal es cada 10 min y
+ *  el espaciamiento entre publicaciones es 90–120 min, así que
+ *  2 h detecta un canal parado sin gastar lecturas en cada
+ *  ciclo; la alerta Telegram <6 sale en esta misma corrida, tras
+ *  el intento de destrabado. */
+export const PUBLISH_HEALTH_INTERVAL_MS = 2 * 3600 * 1000;
 export const PUBLISH_HEALTH_LAST_KEY = "publish_health_last_at_ms";
 /** Sin publicar más de esto (con cuota libre y sin jobs en curso)
  *  = canal parado: alerta. El espaciamiento normal es 90–180 min,
@@ -56,7 +70,7 @@ export const PUBLISH_HEALTH_LAST_KEY = "publish_health_last_at_ms";
 export const PUBLISH_HEALTH_STALE_MS = 6 * 3600 * 1000;
 /** Candidatos a evaluar por idioma al contar cola publicable.
  *  Acotado para D1; la Cola real es de cientos, no miles. */
-const CLIP_CANDIDATE_LIMIT = 500;
+const CLIP_CANDIDATE_LIMIT = 150; // 2026-12-11 cuota D1: antes 500 filas/idioma por corrida
 
 export type PublishHealthStatus = "ok" | "alerta" | "bloqueado" | "cuota_llena";
 
@@ -85,14 +99,27 @@ export interface ChannelHealth {
    *  calentamiento), el mismo literal del contador y del gate. */
   bloqueo: string | null;
   queues: Record<CounterQueueKind, QueueHealth>;
-  total: QueueCounter;
+  total: QueueHealth;
   last_published_at_ms: number | null;
   last_published_ago_ms: number | null;
   status: PublishHealthStatus;
   alerts: string[];
+  /** Día calendario Santiago (2026-12-11): publicados visibles
+   *  hoy por cola (mezcla 3+3), programados de hoy y proyección
+   *  de cierre contra el objetivo 6 (o tope efectivo menor). */
+  day: {
+    posted_today: number;
+    scheduled_today: number;
+    mix: { clips: number; sabias_que: number };
+    projection: DayProjection;
+  };
 }
 
 export interface PublishHealth {
+  /** false si la consulta del día calendario falló: la
+   *  proyección de cierre no es fiable y NO se alerta por
+   *  Telegram con ella. */
+  day_data_ok: boolean;
   /** true si alguna consulta D1 falló: los ceros son DESCONOCIDO,
    *  no «sin material» (auditoría 2026-12-04). */
   degraded: boolean;
@@ -202,7 +229,7 @@ async function publishableClipsByChannel(
     const busy = await db
       .prepare(
         "SELECT DISTINCT clip_id, platform FROM jobs WHERE tenant_id = ? AND kind = 'publish' " +
-          "AND language = ? AND state IN ('posted','scheduled','processing','awaiting_captcha') AND clip_id IS NOT NULL",
+          "AND language = ? AND (state IN ('scheduled','processing','awaiting_captcha') OR (state = 'posted' AND deleted_at IS NULL)) AND clip_id IS NOT NULL",
       )
       .bind(tenant, language)
       .all<{ clip_id: number; platform: string }>()
@@ -265,7 +292,7 @@ async function publishableSabiasQueByChannel(
   const busy = await db
     .prepare(
       "SELECT DISTINCT sabias_que_id, platform FROM jobs WHERE tenant_id = ? AND kind = 'publish_sabias_que' " +
-        "AND state IN ('posted','scheduled','processing','awaiting_captcha') AND sabias_que_id IS NOT NULL",
+        "AND (state IN ('scheduled','processing','awaiting_captcha') OR (state = 'posted' AND deleted_at IS NULL)) AND sabias_que_id IS NOT NULL",
     )
     .bind(tenant)
     .all<{ sabias_que_id: number; platform: string }>()
@@ -321,6 +348,46 @@ function queueZeroReason(args: {
   return null;
 }
 
+interface DayAggRow {
+  platform: string;
+  language: string;
+  kind: string;
+  posted_today: number;
+  scheduled_today: number;
+  last_scheduled_at: number | null;
+}
+
+/** Agregado del día calendario por canal+cola en UNA consulta:
+ *  posted visibles de hoy, programados con next_run_at hoy (o
+ *  NULL = vence ya) y último programado (para los huecos de la
+ *  proyección). */
+async function dayAggregates(
+  db: D1Database, tenant: Tenant, nowMs: number,
+): Promise<{ ok: boolean; map: Map<string, DayAggRow> }> {
+  const dayKey = santiagoDayKeyMs(nowMs);
+  const dayStart = santiagoWallToUtcMs(dayKey, "00:00");
+  const dayEnd = dayStart + 24 * 3600 * 1000;
+  try {
+    const rows = await allVisiblePosted<DayAggRow>(
+      db,
+      "SELECT platform, language, kind, " +
+        "SUM(CASE WHEN state = 'posted' AND deleted_at IS NULL AND posted_day = ? THEN 1 ELSE 0 END) AS posted_today, " +
+        "SUM(CASE WHEN state IN ('scheduled','processing') AND (next_run_at IS NULL OR (next_run_at >= ? AND next_run_at < ?)) THEN 1 ELSE 0 END) AS scheduled_today, " +
+        "MAX(CASE WHEN state IN ('scheduled','processing') THEN next_run_at END) AS last_scheduled_at " +
+        "FROM jobs WHERE tenant_id = ? AND kind IN ('publish','publish_sabias_que') " +
+        "GROUP BY platform, language, kind",
+      [dayKey, dayStart, dayEnd, tenant],
+    );
+    const map = new Map<string, DayAggRow>();
+    for (const r of rows.results ?? []) {
+      map.set(`${r.platform}|${r.language === "en" ? "en" : "es"}|${r.kind}`, r);
+    }
+    return { ok: true, map };
+  } catch {
+    return { ok: false, map: new Map() };
+  }
+}
+
 /** Estado de publicación del tenant ahora mismo. Solo lectura. */
 export async function computePublishHealth(
   db: D1Database,
@@ -330,11 +397,13 @@ export async function computePublishHealth(
   const counters = await computeDailyCounters(db, tenant, nowMs);
   const settings = await getSettings(db, tenant).catch(() => ({} as Record<string, unknown>));
   const degraded = { value: false };
-  const [aggs, clipQueue, sqQueue] = await Promise.all([
+  const [aggs, clipQueue, sqQueue, dayAgg] = await Promise.all([
     jobAggregates(db, tenant, nowMs, degraded),
     publishableClipsByChannel(db, tenant, counters.channels, settings, nowMs, degraded),
     publishableSabiasQueByChannel(db, tenant, counters.channels, settings, degraded),
+    dayAggregates(db, tenant, nowMs),
   ]);
+  const dayEndMs = santiagoWallToUtcMs(santiagoDayKeyMs(nowMs), "00:00") + 24 * 3600 * 1000;
 
   const channels: ChannelHealth[] = [];
   const allAlerts: string[] = [];
@@ -372,34 +441,30 @@ export async function computePublishHealth(
       };
     }
 
+    const totalHealth: QueueHealth = {
+      ...ch.total,
+      publishable_queue: queues.clips.publishable_queue + queues.sabias_que.publishable_queue,
+      scheduled_jobs: queues.clips.scheduled_jobs + queues.sabias_que.scheduled_jobs,
+      failed_jobs_24h: queues.clips.failed_jobs_24h + queues.sabias_que.failed_jobs_24h,
+      last_error: queues.clips.last_error ?? queues.sabias_que.last_error,
+      projected: ch.total.published + queues.clips.scheduled_jobs + queues.sabias_que.scheduled_jobs,
+      zero_reason: queueZeroReason({ counter: ch.total, bloqueo: ch.bloqueo, publishable: queues.clips.publishable_queue + queues.sabias_que.publishable_queue, scheduled: queues.clips.scheduled_jobs + queues.sabias_que.scheduled_jobs, failed: queues.clips.failed_jobs_24h + queues.sabias_que.failed_jobs_24h, lastError: queues.clips.last_error ?? queues.sabias_que.last_error, label: ch.label, queueLabel: "total canal" }),
+    };
     const alerts: string[] = [];
-    const quotaFull =
-      queues.clips.remaining_to_cap_efectivo <= 0 &&
-      queues.sabias_que.remaining_to_cap_efectivo <= 0 &&
-      ch.total.published > 0;
+    const quotaFull = ch.total.published >= ch.total.cap_efectivo && ch.total.cap_efectivo > 0;
     // Día libre semanal: planificación, no atasco. El canal no
     // publica hoy a propósito; no genera alerta ni cuenta como
     // bloqueado (el motivo sigue visible en `bloqueo`).
     const restDay = !!ch.bloqueo && ch.bloqueo.startsWith("día libre");
     const hardBlocked = !!ch.bloqueo && queues.clips.cap_efectivo === 0 && !restDay;
-    for (const kind of ["clips", "sabias_que"] as const) {
-      const q = queues[kind];
-      const queueLabel = kind === "clips" ? "clips" : "sabías que";
-      // Va a cerrar bajo el piso: ni publicados ni programados
-      // llegan a 3 y no hay cola publicable que lo salve sola.
-      if (!hardBlocked && !restDay && q.projected < q.floor && q.publishable_queue === 0) {
-        alerts.push(
-          `${ch.label} (${queueLabel}): va a cerrar bajo el mínimo ${q.floor} ` +
-            `(${q.published} publicados en 24 h, ${q.scheduled_jobs} programados, 0 en cola publicable)` +
-            (q.zero_reason ? ` — ${q.zero_reason}` : ""),
-        );
-      }
+    if (!hardBlocked && !restDay && totalHealth.projected < totalHealth.floor && totalHealth.publishable_queue === 0) {
+      alerts.push(`${ch.label} (total canal): va a cerrar bajo el mínimo ${totalHealth.floor} (${totalHealth.published} publicados en 24 h, ${totalHealth.scheduled_jobs} programados, 0 en cola publicable)` + (totalHealth.zero_reason ? ` — ${totalHealth.zero_reason}` : ""));
     }
     // Demasiado sin publicar con cuota libre y nada en curso.
     const agoMs = lastPosted === null ? null : nowMs - lastPosted;
     const anyScheduled = queues.clips.scheduled_jobs + queues.sabias_que.scheduled_jobs > 0;
     if (!hardBlocked && !restDay && !quotaFull && !anyScheduled && (agoMs === null || agoMs > PUBLISH_HEALTH_STALE_MS)) {
-      const reasons = [queues.clips.zero_reason, queues.sabias_que.zero_reason].filter(Boolean);
+      const reasons = [totalHealth.zero_reason].filter(Boolean);
       alerts.push(
         `${ch.label}: ${lastPosted === null ? "nunca ha publicado" : `sin publicar desde hace ${agoLabel(agoMs!)}`} ` +
           `(${ch.total.published} en 24 h)` +
@@ -418,21 +483,46 @@ export async function computePublishHealth(
           ? "cuota_llena"
           : "ok";
     allAlerts.push(...alerts);
+    const dayClips = dayAgg.map.get(`${ch.platform}|${ch.language}|publish`);
+    const daySq = dayAgg.map.get(`${ch.platform}|${ch.language}|publish_sabias_que`);
+    const postedToday = Number(dayClips?.posted_today ?? 0) + Number(daySq?.posted_today ?? 0);
+    const scheduledToday = Number(dayClips?.scheduled_today ?? 0) + Number(daySq?.scheduled_today ?? 0);
+    const lastScheduledAt = Math.max(dayClips?.last_scheduled_at ?? 0, daySq?.last_scheduled_at ?? 0) || null;
+    const target = ch.total.cap_efectivo > 0 ? Math.min(6, ch.total.cap_efectivo) : 6;
     channels.push({
       platform: ch.platform,
       language: ch.language,
       label: ch.label,
       bloqueo: ch.bloqueo,
       queues,
-      total: ch.total,
+      total: totalHealth,
       last_published_at_ms: lastPosted,
       last_published_ago_ms: agoMs,
       status,
       alerts,
+      day: {
+        posted_today: postedToday,
+        scheduled_today: scheduledToday,
+        mix: {
+          clips: Number(dayClips?.posted_today ?? 0),
+          sabias_que: Number(daySq?.posted_today ?? 0),
+        },
+        projection: projectDayClose({
+          postedToday,
+          scheduledToday,
+          publishable: totalHealth.publishable_queue,
+          nowMs,
+          dayEndMs,
+          lastPostedAtMs: lastPosted,
+          lastScheduledAtMs: lastScheduledAt,
+          target,
+        }),
+      },
     });
   }
 
   return {
+    day_data_ok: dayAgg.ok,
     degraded: degraded.value,
     tenant,
     checked_at_ms: nowMs,
@@ -454,6 +544,30 @@ export interface PublishHealthRunResult {
   ran: boolean;
   health: PublishHealth | null;
   unblockAttempted: boolean;
+  visibility: VisibilityRunResult | null;
+  telegram: MixNotifyResult | null;
+}
+
+/** Canales para alerta/informe Telegram: excluye día libre y
+ *  bloqueo duro de cuenta (credencial caída: ya es alerta del
+ *  verificador y del informe diario; repetirla cada 6 h por
+ *  Telegram sería ruido conocido, p. ej. Meta de kaez). */
+export function mixAlertChannels(
+  health: PublishHealth,
+  opts: { includeBlocked?: boolean } = {},
+): Array<MixAlertChannel & { bloqueo: string | null }> {
+  if (!health.day_data_ok || health.degraded) return [];
+  return health.channels
+    .filter((c) => opts.includeBlocked || (c.status !== "bloqueado" && !(c.bloqueo ?? "").startsWith("día libre")))
+    .map((c) => ({
+      platform: c.platform,
+      language: c.language,
+      label: c.label,
+      projection: c.day.projection,
+      mix: c.day.mix,
+      reason: c.total.zero_reason ?? c.alerts[0] ?? null,
+      bloqueo: c.bloqueo,
+    }));
 }
 
 /** Corrida automática en el scheduled: throttle horario (marca en
@@ -467,6 +581,7 @@ export async function maybeRunPublishHealthCheck(
   tenant: Tenant,
   nowMs: number,
   unblock?: (health: PublishHealth) => Promise<void>,
+  opts: { env?: Env; fetchFn?: typeof fetch } = {},
 ): Promise<PublishHealthRunResult> {
   try {
     const settings = await getSettings(db, tenant).catch(() => ({} as Record<string, unknown>));
@@ -474,16 +589,25 @@ export async function maybeRunPublishHealthCheck(
       ? (settings[PUBLISH_HEALTH_LAST_KEY] as number)
       : 0;
     if (last > 0 && nowMs - last < PUBLISH_HEALTH_INTERVAL_MS) {
-      return { ran: false, health: null, unblockAttempted: false };
+      return { ran: false, health: null, unblockAttempted: false, visibility: null, telegram: null };
     }
     // La marca va ANTES de trabajar: si algo falla a mitad, el
     // próximo intento es en una hora, no en el siguiente ciclo de
     // 5 min gastando D1 en bucle.
     await saveSettings(db, tenant, { ...settings, [PUBLISH_HEALTH_LAST_KEY]: nowMs }).catch(() => {});
 
+    // Visibilidad pública ANTES de contar: lo posted no visible
+    // deja de contar y el destrabado re-encola reemplazo si hay
+    // colchón (material + huecos hoy).
+    const visibility = await checkPostedVisibility(db, tenant, nowMs, opts.fetchFn).catch(
+      () => ({ checked: 0, invisible: [], unknown: 0 }) as VisibilityRunResult,
+    );
     let health = await computePublishHealth(db, tenant, nowMs);
     let unblockAttempted = false;
-    if (health.alerts.length > 0 && unblock) {
+    const dayBelowTarget = health.day_data_ok && health.channels.some(
+      (c) => c.day.projection.projectedClose < c.day.projection.target && c.total.publishable_queue > 0,
+    );
+    if ((health.alerts.length > 0 || visibility.invisible.length > 0 || dayBelowTarget) && unblock) {
       unblockAttempted = true;
       await unblock(health).catch(() => {});
       // Recalcular tras el intento: la alerta que queda registrada
@@ -501,8 +625,18 @@ export async function maybeRunPublishHealthCheck(
         tenant,
       ).catch(() => {});
     }
-    return { ran: true, health, unblockAttempted };
+    // Alerta Telegram inmediata SOLO si un canal proyecta
+    // cerrar bajo su objetivo tras el destrabado (dedupe 6 h;
+    // sin token/chat degrada a evento+log). Sin env no se
+    // intenta (tests/llamadas internas sin contexto Telegram).
+    let telegram: MixNotifyResult | null = null;
+    if (opts.env) {
+      telegram = await maybeAlertProjectedBelowSix(
+        opts.env, tenant, mixAlertChannels(health), nowMs, opts.fetchFn,
+      ).catch(() => null);
+    }
+    return { ran: true, health, unblockAttempted, visibility, telegram };
   } catch {
-    return { ran: false, health: null, unblockAttempted: false };
+    return { ran: false, health: null, unblockAttempted: false, visibility: null, telegram: null };
   }
 }

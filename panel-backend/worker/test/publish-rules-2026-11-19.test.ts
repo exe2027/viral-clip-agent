@@ -58,43 +58,42 @@ function gateCtx(over: Partial<GateContext> = {}): GateContext {
 }
 
 describe("topes por plataforma (reglas 2026-11-19)", () => {
-  test("defaults: TikTok 5/5, Instagram 5/5, YouTube 5/5, Facebook 5/5 (CUOTAS 2026-11-30 13:18: 3–5 por plataforma/cuenta)", () => {
+  test("defaults: 6/6 en todas (regla 2026-12-09: 6/día por canal)", () => {
     const s = effectiveSettings({});
-    expect(s.youtube_plan).toBe(5);
-    expect(s.youtube_max).toBe(5);
-    expect(s.tiktok_plan).toBe(5);
-    expect(s.tiktok_max).toBe(5);
-    expect(s.instagram_plan).toBe(5);
-    expect(s.instagram_max).toBe(5);
-    expect(s.facebook_plan).toBe(5);
-    expect(s.facebook_max).toBe(5);
+    expect(s.youtube_plan).toBe(6);
+    expect(s.youtube_max).toBe(6);
+    expect(s.tiktok_plan).toBe(6);
+    expect(s.tiktok_max).toBe(6);
+    expect(s.instagram_plan).toBe(6);
+    expect(s.instagram_max).toBe(6);
+    expect(s.facebook_plan).toBe(6);
+    expect(s.facebook_max).toBe(6);
     expect(s.spacing_hours).toBe(3);
     expect(s.youtube_spacing_hours).toBe(2); // orden 2026-11-23: YouTube 5/día con 2 h
     expect(s.min_spacing_minutes).toBe(5);
     expect(s.cross_platform_spacing_minutes).toBe(15);
-    expect(s.rolling_24h_max).toBe(5);
-    expect(s.rolling_24h_max_youtube).toBe(5); // CUOTAS 2026-11-30 13:18: YouTube 6→5
-    expect(s.new_account_daily).toBe(3); // orden 2026-11-21: mínimo 3 por plataforma
-    expect(s.new_account_daily_youtube).toBe(5); // CUOTAS 2026-11-30 13:18: YouTube 6→5
+    expect(s.rolling_24h_max).toBe(6);
+    expect(s.rolling_24h_max_youtube).toBe(6);
+    expect(s.new_account_daily).toBe(6);
+    expect(s.new_account_daily_youtube).toBe(6);
   });
-  test("legacy resto_* alimenta a las 3 solo si no hay valor por plataforma", () => {
+  test("legacy resto_* ya no baja la regla fija 6/día", () => {
     const s = effectiveSettings({ resto_plan: 1, resto_max: 1 });
-    expect(s.tiktok_plan).toBe(1);
-    expect(s.instagram_plan).toBe(1);
-    expect(s.facebook_plan).toBe(1);
-    expect(s.tiktok_max).toBe(1);
-    // YouTube no lo toca el resto_*.
-    expect(s.youtube_plan).toBe(5);
-    expect(s.youtube_max).toBe(5);
+    expect(s.tiktok_plan).toBe(6);
+    expect(s.instagram_plan).toBe(6);
+    expect(s.facebook_plan).toBe(6);
+    expect(s.tiktok_max).toBe(6);
+    expect(s.youtube_plan).toBe(6);
+    expect(s.youtube_max).toBe(6);
     const s2 = effectiveSettings({ resto_plan: 1, resto_max: 1, tiktok_plan: 2, tiktok_max: 3 });
-    expect(s2.tiktok_plan).toBe(2);
-    expect(s2.tiktok_max).toBe(3);
-    expect(s2.instagram_plan).toBe(1);
+    expect(s2.tiktok_plan).toBe(6);
+    expect(s2.tiktok_max).toBe(6);
+    expect(s2.instagram_plan).toBe(6);
   });
-  test("legacy daily_limit_* sigue valiendo si no hay ni por-plataforma ni resto_*", () => {
+  test("legacy daily_limit_* ya no baja la regla fija 6/día", () => {
     const s = effectiveSettings({ daily_limit_tiktok: 1 });
-    expect(s.tiktok_max).toBe(1);
-    expect(s.tiktok_plan).toBe(1);
+    expect(s.tiktok_max).toBe(6);
+    expect(s.tiktok_plan).toBe(6);
   });
   test("validateSettingsInput acepta las claves nuevas y rechaza rangos", () => {
     expect(validateSettingsInput({ tiktok_plan: 2, tiktok_max: 3, youtube_spacing_hours: 4, rolling_24h_max: 3 })).toBeNull();
@@ -108,52 +107,52 @@ describe("calentamiento nuevo (<14 días o <20 publicaciones)", () => {
   const eff = effectiveSettings({}) as EffectiveSettings;
   const now = Date.now();
   const day = 86_400_000;
-  test("cuenta sin publicaciones: semana 1, 3/día resto, 5/día YouTube", () => {
+  test("cuenta sin publicaciones: semana 1, 6/día en todas", () => {
     const yt = computeMaturity({ first_published_at: null, published_count: 0, strikes: 0 }, "youtube", eff, now);
     expect(yt.status).toBe("nueva");
     expect(yt.stage).toBe("semana1");
-    expect(yt.effective_daily_limit).toBe(5);
-    expect(yt.effective_daily_plan).toBe(5);
+    expect(yt.effective_daily_limit).toBe(6);
+    expect(yt.effective_daily_plan).toBe(6);
     const tt = computeMaturity({ first_published_at: null, published_count: 0, strikes: 0 }, "tiktok", eff, now);
     expect(tt.stage).toBe("semana1");
-    expect(tt.effective_daily_limit).toBe(3);
+    expect(tt.effective_daily_limit).toBe(6);
   });
-  test("8 días: semana 2, sigue 3/día", () => {
+  test("8 días: semana 2, sigue 6/día", () => {
     const m = computeMaturity({ first_published_at: now - 8 * day, published_count: 8, strikes: 0 }, "tiktok", eff, now);
     expect(m.stage).toBe("semana2");
     expect(m.status).toBe("nueva");
-    expect(m.effective_daily_limit).toBe(3);
+    expect(m.effective_daily_limit).toBe(6);
   });
-  test("20 días pero solo 5 publicaciones: semana 3, plan normal (5/día TikTok) sin acceso al máx", () => {
+  test("20 días pero solo 5 publicaciones: semana 3, plan normal (6/día TikTok) sin acceso al máx", () => {
     const m = computeMaturity({ first_published_at: now - 20 * day, published_count: 5, strikes: 0 }, "tiktok", eff, now);
     expect(m.stage).toBe("semana3");
     expect(m.status).toBe("nueva");
-    expect(m.effective_daily_plan).toBe(5);
-    expect(m.effective_daily_limit).toBe(5);
+    expect(m.effective_daily_plan).toBe(6);
+    expect(m.effective_daily_limit).toBe(6);
     expect(m.warmup_remaining_pubs).toBe(15);
   });
-  test("14 días + 20 publicaciones: establecida, TikTok 5/día máx 5", () => {
+  test("14 días + 20 publicaciones: establecida, TikTok 6/día máx 6", () => {
     const m = computeMaturity({ first_published_at: now - 14 * day, published_count: 20, strikes: 0 }, "tiktok", eff, now);
     expect(m.stage).toBe("establecida");
     expect(m.status).toBe("establecida");
-    expect(m.effective_daily_plan).toBe(5);
-    expect(m.effective_daily_limit).toBe(5);
+    expect(m.effective_daily_plan).toBe(6);
+    expect(m.effective_daily_limit).toBe(6);
   });
-  test("14 días + 20 publicaciones en YouTube: establecida, plan 5 máx 5", () => {
+  test("14 días + 20 publicaciones en YouTube: establecida, plan 6 máx 6", () => {
     const m = computeMaturity({ first_published_at: now - 14 * day, published_count: 20, strikes: 0 }, "youtube", eff, now);
     expect(m.status).toBe("establecida");
-    expect(m.effective_daily_plan).toBe(5);
-    expect(m.effective_daily_limit).toBe(5);
+    expect(m.effective_daily_plan).toBe(6);
+    expect(m.effective_daily_limit).toBe(6);
   });
   test("13 días + 20 publicaciones: sigue nueva (tiene que ser 14 días)", () => {
     const m = computeMaturity({ first_published_at: now - 13 * day, published_count: 20, strikes: 0 }, "tiktok", eff, now);
     expect(m.status).toBe("nueva");
     expect(m.stage).toBe("semana2");
   });
-  test("con strike vuelve a 3/día aunque cumpla edad y conteo", () => {
+  test("con strike sigue en 6/día (regla fija) aunque cumpla edad y conteo", () => {
     const m = computeMaturity({ first_published_at: now - 60 * day, published_count: 50, strikes: 1 }, "tiktok", eff, now);
     expect(m.status).toBe("nueva");
-    expect(m.effective_daily_limit).toBe(3);
+    expect(m.effective_daily_limit).toBe(6);
     expect(warmupStage(60, 50, 1)).not.toBe("establecida");
   });
 });
@@ -200,19 +199,19 @@ describe("sin franjas (SPEC quitar-franjas v2, 2026-11-26: revoca las franjas 20
   });
 });
 
-describe("azar 90–180 min entre publicaciones (SPEC quitar-franjas v2, 2026-11-26)", () => {
-  test("randomPublishDelayMs: límites con rng inyectado (0 → 90 min, 1 → 180 min, 0,5 → 135 min)", () => {
+describe("azar 90–120 min entre publicaciones (SPEC quitar-franjas v2, 2026-11-26)", () => {
+  test("randomPublishDelayMs: límites con rng inyectado (0 → 90 min, 1 → 120 min, 0,5 → 105 min)", () => {
     expect(randomPublishDelayMs(() => 0)).toBe(90 * 60_000);
-    expect(randomPublishDelayMs(() => 1)).toBe(180 * 60_000);
-    expect(randomPublishDelayMs(() => 0.5)).toBe(135 * 60_000);
+    expect(randomPublishDelayMs(() => 1)).toBe(120 * 60_000);
+    expect(randomPublishDelayMs(() => 0.5)).toBe(105 * 60_000);
     expect(MIN_PUBLISH_SPACING_MINUTES).toBe(90);
-    expect(MAX_PUBLISH_SPACING_MINUTES).toBe(180);
+    expect(MAX_PUBLISH_SPACING_MINUTES).toBe(120);
   });
-  test("randomPublishDelayMs: sin rng usa Math.random y cae en [90, 180] min (100 sorteos)", () => {
+  test("randomPublishDelayMs: sin rng usa Math.random y cae en [90, 120] min (100 sorteos)", () => {
     for (let i = 0; i < 100; i++) {
       const d = randomPublishDelayMs();
       expect(d).toBeGreaterThanOrEqual(90 * 60_000);
-      expect(d).toBeLessThanOrEqual(180 * 60_000);
+      expect(d).toBeLessThanOrEqual(120 * 60_000);
     }
   });
   test("5 YouTube al día caben en 24 h incluso con azar máximo: 4 huecos × 180 min = 12 h ≤ 24 h", () => {
@@ -260,8 +259,8 @@ describe("día libre determinista", () => {
 });
 
 describe("frenos duros: ni la manual los salta", () => {
-  test("rolling 24 h (5) frena incluso a mano", () => {
-    expect(publishGate("tiktok", gateCtx({ publishedLast24h: 5, manual: true }))).toContain("rolling 24 h");
+  test("rolling 24 h (6) frena incluso a mano", () => {
+    expect(publishGate("tiktok", gateCtx({ publishedLast24h: 6, manual: true }))).toContain("rolling 24 h");
     expect(publishGate("tiktok", gateCtx({ publishedLast24h: 4, manual: true }))).toBeNull();
   });
   test("pausa por spam frena incluso a mano", () => {

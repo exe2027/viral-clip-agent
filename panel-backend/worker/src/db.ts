@@ -1114,7 +1114,7 @@ export function extractBaseSettings(raw: Record<string, unknown>): Record<string
 export const SPAM_PAUSE_HOURS = 48;
 /** Tope duro rolling: nunca más de 5 por cuenta en 24 h móviles
  *  (CUOTAS 2026-11-30 13:18: 3–5 por plataforma/cuenta). */
-export const ROLLING_24H_MAX_DEFAULT = 5;
+export const ROLLING_24H_MAX_DEFAULT = 6;
 
 
 
@@ -1142,7 +1142,7 @@ export function santiagoDayKeyMs(ms: number): string {
 /** Mínimo entre dos publicaciones de la misma cuenta+plataforma. */
 export const MIN_PUBLISH_SPACING_MINUTES = 90;
 /** Máximo entre dos publicaciones de la misma cuenta+plataforma. */
-export const MAX_PUBLISH_SPACING_MINUTES = 180;
+export const MAX_PUBLISH_SPACING_MINUTES = 120;
 export const MIN_PUBLISH_SPACING_MS = MIN_PUBLISH_SPACING_MINUTES * 60 * 1000;
 export const MAX_PUBLISH_SPACING_MS = MAX_PUBLISH_SPACING_MINUTES * 60 * 1000;
 
@@ -1623,7 +1623,7 @@ export async function listQueueClips(db: D1Database, tenant: Tenant): Promise<Cl
   // tumba la Cola.
   let boost = new Map<number, number>();
   try {
-    boost = boostBonusByClip(await listClipStats(db, tenant));
+    boost = boostBonusByClip(await listClipStats(db, tenant, Date.now() - 7 * 86400_000));
   } catch {
     boost = new Map();
   }
@@ -2050,6 +2050,36 @@ export interface PublishedLast24h {
   oldestAtMs: number | null;
 }
 
+/** Visibilidad pública post-publicación (2026-12-11): un job
+ *  `posted` con `deleted_at` (0031, vídeo borrado/privado/no
+ *  visible en la plataforma) NO cuenta para cuota, piso ni
+ *  mezcla. Las consultas de conteo llevan `AND deleted_at IS
+ *  NULL`; en bases viejas sin la columna (fixtures de test) se
+ *  reintenta sin el filtro en vez de devolver 0 en silencio. */
+export async function firstVisiblePosted<T>(
+  db: D1Database,
+  sql: string,
+  params: unknown[],
+): Promise<T | null> {
+  try {
+    return await db.prepare(sql).bind(...params).first<T>();
+  } catch {
+    return db.prepare(sql.replaceAll(" AND deleted_at IS NULL", "")).bind(...params).first<T>();
+  }
+}
+
+export async function allVisiblePosted<T>(
+  db: D1Database,
+  sql: string,
+  params: unknown[],
+): Promise<{ results: T[] }> {
+  try {
+    return await db.prepare(sql).bind(...params).all<T>();
+  } catch {
+    return db.prepare(sql.replaceAll(" AND deleted_at IS NULL", "")).bind(...params).all<T>();
+  }
+}
+
 export async function countPublishedLast24h(
   db: D1Database,
   tenant: Tenant,
@@ -2058,16 +2088,18 @@ export async function countPublishedLast24h(
   kind: string,
   asOfMs: number = Date.now(),
 ): Promise<PublishedLast24h> {
-  const row = await db
-    .prepare(
-      "SELECT COUNT(*) AS n, MIN(updated_at) AS oldest_at FROM jobs " +
-        "WHERE tenant_id = ? AND platform = ? AND language = ? AND kind = ? " +
-        "AND state = 'posted' AND updated_at > ? AND updated_at <= ?",
-    )
-    .bind(tenant, platform, language, kind,
-      asOfMs - 24 * 3600 * 1000, asOfMs)
-    .first<{ n: number; oldest_at: number | null }>()
-    .catch(() => null);
+  const kindSql = kind === "all"
+    ? "kind IN ('publish','publish_sabias_que')"
+    : "kind = ?";
+  const row = await firstVisiblePosted<{ n: number; oldest_at: number | null }>(
+    db,
+    "SELECT COUNT(*) AS n, MIN(updated_at) AS oldest_at FROM jobs " +
+      `WHERE tenant_id = ? AND platform = ? AND language = ? AND ${kindSql} ` +
+      "AND state = 'posted' AND deleted_at IS NULL AND updated_at > ? AND updated_at <= ?",
+    kind === "all"
+      ? [tenant, platform, language, asOfMs - 24 * 3600 * 1000, asOfMs]
+      : [tenant, platform, language, kind, asOfMs - 24 * 3600 * 1000, asOfMs],
+  ).catch(() => null);
   return { count: row?.n ?? 0, oldestAtMs: row?.oldest_at ?? null };
 }
 
@@ -3836,7 +3868,7 @@ export interface NewClipStat {
   recorded_at: number;
 }
 
-export async function listClipStats(db: D1Database, tenant: Tenant): Promise<ClipStatRow[]> {
+export async function listClipStats(db: D1Database, tenant: Tenant, sinceMs?: number): Promise<ClipStatRow[]> {
   // 0047 (2026-12-01, cuota D1): antes leía TODA la tabla del
   // tenant sin límite, 2 veces por ciclo. Máx. 500 filas recientes:
   // el boost de Cola solo usa los últimos 7 días, la frescura de
@@ -3845,10 +3877,18 @@ export async function listClipStats(db: D1Database, tenant: Tenant): Promise<Cli
   // vivos. El ORDER BY se apoya en idx_clip_stats_tenant_recorded
   // (migración 0047); sin ese índice el LIMIT no evitaría el
   // escaneo.
-  const res = await db
-    .prepare("SELECT * FROM clip_stats WHERE tenant_id = ? ORDER BY recorded_at DESC, id DESC LIMIT 500")
-    .bind(tenant)
-    .all<ClipStatRow>();
+  // 0048 (2026-12-10, cuota D1): el boost pasa sinceMs = ahora-7d
+  // (boostBonusByClip descarta lo más viejo igual), así la lectura
+  // por ciclo no trae mediciones que se van a tirar.
+  const res = sinceMs === undefined
+    ? await db
+        .prepare("SELECT * FROM clip_stats WHERE tenant_id = ? ORDER BY recorded_at DESC, id DESC LIMIT 500")
+        .bind(tenant)
+        .all<ClipStatRow>()
+    : await db
+        .prepare("SELECT * FROM clip_stats WHERE tenant_id = ? AND recorded_at > ? ORDER BY recorded_at DESC, id DESC LIMIT 500")
+        .bind(tenant, sinceMs)
+        .all<ClipStatRow>();
   return res.results;
 }
 

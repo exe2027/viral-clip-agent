@@ -1,8 +1,8 @@
 # limits.yaml — CUOTAS VIGENTES 2026-12-04 (decisión 2026-11-30).
 #
-# 3–5 vídeos/día por plataforma y cuenta: piso 3 (plan_per_day),
-# tope 5 (max_per_day y rolling_24h_max) en 24 h móviles, por
-# plataforma × idioma × cola en el panel. Espaciado 90–180 min
+# 6 vídeos/día por red social/canal: piso=tope=6 (plan=max=
+# rolling_24h_max) en 24 h móviles, total clips+«sabías que» por
+# plataforma × idioma en el panel. Espaciado 90–120 min
 # (configurado 2 h; YouTube 3 h), sin franjas horarias fijas:
 # time_slots queda solo como referencia histórica de planificación
 # y NO es puerta de publicación. Días activos: 7/semana.
@@ -18,8 +18,8 @@
 # (revisado 2026-11-17; historial: 4 dic 2025 baja a ~100 u.,
 # 1 jun 2026 bucket propio, 2 nov 2026 1 unidad por llamada).
 youtube_shorts:
-  plan_per_day: 3
-  max_per_day: 5
+  plan_per_day: 6
+  max_per_day: 6
   days_per_week_min: 7
   days_per_week_max: 7
   quota_upload_cost_units: 1
@@ -42,8 +42,8 @@ youtube_shorts:
 # por debajo. zernio_* son los topes DE LA PLATAFORMA (no se
 # superan nunca); plan/max son los topes del proyecto.
 tiktok:
-  plan_per_day: 3
-  max_per_day: 5
+  plan_per_day: 6
+  max_per_day: 6
   days_per_week_min: 7
   days_per_week_max: 7
   zernio_per_day: 15
@@ -58,8 +58,8 @@ tiktok:
 # 2026-11-17; las guías citan 50 Reels/día por cuenta (sin verificar
 # en la fuente oficial). Piso 3/día = margen grande sobre ese valor.
 instagram_reels:
-  plan_per_day: 3
-  max_per_day: 5
+  plan_per_day: 6
+  max_per_day: 6
   days_per_week_min: 7
   days_per_week_max: 7
   platform_daily_limit_claimed: 50
@@ -70,8 +70,8 @@ instagram_reels:
 # Facebook Reels (Meta): las guías citan 30 Reels/día por Página
 # (sin verificar en la fuente oficial). Piso 3/día = margen grande.
 facebook_reels:
-  plan_per_day: 3
-  max_per_day: 5
+  plan_per_day: 6
+  max_per_day: 6
   days_per_week_min: 7
   days_per_week_max: 7
   platform_daily_limit_claimed: 30
@@ -80,12 +80,12 @@ facebook_reels:
   note: "TODO: la doc oficial de Meta devolvió 403 al verificarla 2026-11-17; el flujo en 3 fases (start -> rupload.facebook.com -> finish) está corroborado por varias guías que citan esa doc. Requisitos del video (MP4 9:16, 3-90 s) y límite de 30 Reels/día por Página según esas guías, sin verificar en la fuente oficial. plan/max son topes internos del proyecto."
 
 # Frenos internos del proyecto (no son límites de plataforma).
-min_spacing_hours: 2
-youtube_spacing_hours: 3
+min_spacing_hours: 1.5
+youtube_spacing_hours: 1.5
 min_spacing_minutes: 5
 cross_platform_min_minutes: 15
 cross_platform_ideal_hours_min: 12
-rolling_24h_max: 5
+rolling_24h_max: 6
 rest_day_per_week: 0
 slot_jitter_minutes: 10
 # Franjas de publicación (hora Chile, America/Santiago).
@@ -110,9 +110,9 @@ hashtag_max:
 warmup:
   new_if_days: 14
   new_if_publishes: 20
-  week1_max_per_day: 1
-  week2_max_per_day: 1
-new_account_daily: 1
+  week1_max_per_day: 6
+  week2_max_per_day: 6
+new_account_daily: 6
 # Reintentos (regla 8): temporal (red, 429) 5, 15, 45 min, máx 3.
 # Spam/límite: detener la cuenta, pausa 48 h, reprogramar al día
 # siguiente, sin reintento el mismo día.

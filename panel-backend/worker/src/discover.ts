@@ -8,7 +8,7 @@
 //
 // CADENCIA: el cron del Worker despierta cada 5 min (wrangler.toml)
 // y scheduled() llama a maybeRunSabiasQueDiscovery, que solo corre
-// si toca por su throttle propio (por defecto cada 3 h, configurable
+// si toca por su throttle propio (cada 6 h, 2026-12-11 cuota D1, configurable
 // en settings `sabias_que_discovery_interval_h`) y si el descubridor
 // está activado (`sabias_que_discovery_enabled`, por defecto ON
 // desde 2026-12-06: la búsqueda pública de YouTube no necesita
@@ -43,11 +43,14 @@ import {
   type SabiasQueTipo,
 } from "./db";
 
-/** Intervalo entre pasadas del descubridor (horas). Default 3 h:
- *  "cada pocas horas". 1 h es el mínimo sensato con la cuota de
- *  la YouTube Data API (100 búsquedas/día en el plan gratuito). */
-export const DISCOVERY_DEFAULT_INTERVAL_H = 3;
-export const DISCOVERY_MIN_INTERVAL_H = 1;
+/** Intervalo entre pasadas del descubridor (horas). Default y
+ *  mínimo 6 h (2026-12-11, cuota D1 gratis; antes default 3 h /
+ *  mínimo 1 h): los candidatos entran en borrador y necesitan
+ *  guion+verificación humana, así que descubrir más seguido no
+ *  adelanta ningún «sabías que» publicable. El mínimo manda
+ *  también sobre un interval_h guardado menor. */
+export const DISCOVERY_DEFAULT_INTERVAL_H = 6;
+export const DISCOVERY_MIN_INTERVAL_H = 6;
 export const DISCOVERY_MAX_PER_RUN = 10;
 
 export interface DiscoveryHit {
@@ -339,7 +342,7 @@ export function discoveryProviders(env: Env): DiscoveryProvider[] {
 // ---------------------------------------------------------------------------
 // Estado en settings (sin migración): sabias_que_discovery_enabled
 // (bool, default true; solo false/0 explícito lo apaga), sabias_que_discovery_interval_h (int,
-// default 3), sabias_que_discovery_last_run (ms epoch).
+// default/mínimo 6), sabias_que_discovery_last_run (ms epoch).
 // ---------------------------------------------------------------------------
 export interface DiscoverySettings {
   enabled: boolean;

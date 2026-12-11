@@ -152,14 +152,14 @@ def test_warmup_daily_cap():
 def test_resolve_rules_from_d1():
     rules = resolve_rules(LIVE_SETTINGS)
     assert rules["sebastian"]["youtube"] == {
-        "plan": 6, "max": 6, "spacing_h": 3, "new_daily": 6}
+        "plan": 6, "max": 6, "spacing_h": 1, "new_daily": 6}
     assert rules["sebastian"]["tiktok"]["plan"] == 2
     assert rules["sebastian"]["tiktok"]["max"] == 3
     assert rules["sebastian"]["tiktok"]["spacing_h"] == 2
     assert rules["sebastian"]["tiktok"]["new_daily"] == 1
     assert rules["sebastian"]["instagram"]["max"] == 3
     assert rules["sebastian"]["facebook"]["max"] == 3
-    assert rules["sebastian"]["rolling_max"] == 5
+    assert rules["sebastian"]["rolling_max"] == 6
     assert rules["sebastian"]["from_d1"] is True
     assert rules["kaez"]["youtube"]["max"] == 6
 
@@ -167,11 +167,11 @@ def test_resolve_rules_from_d1():
 def test_resolve_rules_fallback_limits():
     rules = resolve_rules([])
     assert rules["sebastian"]["from_d1"] is False
-    # limits.yaml vigente: piso 3 / techo 5 por plataforma.
-    assert rules["sebastian"]["youtube"]["plan"] == 3
-    assert rules["sebastian"]["youtube"]["max"] == 5
-    assert rules["sebastian"]["tiktok"]["plan"] == 3
-    assert rules["sebastian"]["tiktok"]["max"] == 5
+    # limits.yaml vigente: piso=tope 6 por plataforma (2026-12-09).
+    assert rules["sebastian"]["youtube"]["plan"] == 6
+    assert rules["sebastian"]["youtube"]["max"] == 6
+    assert rules["sebastian"]["tiktok"]["plan"] == 6
+    assert rules["sebastian"]["tiktok"]["max"] == 6
 
 
 # --- Republicaciones -------------------------------------------------------
@@ -269,9 +269,9 @@ def test_gate_hold_spacing():
     job = {"tenant_id": "sebastian", "api_account_id": 2,
            "platform": "youtube_shorts", "clip_id": 99}
     assert gate_hold(job, ctx) is None
-    # Si hubiera publicado hace 1 h, el espaciamiento frena.
+    # Si hubiera publicado hace 30 min, el espaciamiento frena.
     ctx.accounts[("sebastian", 2)].last_published_at_ms = \
-        now_ms - 60 * MIN
+        now_ms - 30 * MIN
     reason, when = gate_hold(job, ctx)
     assert reason == "espaciamiento"
     assert "a las" in when

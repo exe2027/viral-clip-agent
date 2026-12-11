@@ -10,7 +10,7 @@
 #   R2     clips-avc        (keys clips/<tenant>/<clip_id>/...)
 #   Worker avc              (este archivo; avc.<cuenta>.workers.dev)
 #   Pages  avc              (el front; https://avc.pages.dev)
-#   Cron   cada 5 min (un ciclo por tenant)
+#   Cron   cada 10 min (un ciclo por tenant)
 #
 # SIN secretos aquí: los secretos van con `wrangler secret put`
 # (ver DEPLOY-avc.md). Los IDs de D1 se rellenan tras crearlos.
@@ -22,19 +22,21 @@ main = "worker/src/index.ts"
 compatibility_date = "2026-11-17"
 workers_dev = true
 
-# Cron del Worker: CADA 5 MIN, TODO EL DÍA (SPEC quitar-franjas
-# v2, opción A, 2026-11-26, orden del usuario: sin franjas,
-# aleatorio 1:30–3 h, todo publicado en 24 h). Una sola expresión
-# (antes 4: */5 15-18, */5 21-23,0-4, 0 12,13 y 0 6,7 UTC). El
-# ciclo no tiene puerta horaria (cycle-gate.ts): en cada despertar
-# procesa los jobs vencidos; las funciones horarias/diarias
-# (resumen 09:00, prune 03:00, monitor horario, informe 20:50)
-# se auto-gobiernan por la hora y el dedupe por día, así que
-# siguen corriendo a su hora con el cron cada 5 min. Avanza la
-# cola SOLO si el tenant inició su Worker (botón Iniciar).
-# Un tenant parado no frena al otro.
+# Cron del Worker: CADA 10 MIN, TODO EL DÍA (2026-12-11, cuota
+# D1 gratis; antes cada 5). Justificación: el espaciamiento
+# entre publicaciones es un MÍNIMO de 90–120 min, así que un job
+# vencido ejecutado ≤10 min tarde nunca viola el espaciamiento
+# (el siguiente hueco se calcula desde la publicación real);
+# 6 publicaciones caben en 5 huecos × 120 min = 10 h, muy por
+# debajo del día calendario, incluso con +10 min de retraso por
+# publicación. Las funciones horarias/diarias (resumen 09:00,
+# prune 03:00, monitor en el minuto 0, informe 20:50, informe
+# de cierre 23:40) caen en minutos múltiplos de 10 y se
+# auto-gobiernan por hora+dedupe. Mitad de despertares = mitad
+# de lecturas de puerta (cycle-gate) al día. Avanza la cola
+# SOLO si el tenant inició su Worker (botón Iniciar).
 [triggers]
-crons = ["*/5 * * * *"]
+crons = ["*/10 * * * *"]
 
 [[d1_databases]]
 binding = "DB"

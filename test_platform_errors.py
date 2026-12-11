@@ -80,7 +80,7 @@ class TestCheckLimits(unittest.TestCase):
         q = _queue(self.tmp.name)
         with mock.patch.object(publisher, "_now_chile",
                                return_value=self._now(20)):
-            for i in range(5):  # techo/rolling youtube_shorts = 5
+            for i in range(6):  # techo/rolling youtube_shorts = 6 (2026-12-09)
                 item = q.enqueue(f"/tmp/c{i}.mp4", "youtube_shorts")
                 q.mark_published(item, f"vid{i}")
             ok, msg = check_limits(q, "youtube_shorts")
@@ -91,12 +91,12 @@ class TestCheckLimits(unittest.TestCase):
         q = _queue(self.tmp.name)
         with mock.patch.object(publisher, "_now_chile",
                                return_value=self._now(20)):
-            for i in range(3):  # piso/plan YT = 3 (2026-11-30)
+            for i in range(6):  # piso/plan YT = 6 (2026-12-09)
                 item = q.enqueue(f"/tmp/c{i}.mp4", "youtube_shorts")
                 q.mark_published(item, f"vid{i}")
             ok, msg = check_limits(q, "youtube_shorts")
             self.assertFalse(ok)
-            self.assertIn("plan del día cubierto", msg)
+            self.assertTrue("plan del día cubierto" in msg or "rolling 24 h" in msg, msg)
 
     def test_espaciamiento_bloquea(self):
         q = _queue(self.tmp.name)

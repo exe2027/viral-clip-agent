@@ -643,7 +643,7 @@ describe("POST /api/clips/:id/publish — cruce de idiomas (0019)", () => {
 });
 
 describe("topes por plataforma+idioma (0019)", () => {
-  test("5 publicados hoy en YouTube EN no frenan el clip ES; la manual EN TAMBIÉN frena por tope (SIN AMONTONAR)", async () => {
+  test("6 publicados hoy en YouTube EN no frenan el clip ES; la manual EN TAMBIÉN frena por tope (SIN AMONTONAR)", async () => {
     const db = new FakeD1();
     seedEsAccounts(db);
     seedEnYoutube(db, ESTABLISHED_EN);
@@ -654,13 +654,13 @@ describe("topes por plataforma+idioma (0019)", () => {
     // el día REAL (hoy) y el conteo por posted_day del gate no veía
     // los seeds (fallo 2026-11-30: esperaba 400, recibía 200).
     const today = santiagoDayKey(new Date(SLOT_NOW_MS));
-    // Tope diario YT (5, cuotas 2026-11-30 13:18: 6→5) lleno en EN:
+    // Tope diario YT 6 (regla 2026-12-09) lleno en EN:
     // desde SIN AMONTONAR la manual EN TAMBIÉN frena por el tope
     // diario (antes pasaba con aviso); la ES no se entera del
     // tope EN y publica. updated_at hace >24 h para aislar el
-    // tope diario del rolling 24 h (5): el conteo diario usa
+    // tope diario del rolling 24 h (6): el conteo diario usa
     // posted_day, el rolling usa updated_at.
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 6; i++) {
       db.seed("jobs", {
         id: 10 + i, tenant_id: "sebastian", kind: "publish", clip_id: 900 + i, platform: "youtube_shorts",
         api_account_id: 4, state: "posted", language: "en", posted_day: today,

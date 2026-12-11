@@ -651,9 +651,7 @@ describe("encolar sabías que", () => {
       const db = new FakeD1();
       seedSettings(db);
       seedAllEsAccounts(db);
-      // CUOTAS 2026-11-30 13:18: el rolling es 5, no 3: hacen
-      // falta 5 publicados para llenarlo.
-      for (let i = 0; i < 5; i++) {
+      for (let i = 0; i < 6; i++) {
         db.seed("jobs", {
           id: 100 + i,
           tenant_id: TENANT,
@@ -672,8 +670,8 @@ describe("encolar sabías que", () => {
           attempts: 0,
           retryable: 1,
           next_run_at: null,
-          created_at: FROZEN_MS - 3600 * 1000,
-          updated_at: FROZEN_MS - 3600 * 1000,
+          created_at: FROZEN_MS - 2 * 3600 * 1000,
+          updated_at: FROZEN_MS - 2 * 3600 * 1000,
           manual: 1,
         });
       }
@@ -681,7 +679,7 @@ describe("encolar sabías que", () => {
       const r = await tryEnqueueSabiasQuePublish(env, TENANT, sabiasQueSeed());
       expect(r.jobs.map((j) => j.platform).sort()).toEqual(["facebook_reels", "instagram_reels", "youtube_shorts"]);
       expect(r.blocked).toHaveLength(1);
-      expect(r.blocked[0] ?? "").toContain("tiktok: tope rolling 24 h alcanzado: 5/5");
+      expect(r.blocked[0] ?? "").toContain("tiktok: tope rolling 24 h alcanzado: 6/6");
     });
   });
   test("SEO bajo el mínimo (seo_score 50 < 80) frena las 4 plataformas por el gate", async () => {
@@ -759,10 +757,11 @@ describe("descubridor", () => {
     expect(detectLanguage("El coche de GTA 6 vuela con este truco", "en")).toBe("es");
     expect(detectLanguage("GTA 6 flying car glitch", "en")).toBe("en");
   });
-  test("settings del descubridor: encendido por defecto, intervalo 3 h", () => {
-    expect(discoverySettingsFrom({})).toEqual({ enabled: true, intervalH: 3, lastRun: null });
+  test("settings del descubridor: encendido por defecto, intervalo 6 h (2026-12-11 cuota D1)", () => {
+    expect(discoverySettingsFrom({})).toEqual({ enabled: true, intervalH: 6, lastRun: null });
     expect(discoverySettingsFrom({ sabias_que_discovery_enabled: false }).enabled).toBe(false);
-    expect(discoverySettingsFrom({ sabias_que_discovery_enabled: true, sabias_que_discovery_interval_h: 1, sabias_que_discovery_last_run: 123 })).toEqual({ enabled: true, intervalH: 1, lastRun: 123 });
+    // 2026-12-11 cuota D1: mínimo 6 h manda sobre el valor guardado.
+    expect(discoverySettingsFrom({ sabias_que_discovery_enabled: true, sabias_que_discovery_interval_h: 1, sabias_que_discovery_last_run: 123 })).toEqual({ enabled: true, intervalH: 6, lastRun: 123 });
   });
   test("dedup por fuente_url: el mismo video no crea dos candidatos", async () => {
     const db = new FakeD1();
@@ -851,8 +850,8 @@ describe("separación de colas (regla 2026-11-30 11:43)", () => {
       attempts: 0,
       retryable: 1,
       next_run_at: null,
-      created_at: FROZEN_MS - 3600 * 1000,
-      updated_at: FROZEN_MS - 3600 * 1000,
+      created_at: FROZEN_MS - 2 * 3600 * 1000,
+      updated_at: FROZEN_MS - 2 * 3600 * 1000,
       manual: 1,
       run_token: null,
       slot_day: null,
@@ -901,7 +900,7 @@ describe("separación de colas (regla 2026-11-30 11:43)", () => {
       for (let i = 0; i < 3; i++) {
         seedPostedJob(db, {
           id: 100 + i, kind: "publish", clip_id: 900 + i, sabias_que_id: null,
-          posted_day: "2026-11-18", updated_at: FROZEN_MS - 3600 * 1000,
+          posted_day: "2026-11-18", updated_at: FROZEN_MS - 2 * 3600 * 1000,
           idempotency_key: `clip-roll-${i}`,
         });
       }
@@ -940,7 +939,7 @@ describe("separación de colas (regla 2026-11-30 11:43)", () => {
       for (let i = 0; i < 3; i++) {
         seedPostedJob(db, {
           id: 100 + i, kind: "publish", clip_id: 900 + i, sabias_que_id: null,
-          posted_day: FROZEN_DAY, updated_at: FROZEN_MS - 3600 * 1000,
+          posted_day: FROZEN_DAY, updated_at: FROZEN_MS - 2 * 3600 * 1000,
           idempotency_key: `clip-rec-${i}`,
         });
       }
@@ -965,7 +964,7 @@ describe("separación de colas (regla 2026-11-30 11:43)", () => {
       for (let i = 0; i < 3; i++) {
         seedPostedJob(db, {
           id: 100 + i, kind: "publish_sabias_que", clip_id: null, sabias_que_id: 900 + i,
-          posted_day: FROZEN_DAY, updated_at: FROZEN_MS - 3600 * 1000,
+          posted_day: FROZEN_DAY, updated_at: FROZEN_MS - 2 * 3600 * 1000,
           idempotency_key: `sq-rec-${i}`,
         });
       }
@@ -979,29 +978,29 @@ describe("separación de colas (regla 2026-11-30 11:43)", () => {
     });
   });
 
-  test("umbral rolling propio: sabias_que_rolling_24h_max=1 frena al segundo sabías que pero no a los clips", async () => {
+  test("total canal 6: 6 sabías que frenan el séptimo y también un clip", async () => {
     await withFrozenDate(FROZEN_ISO, async () => {
       const db = new FakeD1();
-      seedSettings(db, { sabias_que_rolling_24h_max: 1 });
+      seedSettings(db);
       seedAllEsAccounts(db);
-      seedPostedJob(db, {
-        id: 100, kind: "publish_sabias_que", clip_id: null, sabias_que_id: 900,
-        posted_day: FROZEN_DAY, updated_at: FROZEN_MS - 3600 * 1000,
-        idempotency_key: "sq-one",
+      for (let i = 0; i < 6; i++) seedPostedJob(db, {
+        id: 100 + i, kind: "publish_sabias_que", clip_id: null, sabias_que_id: 900 + i,
+        posted_day: FROZEN_DAY, updated_at: FROZEN_MS - 2 * 3600 * 1000,
+        idempotency_key: `sq-one-${i}`,
       });
       const env = makeEnv(db);
       const r = await tryEnqueueSabiasQuePublish(env, TENANT, sabiasQueSeed());
       expect(r.jobs.map((j) => j.platform).sort()).toEqual(["facebook_reels", "instagram_reels", "youtube_shorts"]);
       expect(r.blocked).toHaveLength(1);
-      expect(r.blocked[0] ?? "").toContain("tiktok: tope rolling 24 h alcanzado: 1/1");
-      // El mismo 1 publicado no frena a un clip (su tope sigue siendo 3).
+      expect(r.blocked[0] ?? "").toContain("tiktok: tope rolling 24 h alcanzado: 6/6");
+      // El total 6 también frena a un clip: no hay 6+6.
       clipSeed(db);
       const rec = await recheckPublishGate(env, {
         id: 50, kind: "publish", clip_id: 5, sabias_que_id: null,
         platform: "tiktok", api_account_id: 11, tenant_id: TENANT,
         language: "es", slot_day: null, manual: 1,
       });
-      expect(rec.reason).toBeNull();
+      expect(rec.reason).toContain("tope rolling 24 h alcanzado: 6/6");
     });
   });
 
@@ -1015,7 +1014,7 @@ describe("separación de colas (regla 2026-11-30 11:43)", () => {
     expect(items.map((i) => i.score)).toEqual([90, 10, null]);
   });
 
-  test("slots separados: agotar el cupo diario de clips no toca el cupo de sabías que", async () => {
+  test("slots total canal: 6 clips agotan el cupo y el séptimo sabías que frena", async () => {
     await withFrozenDate(FROZEN_ISO, async () => {
       const db = new FakeD1();
       seedSettings(db);
@@ -1028,14 +1027,13 @@ describe("separación de colas (regla 2026-11-30 11:43)", () => {
       expect((await reservePublishSlot(db, clipJob(3))).ok).toBe(true);
       expect((await reservePublishSlot(db, clipJob(4))).ok).toBe(true);
       expect((await reservePublishSlot(db, clipJob(5))).ok).toBe(true);
-      const sixth = await reservePublishSlot(db, clipJob(6));
-      expect(sixth.ok).toBe(false);
-      if (!sixth.ok) expect(sixth.reason).toContain("tope diario alcanzado: 5/5");
-      // El mismo cupo en la cola "sabías que" sigue libre.
+      expect((await reservePublishSlot(db, clipJob(6))).ok).toBe(true);
+      const seventh = await reservePublishSlot(db, clipJob(7));
+      expect(seventh.ok).toBe(false);
+      if (!seventh.ok) expect(seventh.reason).toContain("tope diario alcanzado: 6/6");
       const sqReserve = await reservePublishSlot(db, { id: 10, tenant_id: TENANT, platform: "tiktok", language: "es", kind: "publish_sabias_que" });
-      expect(sqReserve.ok).toBe(true);
-      expect(db.tables["sabias_que_publish_slots"]?.[0]?.reserved_count).toBe(1);
-      expect(db.tables["publish_slots"]?.[0]?.reserved_count).toBe(5);
+      expect(sqReserve.ok).toBe(false);
+      expect(db.tables["publish_slots"]?.[0]?.reserved_count).toBe(6);
     });
   });
 
@@ -1091,8 +1089,8 @@ describe("auto-publicación de sabías que (orden 2026-11-30 13:02)", () => {
       attempts: 0,
       retryable: 1,
       next_run_at: null,
-      created_at: FROZEN_MS - 3600 * 1000,
-      updated_at: FROZEN_MS - 3600 * 1000,
+      created_at: FROZEN_MS - 2 * 3600 * 1000,
+      updated_at: FROZEN_MS - 2 * 3600 * 1000,
       manual: 1,
       run_token: null,
       slot_day: null,
@@ -1289,7 +1287,7 @@ describe("auto-publicación de sabías que (orden 2026-11-30 13:02)", () => {
       for (let i = 0; i < 3; i++) {
         seedPostedJob(db, {
           id: 100 + i, kind: "publish", clip_id: 900 + i, sabias_que_id: null,
-          posted_day: FROZEN_DAY, updated_at: FROZEN_MS - 3600 * 1000,
+          posted_day: FROZEN_DAY, updated_at: FROZEN_MS - 2 * 3600 * 1000,
           idempotency_key: `clip-auto-${i}`,
         });
       }
@@ -1310,7 +1308,7 @@ describe("auto-publicación de sabías que (orden 2026-11-30 13:02)", () => {
       for (let i = 0; i < 3; i++) {
         seedPostedJob(db, {
           id: 100 + i, kind: "publish_sabias_que", clip_id: null, sabias_que_id: 900 + i,
-          posted_day: FROZEN_DAY, updated_at: FROZEN_MS - 3600 * 1000,
+          posted_day: FROZEN_DAY, updated_at: FROZEN_MS - 2 * 3600 * 1000,
           idempotency_key: `sq-auto-${i}`,
         });
       }
@@ -1333,7 +1331,7 @@ describe("auto-publicación de sabías que (orden 2026-11-30 13:02)", () => {
         seedPostedJob(db, {
           id: 100 + i, kind: "publish_sabias_que", clip_id: null, sabias_que_id: 900 + i,
           platform: "youtube_shorts", api_account_id: 10,
-          posted_day: FROZEN_DAY, updated_at: FROZEN_MS - 3600 * 1000,
+          posted_day: FROZEN_DAY, updated_at: FROZEN_MS - 2 * 3600 * 1000,
           idempotency_key: `sq-yt-${i}`,
         });
       }
@@ -1349,16 +1347,16 @@ describe("auto-publicación de sabías que (orden 2026-11-30 13:02)", () => {
     });
   });
 
-  test("tope diario 3/día en TikTok: con 3 sabías que publicados hoy no se auto-encola TikTok (las demás sí)", async () => {
+  test("tope diario 6/día en TikTok: con 6 sabías que publicados hoy no se auto-encola TikTok (las demás sí)", async () => {
     await withFrozenDate(FROZEN_ISO, async () => {
       const db = new FakeD1();
       seedSettings(db);
       seedAllEsAccounts(db);
-      for (let i = 0; i < 3; i++) {
+      for (let i = 0; i < 6; i++) {
         seedPostedJob(db, {
           id: 100 + i, kind: "publish_sabias_que", clip_id: null, sabias_que_id: 900 + i,
           platform: "tiktok", api_account_id: 11,
-          posted_day: FROZEN_DAY, updated_at: FROZEN_MS - 3600 * 1000,
+          posted_day: FROZEN_DAY, updated_at: FROZEN_MS - 2 * 3600 * 1000,
           idempotency_key: `sq-tt-${i}`,
         });
       }
@@ -1422,24 +1420,23 @@ describe("auto-publicación de sabías que (orden 2026-11-30 13:02)", () => {
   // diario por plataforma (5, CUOTAS 13:18), no se queda en el
   // piso (3); con cola vacía no inventa nada; con 5 ya publicados
   // en una plataforma, no encola más en ella.
-  test("volumen máximo: con 5 listos verificados, un ciclo llena cada plataforma hasta 5", async () => {
+  test("volumen máximo: con 6 listos verificados, un ciclo llena cada plataforma hasta 6", async () => {
     await withFrozenDate(FROZEN_ISO, async () => {
       const db = new FakeD1();
       seedSettings(db);
       seedAllEsAccounts(db);
-      for (let i = 1; i <= 5; i++) {
+      for (let i = 1; i <= 6; i++) {
         db.seed("sabias_que", sabiasQueSeed({ id: i, tema: `Tema ${i}`, video_r2_key: `sabias_que/sebastian/${i}/video.mp4` }));
       }
       const env = makeEnv(db);
       const r = await autoEnqueueSabiasQue(env, TENANT);
       expect(r.enabled).toBe(true);
-      expect(r.considered).toBe(5);
-      // 5 ítems × 4 plataformas ES = 20 jobs, 5 por plataforma.
-      expect(r.enqueued).toBe(20);
+      expect(r.considered).toBe(6);
+      expect(r.enqueued).toBe(24);
       const jobs = db.tables["jobs"] ?? [];
-      expect(jobs).toHaveLength(20);
+      expect(jobs).toHaveLength(24);
       for (const p of ["tiktok", "youtube_shorts", "instagram_reels", "facebook_reels"]) {
-        expect(jobs.filter((j) => j.platform === p)).toHaveLength(5);
+        expect(jobs.filter((j) => j.platform === p)).toHaveLength(6);
       }
     });
   });
@@ -1488,14 +1485,14 @@ describe("auto-publicación de sabías que (orden 2026-11-30 13:02)", () => {
     });
   });
 
-  test("volumen máximo: con 5 ya publicados en TikTok, no se encola más en TikTok (el resto sí)", async () => {
+  test("volumen máximo: con 6 ya publicados en TikTok, no se encola más en TikTok (el resto sí)", async () => {
     await withFrozenDate(FROZEN_ISO, async () => {
       const db = new FakeD1();
       seedSettings(db);
       seedAllEsAccounts(db);
       // 5 publicados hoy en TikTok, cola "sabías que": el rolling
       // propio (5) está lleno en esa plataforma.
-      for (let i = 0; i < 5; i++) {
+      for (let i = 0; i < 6; i++) {
         seedPostedJob(db, {
           id: 200 + i,
           kind: "publish_sabias_que",

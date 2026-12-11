@@ -74,7 +74,7 @@ token/password/secret/credential venga lo que venga de la API.
 El verificador vive en el proyecto (tarjeta en el panel
 https://avc-em9.pages.dev y endpoint autenticado
 `GET /api/publish-health` por tenant): publicados 24 h, último
-vídeo, piso 3/tope 5 por plataforma × idioma × cola, cola
+vídeo, piso=tope=6 total por plataforma × idioma, cola
 publicable y causa si está en cero; revisión horaria con
 auto-destrabe y alerta. Todavía no es un comando `avc`: para
 revisarlo por CLI se usan `avc counters` + `avc jobs` de todas las

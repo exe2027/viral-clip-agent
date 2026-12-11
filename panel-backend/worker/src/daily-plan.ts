@@ -19,6 +19,8 @@ import {
   capHashtags,
   clipLanguage,
   countPublishedLast24h,
+  allVisiblePosted,
+  firstVisiblePosted,
   DAILY_FLOOR_PER_PLATFORM,
   effectiveSettings,
   getSettings,
@@ -73,6 +75,12 @@ export interface DailyPlanAccountInput {
    *  epoch, null si no hay): el plan encadena desde ahí con
    *  azar(90–180 min) (SPEC quitar-franjas v2). */
   lastPublishedAtMs: number | null;
+  /** Mezcla 3+3 (2026-12-11): publicados visibles hoy por cola
+   *  y «sabías que» publicables. Sin dato (tests/legacy) el plan
+   *  no recorta clips: la valla real es el enqueue. */
+  clipsPublishedToday?: number;
+  sabiasPublishedToday?: number;
+  sabiasQuePublishable?: number;
 }
 
 export interface DailyPlanClipInput {
@@ -187,7 +195,21 @@ export function buildDailyPlan(input: DailyPlanInput): DailyPlan {
     const rollingMax = rollingMaxFor(acc.platform, eff);
     const byRolling = Math.max(0, rollingMax - acc.publishedLast24h);
     const rollingCapped = byRolling < byPlan;
-    const capacity = Math.min(byPlan, byRolling);
+    let capacity = Math.min(byPlan, byRolling);
+    // MEZCLA 3+3 (2026-12-11): el plan de CLIPS es su mitad (3)
+    // menos lo ya publicado de clips hoy, más el fallback si
+    // «sabías que» no puede completar su mitad con material
+    // honesto. Sin dato de mezcla, no se recorta (legacy/tests).
+    if (acc.sabiasQuePublishable !== undefined) {
+      const clipsPub = acc.clipsPublishedToday ?? 0;
+      const sabiasPub = acc.sabiasPublishedToday ?? 0;
+      const fallbackExtra = Math.max(0, 3 - (sabiasPub + acc.sabiasQuePublishable));
+      const clipsCapacity = Math.max(0, 3 - clipsPub) + fallbackExtra;
+      if (clipsCapacity < capacity) {
+        alertas.push(`Cuenta ${label}: mezcla 3+3 — plan de clips ${clipsCapacity} hoy (3 de clips + ${fallbackExtra} de fallback; «sabías que» ${sabiasPub} publicados + ${acc.sabiasQuePublishable} publicables).`);
+        capacity = clipsCapacity;
+      }
+    }
     if (capacity === 0) {
       if (acc.publishedToday > 0) {
         alertas.push(`Cuenta ${label}: plan del día cubierto (${acc.publishedToday}/${target}).`);
@@ -372,19 +394,29 @@ export async function buildDailyPlanForTenant(
       // (la fila Meta sirve a IG y FB; sin override su plan cae en
       // resto_plan=2). El piso del canal sale de esa madurez.
       const mat = maturityOut(acc, eff, nowMs, apiPlatform);
-      const publishedTodayRow = await db.prepare(
-        "SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND state = 'posted' AND posted_day = ?",
-      )
-        .bind(tenant, panel, acc.language === "en" ? "en" : "es", fecha)
-        .first<{ n: number }>()
-        .catch(() => null);
+      const publishedTodayRow = await firstVisiblePosted<{ n: number }>(db,
+        "SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND state = 'posted' AND deleted_at IS NULL AND posted_day = ?",
+        [tenant, panel, acc.language === "en" ? "en" : "es", fecha],
+      ).catch(() => null);
+      // Mezcla 3+3: publicados de hoy por cola + «sabías que»
+      // publicables para este canal (listo+verificado+vídeo).
+      const mixRows = await allVisiblePosted<{ kind: string; n: number }>(db,
+        "SELECT kind, COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND state = 'posted' AND deleted_at IS NULL AND posted_day = ? GROUP BY kind",
+        [tenant, panel, acc.language === "en" ? "en" : "es", fecha],
+      ).catch(() => ({ results: [] as Array<{kind:string;n:number}> }));
+      const clipsPostedToday = Number(mixRows.results.find((r) => r.kind === "publish")?.n ?? 0);
+      const sabiasPostedToday = Number(mixRows.results.find((r) => r.kind === "publish_sabias_que")?.n ?? 0);
+      const sqReady = await db.prepare(
+        "SELECT COUNT(*) AS n FROM sabias_que WHERE tenant_id = ? AND idioma = ? AND estado = 'listo' AND video_r2_key <> '' AND TRIM(verificacion) <> ''",
+      ).bind(tenant, acc.language === "en" ? "en" : "es")
+        .first<{ n: number }>().catch(() => null);
       // El plan es de la cola de clips: el rolling cuenta solo
       // kind='publish' (REGLA 2026-11-30 11:43: una cola nunca ve
       // los jobs de la otra). Antes contaba las dos colas juntas
       // y los "sabías que" publicados comían cupo de clips.
       const publishedLast24h = await countPublishedLast24h(
         db, tenant, panel, acc.language === "en" ? "en" : "es",
-        "publish", nowMs,
+        "all", nowMs,
       ).catch(() => ({ count: 0, oldestAtMs: null }));
       const lastPublishedRow = await db.prepare(
         "SELECT updated_at FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND state = 'posted' ORDER BY updated_at DESC LIMIT 1",
@@ -409,6 +441,9 @@ export async function buildDailyPlanForTenant(
         daysSinceFirst: mat.days_since_first_published,
         strikes: mat.strikes,
         publishedToday: publishedTodayRow?.n ?? 0,
+        clipsPublishedToday: clipsPostedToday,
+        sabiasPublishedToday: sabiasPostedToday,
+        sabiasQuePublishable: sqReady?.n ?? 0,
         publishedLast24h: publishedLast24h.count,
         lastPublishedAtMs: lastPublishedRow?.updated_at ?? null,
         hasCredential: acc.verify_ok === 1 && !!(acc.credential_enc || acc.credential),

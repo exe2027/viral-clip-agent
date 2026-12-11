@@ -104,10 +104,12 @@ class TestPublishOneLimits(unittest.TestCase):
     def test_cuenta_nueva_con_1_hoy_queda_limitada(self):
         with tempfile.TemporaryDirectory() as tmp:
             q, item = self._setup(tmp)
-            # Un clip ya publicado hoy en YouTube + cuenta nueva.
-            other = q.enqueue(os.path.join(tmp, "otro.mp4"),
-                              "youtube_shorts")
-            q.mark_published(other, "abc")
+            # 6 clips ya publicados hoy en YouTube + cuenta nueva
+            # (tope 6/día vigente 2026-12-09).
+            for i in range(6):
+                other = q.enqueue(os.path.join(tmp, f"otro{i}.mp4"),
+                                  "youtube_shorts")
+                q.mark_published(other, f"abc{i}")
             with mock.patch("clipagent.publish.check_limits",
                            return_value=(True, "ok")):
                 r = publish_one(q, item, cfg=cfg_full(), live=True)

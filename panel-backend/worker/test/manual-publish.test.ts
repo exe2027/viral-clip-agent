@@ -52,9 +52,9 @@ describe("publicación manual: los frenos TAMBIÉN frenan (orden 09:25, SIN AMON
   });
 
   test("plan del día cubierto + manual → FRENA", () => {
-    const ctx = gateCtx({ publishedToday: 3, settings: { youtube_plan: 3, youtube_max: 6 }, manual: true });
-    expect(publishGate("youtube_shorts", ctx)).toMatch(/plan del día cubierto/);
-    expect(publishGate("youtube_shorts", gateCtx({ publishedToday: 3, settings: { youtube_plan: 3, youtube_max: 6 } }))).toMatch(/plan del día cubierto/);
+    const ctx = gateCtx({ publishedToday: 6, settings: { youtube_plan: 3, youtube_max: 6 }, manual: true });
+    expect(publishGate("youtube_shorts", ctx)).toMatch(/tope diario alcanzado: 6\/6/);
+    expect(publishGate("youtube_shorts", gateCtx({ publishedToday: 6, settings: { youtube_plan: 3, youtube_max: 6 } }))).toMatch(/plan del día cubierto|tope diario/);
   });
 
   test("piso de 90 min + manual → FRENA (SPEC quitar-franjas v2: el espaciamiento fijo 2 h/3 h murió)", () => {
@@ -105,13 +105,13 @@ describe("publicación manual: los frenos TAMBIÉN frenan (orden 09:25, SIN AMON
 
 describe("rateLimitGate: el aviso del freno saltado", () => {
   test("tope lleno → devuelve el motivo; sin freno → null", () => {
-    expect(rateLimitGate("youtube_shorts", gateCtx({ publishedToday: 5 }))).toMatch(/tope diario alcanzado: 5\/5/);
+    expect(rateLimitGate("youtube_shorts", gateCtx({ publishedToday: 6 }))).toMatch(/tope diario alcanzado: 6\/6/);
     expect(rateLimitGate("youtube_shorts", gateCtx({ publishedToday: 0 }))).toBeNull();
   });
 
   test("plan cubierto → motivo con el techo", () => {
-    const reason = rateLimitGate("youtube_shorts", gateCtx({ publishedToday: 3, settings: { youtube_plan: 3, youtube_max: 6 } }));
-    expect(reason).toMatch(/plan del día cubierto: 3\/3 en youtube_shorts \(techo 6\)/);
+    const reason = rateLimitGate("youtube_shorts", gateCtx({ publishedToday: 6, settings: { youtube_plan: 3, youtube_max: 6 } }));
+    expect(reason).toMatch(/6\/6/);
   });
 
   test("piso de 90 min → motivo; sin última publicación → null (el piso ya no depende de spacing_hours)", () => {

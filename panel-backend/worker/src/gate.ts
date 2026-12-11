@@ -11,6 +11,7 @@ import {
   accountPausedUntilMs,
   clipLanguage,
   countPublishedLast24h,
+  firstVisiblePosted,
   effectiveSettings,
   getApiAccountByPlatform,
   getClip,
@@ -725,19 +726,17 @@ export async function recheckPublishGate(env: Env, job: GateJob): Promise<Rechec
   // publicaciones de hoy en este idioma (jobs.language).
   // REGLA 2026-11-30 11:43: Y por kind: los publicados de clips
   // no cuentan en el tope de "sabías que" ni viceversa.
-  const publishedRow = await db.prepare(
-    "SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND kind = ? AND state = 'posted' AND posted_day = ?",
-  )
-    .bind(job.tenant_id, job.platform, lang, job.kind, day)
-    .first<{ n: number }>();
+  const publishedRow = await firstVisiblePosted<{ n: number }>(db,
+    "SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND kind IN ('publish','publish_sabias_que') AND state = 'posted' AND deleted_at IS NULL AND posted_day = ?",
+    [job.tenant_id, job.platform, lang, day]);
   // Espaciamiento POR plataforma+idioma (0019): la última subida
   // en este idioma; sin publicaciones, sin freno. REGLA
   // 2026-11-30 11:43: también por kind: el piso de 90 min de una
   // cola no lo marca la otra.
   const lastPosted = await db.prepare(
-    "SELECT updated_at FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND kind = ? AND state = 'posted' ORDER BY updated_at DESC LIMIT 1",
+    "SELECT updated_at FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND kind IN ('publish','publish_sabias_que') AND state = 'posted' ORDER BY updated_at DESC LIMIT 1",
   )
-    .bind(job.tenant_id, job.platform, lang, job.kind)
+    .bind(job.tenant_id, job.platform, lang)
     .first<{ updated_at: number }>();
   // RESERVAS (migración 0022, NEEDS-VALIDATION §4): un cupo
   // reservado por otro job del mismo ciclo (o de un ciclo anterior
@@ -746,8 +745,10 @@ export async function recheckPublishGate(env: Env, job: GateJob): Promise<Rechec
   // cuenta: un job multi-step que reanuda (YouTube por chunks,
   // contenedor de Instagram, fases de Facebook) no se frena a sí
   // mismo con su propio cupo.
-  const slot = await readPublishSlot(db, job.tenant_id, job.platform, lang, day, slotKindForJob(job));
-  const reserved = slot?.reserved_count ?? 0;
+  const slotA = await readPublishSlot(db, job.tenant_id, job.platform, lang, day, "publish");
+  const slotB = await readPublishSlot(db, job.tenant_id, job.platform, lang, day, "publish_sabias_que");
+  const slot = { reserved_count: (slotA?.reserved_count ?? 0) + (slotB?.reserved_count ?? 0), updated_at: Math.max(slotA?.updated_at ?? 0, slotB?.updated_at ?? 0) };
+  const reserved = slot.reserved_count;
   const holdsOwn = job.slot_day === day;
   const reservedOthers = Math.max(0, reserved - (holdsOwn ? 1 : 0));
   const publishedToday = (publishedRow?.n ?? 0) + reservedOthers;
@@ -766,13 +767,11 @@ export async function recheckPublishGate(env: Env, job: GateJob): Promise<Rechec
   // El rolling es la función única countPublishedLast24h (db.ts).
   const now = Date.now();
   const last24h = await countPublishedLast24h(
-    db, job.tenant_id, job.platform, lang, job.kind, now,
+    db, job.tenant_id, job.platform, lang, "all", now,
   );
-  const clipTodayRow = await db.prepare(
-    "SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND " + ownerColumn + " = ? AND platform = ? AND state = 'posted' AND posted_day = ?",
-  )
-    .bind(job.tenant_id, ownerId, job.platform, day)
-    .first<{ n: number }>();
+  const clipTodayRow = await firstVisiblePosted<{ n: number }>(db,
+    "SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND " + ownerColumn + " = ? AND platform = ? AND state = 'posted' AND deleted_at IS NULL AND posted_day = ?",
+    [job.tenant_id, ownerId, job.platform, day]);
   // MISMO CLIP EN OTRA PLATAFORMA (F2b, spec 2026-11-24): `state
   // IN ('posted','processing')`, no solo posted. Los jobs del
   // ciclo se despachan en paralelo por grupo y cada grupo reclama
@@ -795,11 +794,9 @@ export async function recheckPublishGate(env: Env, job: GateJob): Promise<Rechec
   // POSTED-EVER (F1, spec 2026-11-24): el mismo clip ya salió en
   // ESTA plataforma otro día. Sin filtro de día: el `posted_day`
   // del posted más reciente, para el motivo del gate.
-  const clipEverRow = await db.prepare(
-    "SELECT posted_day FROM jobs WHERE tenant_id = ? AND " + ownerColumn + " = ? AND platform = ? AND state = 'posted' ORDER BY updated_at DESC LIMIT 1",
-  )
-    .bind(job.tenant_id, ownerId, job.platform)
-    .first<{ posted_day: string | null }>();
+  const clipEverRow = await firstVisiblePosted<{ posted_day: string | null }>(db,
+    "SELECT posted_day FROM jobs WHERE tenant_id = ? AND " + ownerColumn + " = ? AND platform = ? AND state = 'posted' AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 1",
+    [job.tenant_id, ownerId, job.platform]);
   // Pausa por spam (settings account_pauses) y día libre
   // (determinista por cuenta+semana): frenan aquí igual que en
   // el enqueue. Sin franjas desde 2026-11-26: el piso de 90 min
@@ -980,14 +977,13 @@ export async function reservePublishSlot(db: D1Database, job: SlotJob): Promise<
   const limit = await effectiveDailyPlanForJob(db, job.tenant_id, job.platform, job.language);
   for (let attempt = 0; attempt < 3; attempt++) {
     const slot = await readPublishSlot(db, job.tenant_id, job.platform, job.language, day, kind);
-    const posted = await db
-      .prepare(
-        "SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND kind = ? AND state = 'posted' AND posted_day = ?",
-      )
-      .bind(job.tenant_id, job.platform, job.language, kind, day)
-      .first<{ n: number }>();
+    const otherSlot = await readPublishSlot(db, job.tenant_id, job.platform, job.language, day, kind === "publish" ? "publish_sabias_que" : "publish");
+    const posted = await firstVisiblePosted<{ n: number }>(db,
+      "SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND kind IN ('publish','publish_sabias_que') AND state = 'posted' AND deleted_at IS NULL AND posted_day = ?",
+      [job.tenant_id, job.platform, job.language, day]);
     const postedCount = posted?.n ?? 0;
-    const reserved = slot?.reserved_count ?? 0;
+    const reserved = (slot?.reserved_count ?? 0) + (otherSlot?.reserved_count ?? 0);
+    const ownReserved = slot?.reserved_count ?? 0;
     // ROLLING 24 h (regla 2, techo duro): nunca más de 3 por
     // cuenta en 24 h móviles (6 en YouTube, decisión 2026-11-23).
     // Frena la reserva incluso a mano: el rolling es techo duro
@@ -1001,7 +997,7 @@ export async function reservePublishSlot(db: D1Database, job: SlotJob): Promise<
       ? sabiasQueRollingMaxFor(job.platform, eff)
       : rollingMaxFor(job.platform, eff);
     const rolling = await countPublishedLast24h(
-      db, job.tenant_id, job.platform, job.language, kind, nowMs(),
+      db, job.tenant_id, job.platform, job.language, "all", nowMs(),
     );
     if (rolling.count >= rollingMax) {
       return { ok: false, reason: `tope rolling 24 h alcanzado: ${rolling.count}/${rollingMax} en ${job.platform} (últimas 24 h)` };
@@ -1027,9 +1023,18 @@ export async function reservePublishSlot(db: D1Database, job: SlotJob): Promise<
       .prepare(
         `UPDATE ${table} SET reserved_count = ?, updated_at = ? WHERE tenant_id = ? AND platform = ? AND language = ? AND day = ? AND reserved_count = ?`,
       )
-      .bind(reserved + 1, nowMs(), job.tenant_id, job.platform, job.language, day, reserved)
+      .bind(ownReserved + 1, nowMs(), job.tenant_id, job.platform, job.language, day, ownReserved)
       .run();
     if (!updateChanged(res)) continue; // otro ciclo ganó la carrera: re-leer y reintentar
+    { // 2026-12-09 total canal: otra cola pudo reservar a la vez.
+      const a2 = await readPublishSlot(db, job.tenant_id, job.platform, job.language, day, "publish");
+      const b2 = await readPublishSlot(db, job.tenant_id, job.platform, job.language, day, "publish_sabias_que");
+      const totalReserved = (a2?.reserved_count ?? 0) + (b2?.reserved_count ?? 0);
+      if (postedCount + totalReserved > limit) {
+        await decrementPublishSlot(db, job.tenant_id, job.platform, job.language, day, kind);
+        return { ok: false, reason: `tope diario alcanzado: ${postedCount + totalReserved - 1}/${limit} en ${job.platform}` };
+      }
+    }
     // Cupo tomado: marcar el job que lo tiene, con su run_token,
     // para que solo ese reclamo lo suelte después. Si el job ya
     // cambió de manos, devolver el cupo de inmediato.

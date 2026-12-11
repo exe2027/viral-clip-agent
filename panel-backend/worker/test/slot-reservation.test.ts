@@ -529,7 +529,7 @@ describe("§4 reserva de cupo: mismo grupo, plan 1", () => {
     stubFetch();
     const db = new FakeD1();
     await seedAccount(db, "tiktok", 10);
-    seedSettings(db, { resto_plan: 1, resto_max: 1, spacing_hours: 2 });
+    seedSettings(db, {});
     seedRunning(db);
     db.seed("clips", clipRow({ id: 1 }));
     db.seed("clips", clipRow({ id: 2, platforms: JSON.stringify(["tiktok"]), viral: '{"platforms":{"tiktok":{"score":95}},"quality_gate":{"decision":"aprobado","pasa":true,"fallos":[],"motivo":"","gate_version":2,"contenido_principal":"gameplay","influencer_visible":true,"gameplay_verificado":true,"caption_verificado":true}}' }));
@@ -734,13 +734,13 @@ describe("§4 multi-step: el cupo se mantiene entre pasos", () => {
 // el tope (y tomaba el cupo igual); ese bypass ya no existe.
 // ---------------------------------------------------------------------------
 describe("reserva de cupo: job manual TAMBIÉN respeta el tope (SIN AMONTONAR)", () => {
-  test("tope lleno (1/1): auto frena, manual TAMBIÉN frena", async () => {
+  test("tope lleno (6/6): auto frena, manual TAMBIÉN frena", async () => {
     stubFetch();
     const db = new FakeD1();
     await seedAccount(db, "tiktok", 10);
-    seedSettings(db, { resto_plan: 1, resto_max: 1, spacing_hours: 2 });
+    seedSettings(db, {});
     // Un publicado hoy: el cupo 1/1 ya está cubierto.
-    seedJob(db, { id: 1, clip_id: 1, state: "posted", posted_day: santiagoDayKey(), created_at: 1000 });
+    for (let i = 1; i <= 6; i++) seedJob(db, { id: i, clip_id: i, state: "posted", posted_day: santiagoDayKey(), created_at: 1000 });
     const auto = await reservePublishSlot(db, { id: 99, tenant_id: "sebastian", platform: "tiktok", language: "es" });
     expect(auto.ok).toBe(false);
     if (!auto.ok) expect(auto.reason).toMatch(/tope diario/);

@@ -42,7 +42,7 @@ VOICES = {"en": os.environ.get("AVC_ADRIAN_VOICE_ID",
                                "61a2c5ebcd1840dcbb7d54a7b3166cda")}
 # Tope por idioma y corrida: el piso es 3; generar más de 3 de
 # golpe no ayuda a cerrar el día y quema temas del banco.
-MAX_PER_LANG = 3
+MAX_PER_LANG = 6
 FISH_TTS_URL = "https://api.fish.audio/v1/tts"
 
 # Banco verificado (v3-v9, verificación plano por plano en
@@ -195,10 +195,10 @@ def needed_counts(health):
     Puro, testeable."""
     out = {}
     for ch in (health or {}).get("channels") or []:
-        q = ((ch.get("queues") or {}).get("sabias_que") or {})
+        q = ch.get("total") or ((ch.get("queues") or {}).get("sabias_que") or {})
         if ch.get("bloqueo"):
             continue
-        missing = (q.get("floor", 3) - q.get("projected", 0)
+        missing = (q.get("floor", 6) - q.get("projected", 0)
                    - q.get("publishable_queue", 0))
         if missing <= 0:
             continue

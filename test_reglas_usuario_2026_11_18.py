@@ -168,15 +168,15 @@ class TestReglas20261118SinFranja(unittest.TestCase):
             "morning": ("12:00", "14:00"),
             "afternoon": ("18:00", "20:00"),
             "night": ("21:00", "23:00")})
-        # Cuotas vigentes 2026-11-30: piso 3 / techo 5 por
+        # Cuotas vigentes 2026-12-09: piso=tope 6 por
         # plataforma y cuenta en 24 h (sustituyen los topes
         # 2026-11-19).
-        self.assertEqual(DAILY_LIMITS["youtube_shorts"], (3, 5))
-        self.assertEqual(DAILY_LIMITS["tiktok"], (3, 5))
-        self.assertEqual(DAILY_LIMITS["instagram_reels"], (3, 5))
-        self.assertEqual(DAILY_LIMITS["facebook_reels"], (3, 5))
-        self.assertEqual(MIN_SPACING_HOURS, 2)  # espaciado 90-180 min
-        self.assertEqual(NEW_ACCOUNT_DAILY, 1)
+        self.assertEqual(DAILY_LIMITS["youtube_shorts"], (6, 6))
+        self.assertEqual(DAILY_LIMITS["tiktok"], (6, 6))
+        self.assertEqual(DAILY_LIMITS["instagram_reels"], (6, 6))
+        self.assertEqual(DAILY_LIMITS["facebook_reels"], (6, 6))
+        self.assertEqual(MIN_SPACING_HOURS, 1.5)  # espaciado 90-120 min
+        self.assertEqual(NEW_ACCOUNT_DAILY, 6)
 
 
 class TestReglasPrioridadIntocable(unittest.TestCase):

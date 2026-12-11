@@ -19,7 +19,7 @@
   <a href="#tutorial-cómo-usarlo-paso-a-paso">Inicio rápido</a> ·
   <a href="#cómo-se-usa--panel-web-plantilla-para-un-usuario-nuevo">Panel web</a> ·
   <a href="#meta--instagram-vincular-la-página-y-sacar-el-token-largo-procedimiento-verificado-2026-11-19">Meta / Instagram</a> ·
-  <a href="#estado-y-reglas-vigentes-2026-12-04">Estado y reglas vigentes</a> ·
+  <a href="#estado-y-reglas-vigentes-2026-12-09">Estado y reglas vigentes</a> ·
   <a href="#formato-del-clip-estilo-willyrex-gta-6">Formato del clip</a> ·
   <a href="#5-configuración">Configuración</a>
 </p>
@@ -30,7 +30,7 @@ Herramienta en Python para detectar automáticamente los mejores momentos de un 
 
 **Automático:** `auto_clips.py` hace todo en un solo comando — descarga chat, detecta, corta y empaqueta cada clip para viral. Ver [Automatización](#automatización-un-solo-comando). En Twitch baja el VOD; en Kick baja solo el segmento de 60 s de cada pico, nunca el VOD entero.
 
-## Estado y reglas vigentes (2026-12-07)
+## Estado y reglas vigentes (2026-12-09)
 
 Esta sección manda sobre cualquier regla anterior de este README,
 `CONFIGURACION.md`, `PUBLISHING.md`, `AUTOPUBLISH.md` o `docs/`
@@ -54,9 +54,9 @@ Detalle: [docs/FORMATO-CLIP-NOTICIA.md](docs/FORMATO-CLIP-NOTICIA.md).
 
 - **Mismo vídeo en todas las redes del tenant**; solo difiere el
   idioma (ES igual en redes ES, EN igual en redes EN).
-- **Cuotas: 3–5 vídeos/día por plataforma y cuenta** (piso 3,
-  tope 5 en 24 h móviles, por plataforma × idioma × cola; clips y
-  «sabías que» no compiten entre sí). Espaciado 90–180 min, sin
+- **Cuotas: 6 vídeos/día por red social/canal** (piso=tope=6
+  en 24 h móviles, por plataforma × idioma; clips y «sabías que»
+  suman juntos al total del canal). Espaciado 90–120 min, sin
   subidas en bloque y sin franjas horarias fijas.
 - **Duración variable**: ventana `[pico − 20 s, pico + hasta 40 s]`,
   tope duro 60 s; nunca duración fija.
@@ -84,7 +84,7 @@ Detalle: [docs/FORMATO-CLIP-NOTICIA.md](docs/FORMATO-CLIP-NOTICIA.md).
 
 Tarjeta «Verificador de subidas» en el inicio del panel y endpoint
 autenticado `GET /api/publish-health`: por plataforma × idioma,
-publicados en 24 h, último vídeo, piso 3/tope 5 por cola, cola
+publicados en 24 h, último vídeo, piso=tope=6 total por canal, cola
 publicable, programados y causa exacta si está en cero. Corre solo
 cada hora en el `scheduled` de cada Worker, intenta destrabar
 dentro de las reglas (encolar lo publicable, generar/revalidar si
@@ -142,8 +142,8 @@ La cuenta Meta del panel publica en la Página del canal y en la cuenta de Insta
 - **Filtros duros**: viralidad ≥ 45 y SEO ≥ 80 por plataforma, si no no se publica (salvo override del usuario). Prioridad **LIVE sobre VOD** en la Cola. Fórmula intocable: `viralidad^0,5 × SEO^0,3 × chat_norm^0,2`. Clip de más de 7 días: −10 pts/día.
 - **Puerta de render PRE-CORTE (2026-11-18)**: el clip SOLO se corta/renderiza si ya pasa las puertas con el paquete provisional (viralidad estimada ≥ 45 pre-corte — calibrado, ver abajo — y SEO ≥ 80 en al menos una plataforma). Si no pasa, se descarta SIN descargar el segmento ni renderizar. Calibración medida: p3220 estima 46,3 (real 53,8) y su SEO pre-corte es 89/91/92/92; p2010 estima 44,5. Con el 50 literal pre-corte, p3220 se descartaría; por eso el umbral pre-corte es 45 y el 45 real sigue vigente en publicación.
 - **Revisión automática de los mejores picos (2026-11-18, aprobado)**: en el loop en vivo, los top 3 picos por directo con viralidad auto 40–44,9 pasan por revisión automática (3 fotogramas + transcripción Whisper + juez Gemini con los 5 componentes humanos) y se re-calcula su viralidad; si tras la revisión pasan ≥ 45 y SEO ≥ 80, se renderizan y se encolan en LIVE; si no, se descartan SIN render. ≥ 45 va directo a render; < 40 se descarta sin revisión. Si Gemini no está disponible, fallback a la puerta pre-corte (≥ 45), registrado como tal. La puerta de publicación sigue en 45, no se baja.
-- **Frenos por plataforma**: reemplazados el 2026-11-30 por cuotas 3–5/día por plataforma/cuenta (ver sección 2026-12-04).
-- **Reglas de publicación 2026-11-19**: históricas; mandan las cuotas 3–5 y el espaciado 90–180 min de la sección 2026-12-04.
+- **Frenos por plataforma**: reemplazados el 2026-11-30 por cuotas 6/día por canal total (ver sección vigente).
+- **Reglas de publicación 2026-11-19**: históricas; mandan las cuotas 6/día total y el espaciado 90–120 min vigentes.
 - **"Publicar ahora" (manual) respeta los frenos igual que el automático (orden 2026-11-21 09:25, P0 #4)**: espaciamiento, tope diario y calentamiento se aplican TAMBIÉN en manual; no hay franjas horarias fijas. NUNCA pasa por encima de las puertas de calidad (viralidad/SEO/subtítulos/permiso). Implementado en el panel (`worker/src/jobs.ts` publishGate + `tryEnqueueClipPublish`).
 - **Preview de la Cola con marco por plataforma**: "Ver preview" despliega un marco que imita la app — pestañas por plataforma asignada al clip, cabecera con la plataforma y el handle de la cuenta, vídeo 9:16 reproducible con botones Me gusta/Comentar/Compartir, pie con título, descripción y hashtags, y línea de datos (duración, SEO por plataforma, caracteres de título/descripción, nº de tags, subtítulos, texto de miniatura). Honestidad: el panel guarda UN solo juego de título/descripción/tags por clip, así que los textos son los mismos en las 4 pestañas; lo que cambia es el marco, el handle y el SEO — y el marco lo dice. 
 - **El camino VOD usa el mismo render y el mismo validador que el vivo**: el fallback VOD (cuando nadie está en directo) carga `config.yaml` igual que el vivo, usa la plantilla estilo Willyrex (rdjavi v2 en el código) y el mismo validador final de Gemini; los subtítulos por defecto son estilo Willyrex (amarillos fijos, sin karaoke). Commit `344a715`.

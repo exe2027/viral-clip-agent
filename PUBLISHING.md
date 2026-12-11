@@ -1,6 +1,6 @@
 # Publicación — Bloque 7 del tribunal
 
-> **Estado vigente 2026-12-04:** cuotas 3–5/día por plataforma/cuenta (piso 3/tope 5 por plataforma × idioma × cola), espaciado 90–180 min sin franjas fijas, mismo vídeo en todas las redes del tenant (solo difiere idioma), gate v2 fail-closed y verificador de subidas (`GET /api/publish-health`, tarjeta en el panel). Lo histórico de abajo que contradiga esto queda reemplazado; manda README §2026-12-04.
+> **Estado vigente 2026-12-09:** cuotas 6/día por red social/canal (piso=tope=6 total por plataforma × idioma, clips+«sabías que» juntos), espaciado 90–120 min sin franjas fijas, mismo vídeo en todas las redes del tenant (solo difiere idioma), gate v2 fail-closed y verificador de subidas (`GET /api/publish-health`, tarjeta en el panel). Lo histórico de abajo que contradiga esto queda reemplazado; manda README §2026-12-09.
 
 `publisher.py` es el único módulo que publica. Nada se publica solo:
 todo clip pasa por cola → revisión → aprobación → publicación, y la

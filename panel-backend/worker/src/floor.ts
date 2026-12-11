@@ -10,6 +10,7 @@ import type { D1Database } from "./cloudflare";
 import type { Tenant } from "./auth";
 import {
   countPublishedLast24h,
+  firstVisiblePosted,
   MIN_PUBLISH_SPACING_MS,
   santiagoDayKeyMs,
   santiagoWallToUtcMs,
@@ -20,7 +21,9 @@ import {
  *  clips normales, "publish_sabias_que" = "sabías que". Todos
  *  los conteos de cupo (rolling, diario, espaciamiento) se
  *  filtran por kind: una cola nunca ve los jobs de la otra. */
-export type PublishQueueKind = "publish" | "publish_sabias_que";
+export type PublishQueueKind = "publish" | "publish_sabias_que" | "all";
+const kindSql=(k:PublishQueueKind)=>k==="all"?"kind IN ('publish','publish_sabias_que')":"kind = ?";
+const kindBind=(k:PublishQueueKind)=>k==="all"?[]:[k];
 
 /** Marca de espera por rolling en jobs.last_error: la escribe
  *  applyPublishResult al reprogramar un job frenado por el tope
@@ -66,15 +69,15 @@ export async function projectedRolling(
     db, tenant, platform, language, kind, candidate,
   ).catch(() => null);
   const sched = await db.prepare(
-    "SELECT COUNT(*) AS n, MIN(next_run_at) AS oldest_at FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND kind = ? AND state IN ('scheduled','processing') AND next_run_at > ? AND next_run_at <= ? AND (last_error IS NULL OR last_error NOT LIKE ?) AND (next_run_at > ? OR last_error IS NULL)",
+    "SELECT COUNT(*) AS n, MIN(next_run_at) AS oldest_at FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND " + kindSql(kind) + " AND state IN ('scheduled','processing') AND next_run_at > ? AND next_run_at <= ? AND (last_error IS NULL OR last_error NOT LIKE ?) AND (next_run_at > ? OR last_error IS NULL)",
   )
-    .bind(tenant, platform, language, kind, from, candidate, ROLLING_WAIT_LAST_ERROR_LIKE, now)
+    .bind(tenant, platform, language, ...kindBind(kind), from, candidate, ROLLING_WAIT_LAST_ERROR_LIKE, now)
     .first<{ n: number; oldest_at: number | null }>()
     .catch(() => null);
   const nullSched = await db.prepare(
-    "SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND kind = ? AND state IN ('scheduled','processing') AND next_run_at IS NULL AND (last_error IS NULL OR last_error NOT LIKE ?)",
+    "SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND " + kindSql(kind) + " AND state IN ('scheduled','processing') AND next_run_at IS NULL AND (last_error IS NULL OR last_error NOT LIKE ?)",
   )
-    .bind(tenant, platform, language, kind, ROLLING_WAIT_LAST_ERROR_LIKE)
+    .bind(tenant, platform, language, ...kindBind(kind), ROLLING_WAIT_LAST_ERROR_LIKE)
     .first<{ n: number }>()
     .catch(() => null);
   // Excluidos (para el motivo del panel: posted vs proyectado vs
@@ -82,15 +85,15 @@ export async function projectedRolling(
   // filtros de arriba, menos los que sí cuentan. Una lectura más
   // por consulta; las lecturas no cuentan en la cuota D1.
   const totalSched = await db.prepare(
-    "SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND kind = ? AND state IN ('scheduled','processing') AND next_run_at > ? AND next_run_at <= ?",
+    "SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND " + kindSql(kind) + " AND state IN ('scheduled','processing') AND next_run_at > ? AND next_run_at <= ?",
   )
-    .bind(tenant, platform, language, kind, from, candidate)
+    .bind(tenant, platform, language, ...kindBind(kind), from, candidate)
     .first<{ n: number }>()
     .catch(() => null);
   const totalNullSched = await db.prepare(
-    "SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND kind = ? AND state IN ('scheduled','processing') AND next_run_at IS NULL",
+    "SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND " + kindSql(kind) + " AND state IN ('scheduled','processing') AND next_run_at IS NULL",
   )
-    .bind(tenant, platform, language, kind)
+    .bind(tenant, platform, language, ...kindBind(kind))
     .first<{ n: number }>()
     .catch(() => null);
   // Un NULL es "para ahora": solo cuenta si `now` cae en la
@@ -166,16 +169,14 @@ export async function projectedDailyBlock(
   kind: PublishQueueKind,
 ): Promise<string | null> {
   const dayKey = santiagoDayKeyMs(candidate);
-  const posted = await db.prepare(
-    "SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND kind = ? AND state = 'posted' AND posted_day = ?",
-  )
-    .bind(tenant, platform, language, kind, dayKey)
-    .first<{ n: number }>()
-    .catch(() => null);
+  const posted = await firstVisiblePosted<{ n: number }>(db,
+    "SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND " + kindSql(kind) + " AND state = 'posted' AND deleted_at IS NULL AND posted_day = ?",
+    [tenant, platform, language, ...kindBind(kind), dayKey],
+  ).catch(() => null);
   const sched = await db.prepare(
-    "SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND kind = ? AND state IN ('scheduled','processing') AND next_run_at > ? AND next_run_at <= ? AND (last_error IS NULL OR last_error NOT LIKE ?)",
+    "SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND " + kindSql(kind) + " AND state IN ('scheduled','processing') AND next_run_at > ? AND next_run_at <= ? AND (last_error IS NULL OR last_error NOT LIKE ?)",
   )
-    .bind(tenant, platform, language, kind, now, candidate, ROLLING_WAIT_LAST_ERROR_LIKE)
+    .bind(tenant, platform, language, ...kindBind(kind), now, candidate, ROLLING_WAIT_LAST_ERROR_LIKE)
     .first<{ n: number }>()
     .catch(() => null);
   // (Diagnóstico 2026-11-30, cadencia rota): un job programado que
@@ -213,16 +214,16 @@ export async function anchorFirstJobOfDay(
   const dayStart = santiagoWallToUtcMs(dayKey, "00:00");
   const dayEnd = dayStart + 24 * 3600 * 1000;
   const postedToday = await db.prepare(
-    "SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND kind = ? AND state = 'posted' AND posted_day = ?",
+    "SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND " + kindSql(kind) + " AND state = 'posted' AND posted_day = ?",
   )
-    .bind(tenant, kind, dayKey)
+    .bind(tenant, ...kindBind(kind), dayKey)
     .first<{ n: number }>()
     .catch(() => null);
   if ((postedToday?.n ?? 0) > 0) return candidate;
   const schedToday = await db.prepare(
-    "SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND kind = ? AND state IN ('scheduled','processing') AND next_run_at >= ? AND next_run_at < ?",
+    "SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND " + kindSql(kind) + " AND state IN ('scheduled','processing') AND next_run_at >= ? AND next_run_at < ?",
   )
-    .bind(tenant, kind, dayStart, dayEnd)
+    .bind(tenant, ...kindBind(kind), dayStart, dayEnd)
     .first<{ n: number }>()
     .catch(() => null);
   if ((schedToday?.n ?? 0) > 0) return candidate;

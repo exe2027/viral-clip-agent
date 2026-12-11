@@ -306,13 +306,13 @@ describe("cycleGate — la puerta (solo lecturas)", () => {
     expect(g.nextDueAtMs).toBeNull();
   });
 
-  test("revisión periódica: hace 13 min toca; hace 5 min no; nunca, toca", async () => {
+  test("revisión periódica: hace 31 min toca; hace 5 min no; nunca, toca (30 min desde 2026-12-11 cuota D1)", async () => {
     const envOf = (lastReview: number | null) => {
       const { d1, raw } = makeDbPair();
       seedWorkerState(raw, { last_cycle_review_at: lastReview });
       return makeEnv(d1, new FakeR2());
     };
-    const old = await withFrozenDate(NOON, () => cycleGate(envOf(NOON - 13 * 60 * 1000), "sebastian", Date.now()));
+    const old = await withFrozenDate(NOON, () => cycleGate(envOf(NOON - 31 * 60 * 1000), "sebastian", Date.now()));
     expect(old.run).toBe(true);
     expect(old.reason).toBe("review");
     expect(old.reviewDue).toBe(true);
@@ -322,7 +322,7 @@ describe("cycleGate — la puerta (solo lecturas)", () => {
     const never = await withFrozenDate(NOON, () => cycleGate(envOf(null), "sebastian", Date.now()));
     expect(never.run).toBe(true);
     expect(never.reason).toBe("review");
-    // El intervalo es 12 min: justo en el límite toca.
+    // El intervalo es 30 min: justo en el límite toca.
     const edge = await withFrozenDate(NOON, () => cycleGate(envOf(NOON - CYCLE_REVIEW_INTERVAL_MS), "sebastian", Date.now()));
     expect(edge.reviewDue).toBe(true);
   });
@@ -350,7 +350,7 @@ describe("cycleGate — la puerta (solo lecturas)", () => {
     expect(await isDailyDispatchDue(d1, "sebastian", new Date("2026-11-20T13:00:00.000Z").getTime())).toBe(false);
   });
 
-  test("revalidateDue (auto-seo 2026-11-24): sin marca toca; con marca < 6 h no; a las 6 h toca", async () => {
+  test("revalidateDue (auto-seo 2026-11-24): sin marca toca; con marca < 12 h no; a las 12 h toca (2026-12-11 cuota D1)", async () => {
     const { d1, raw } = makeDbPair();
     seedWorkerState(raw, { last_cycle_review_at: NOON - 5 * 60 * 1000 });
     const env = makeEnv(d1, new FakeR2());
@@ -369,7 +369,7 @@ describe("cycleGate — la puerta (solo lecturas)", () => {
 
   test("dispatch en vivo: freno por lectura, sin escribir nada", async () => {
     const { d1, raw } = makeDbPair();
-    seedWorkerState(raw, { last_live_dispatch_at: NOON - 20 * 60 * 1000 });
+    seedWorkerState(raw, { last_live_dispatch_at: NOON - 31 * 60 * 1000 });
     const env = makeEnv(d1, new FakeR2());
     // Sin token reciente ni fase: toca.
     expect(await isLiveDispatchDue(env, "sebastian", NOON)).toBe(true);
@@ -382,17 +382,17 @@ describe("cycleGate — la puerta (solo lecturas)", () => {
     expect(await isLiveDispatchDue(env, "sebastian", NOON)).toBe(false);
     // Sin token pero con corrida en curso: no toca.
     const { d1: d1c, raw: rawc } = makeDbPair();
-    seedWorkerState(rawc, { last_live_dispatch_at: NOON - 20 * 60 * 1000 });
+    seedWorkerState(rawc, { last_live_dispatch_at: NOON - 31 * 60 * 1000 });
     seedPhase(rawc, "buscando_picos", NOON - 60 * 1000);
     expect(await isLiveDispatchDue(makeEnv(d1c, new FakeR2()), "sebastian", NOON)).toBe(false);
     // Fase vieja (>25 min): la corrida ya no está en curso, toca.
     const { d1: d1d, raw: rawd } = makeDbPair();
-    seedWorkerState(rawd, { last_live_dispatch_at: NOON - 20 * 60 * 1000 });
+    seedWorkerState(rawd, { last_live_dispatch_at: NOON - 31 * 60 * 1000 });
     seedPhase(rawd, "cortando_clip", NOON - 30 * 60 * 1000);
     expect(await isLiveDispatchDue(makeEnv(d1d, new FakeR2()), "sebastian", NOON)).toBe(true);
     // Fase terminal reciente: no hay corrida en curso, toca.
     const { d1: d1e, raw: rawe } = makeDbPair();
-    seedWorkerState(rawe, { last_live_dispatch_at: NOON - 20 * 60 * 1000 });
+    seedWorkerState(rawe, { last_live_dispatch_at: NOON - 31 * 60 * 1000 });
     seedPhase(rawe, "sin_directos", NOON - 60 * 1000);
     expect(await isLiveDispatchDue(makeEnv(d1e, new FakeR2()), "sebastian", NOON)).toBe(true);
   });
@@ -498,7 +498,7 @@ describe("runWorkerCycle — salida temprana silenciosa", () => {
 
   test("revisión periódica → corre y la única escritura D1 es la marca de revisión", async () => {
     const { d1, raw } = makeDbPair();
-    seedWorkerState(raw, { last_cycle_review_at: NOON - 13 * 60 * 1000 });
+    seedWorkerState(raw, { last_cycle_review_at: NOON - 31 * 60 * 1000 });
     const env = makeEnv(d1, new FakeR2());
     const before = snapshot(raw);
     const r = await withFrozenDate(NOON, () => runWorkerCycle(env, "sebastian"));
@@ -556,7 +556,7 @@ describe("runWorkerCycle — salida temprana silenciosa", () => {
   test("dispatch diario y en vivo pendientes: el publicador no corre pero la puerta los marca", async () => {
     const { d1, raw } = makeDbPair();
     // Revisión reciente, sin jobs, sin diario: el publicador no corre.
-    seedWorkerState(raw, { last_cycle_review_at: NINE - 5 * 60 * 1000, last_live_dispatch_at: NINE - 20 * 60 * 1000 });
+    seedWorkerState(raw, { last_cycle_review_at: NINE - 5 * 60 * 1000, last_live_dispatch_at: NINE - 31 * 60 * 1000 });
     const env = makeEnv(d1, new FakeR2());
     const r = await withFrozenDate(NINE, () => runWorkerCycle(env, "sebastian"));
     expect(r.ran).toBe(false);

@@ -172,9 +172,9 @@ describe("gates de publicación", () => {
     // SEO mínimo 80: un SEO de 85 pasa (con la puerta 80 por defecto, un SEO de 75 frenaría).
     expect(publishGate("youtube_shorts", gateCtx({ ...base, seoScore: 85, settings: { min_seo: 80 } }))).toBe(null);
     expect(publishGate("youtube_shorts", gateCtx({ ...base, seoScore: 75 }))).toMatch(/bajo la puerta de 80/);
-    // Tope diario TikTok 1 desde Ajustes: con 1 publicado hoy, frena.
-    expect(publishGate("tiktok", gateCtx({ ...base, publishedToday: 1, settings: { daily_limit_tiktok: 1 } }))).toMatch(/tope diario/);
-    expect(publishGate("tiktok", gateCtx({ ...base, publishedToday: 0, settings: { daily_limit_tiktok: 1 } }))).toBe(null);
+    // Regla fija 2026-12-09: 6/día por canal; un daily_limit viejo no la baja.
+    expect(publishGate("tiktok", gateCtx({ ...base, publishedToday: 6, settings: { daily_limit_tiktok: 1 } }))).toMatch(/tope diario/);
+    expect(publishGate("tiktok", gateCtx({ ...base, publishedToday: 1, settings: { daily_limit_tiktok: 1 } }))).toBe(null);
     // Sin rango prohibido desde 2026-11-21: con mínimo 20 en
     // Ajustes, un clip de 30 s pasa.
     expect(publishGate("youtube_shorts", gateCtx({ clip: clip({ start_sec: 0, end_sec: 30 }), settings: { min_duration_s: 20, max_duration_s: 60 } }))).toBe(null);

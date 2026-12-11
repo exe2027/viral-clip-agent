@@ -52,6 +52,8 @@ import {
   projectedRolling,
 } from "./floor";
 import type { JobRow } from "./jobs";
+import { checkDailyMix, noteMixJobCreated } from "./daily-mix";
+import { firstVisiblePosted } from "./db";
 
 /** Instante actual (ms epoch). jobs.ts lo definía en el módulo;
  *  aquí vive local para no depender de jobs.ts (ciclo). */
@@ -385,6 +387,10 @@ export async function tryEnqueueClipPublish(
      *  quitar-franjas v2): Math.random() por defecto; los tests
      *  pasan un RNG falso para probar determinísticamente. */
     rng?: () => number;
+    /** Plataformas vinculadas ya resueltas por el llamador
+     *  (0048, cuota D1: el auto-enqueue las cachea por idioma y
+     *  ciclo). Si no vienen, se resuelven aquí como siempre. */
+    linkedPlatforms?: PanelPlatform[];
   } = {},
 ): Promise<EnqueuePublishResult> {
   const db = env.DB;
@@ -418,7 +424,7 @@ export async function tryEnqueueClipPublish(
   // lista. Una plataforma sin cuenta vinculada queda frenada con
   // motivo por el gate (nunca se publica en el canal de otro
   // idioma ni se auto-crea cuenta).
-  const linked = await linkedPlatforms(db, tenant, clipLang);
+  const linked = opts.linkedPlatforms ?? await linkedPlatforms(db, tenant, clipLang);
   let targetPlatforms = opts.platforms
     ? opts.platforms.filter((p): p is PanelPlatform => (PANEL_PLATFORMS as readonly string[]).includes(p))
     : [...new Set([...parsePlatforms(clip.platforms), ...linked])];
@@ -485,11 +491,11 @@ export async function tryEnqueueClipPublish(
     let floor = scheduledForMs;
     for (const p of targetPlatforms) {
       const lastP = await db.prepare(
-        "SELECT updated_at FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND kind = 'publish' AND state = 'posted' ORDER BY updated_at DESC LIMIT 1",
+        "SELECT updated_at FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND kind IN ('publish','publish_sabias_que') AND state = 'posted' ORDER BY updated_at DESC LIMIT 1",
       ).bind(tenant, p, clipLang).first<{ updated_at: number }>();
       if (lastP?.updated_at) floor = Math.max(floor, lastP.updated_at + MIN_PUBLISH_SPACING_MS);
       const pendP = await db.prepare(
-        "SELECT MAX(next_run_at) AS max_at FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND kind = 'publish' AND state = 'scheduled' AND next_run_at IS NOT NULL",
+        "SELECT MAX(next_run_at) AS max_at FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND kind IN ('publish','publish_sabias_que') AND state = 'scheduled' AND next_run_at IS NOT NULL",
       ).bind(tenant, p, clipLang).first<{ max_at: number | null }>();
       if (pendP?.max_at) floor = Math.max(floor, pendP.max_at + MIN_PUBLISH_SPACING_MS);
     }
@@ -519,7 +525,7 @@ export async function tryEnqueueClipPublish(
     // Última subida real (para el candidato y el ancla D2).
     const lastPosted = await db
       .prepare(
-        "SELECT updated_at FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND kind = 'publish' AND state = 'posted' ORDER BY updated_at DESC LIMIT 1",
+        "SELECT updated_at FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND kind IN ('publish','publish_sabias_que') AND state = 'posted' ORDER BY updated_at DESC LIMIT 1",
       )
       .bind(tenant, platform, clipLang)
       .first<{ updated_at: number }>();
@@ -541,12 +547,12 @@ export async function tryEnqueueClipPublish(
       candidate = lastPostedAtMs !== null ? lastPostedAtMs + randomPublishDelayMs(rng) : now;
       candidate = Math.max(candidate, now);
       // D2: ancla del primer job del día a ~00:00.
-      candidate = await anchorFirstJobOfDay(db, tenant, candidate, lastPostedAtMs, now, rng, "publish");
+      candidate = await anchorFirstJobOfDay(db, tenant, candidate, lastPostedAtMs, now, rng, "all");
       // (1) Invariante del programador: no crear un job pendiente
       // a menos de 90 min de otro pendiente de la misma
       // plataforma+idioma.
       const pending = await db.prepare(
-        "SELECT MAX(next_run_at) AS max_at FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND kind = 'publish' AND state = 'scheduled' AND next_run_at IS NOT NULL",
+        "SELECT MAX(next_run_at) AS max_at FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND kind IN ('publish','publish_sabias_que') AND state = 'scheduled' AND next_run_at IS NOT NULL",
       ).bind(tenant, platform, clipLang).first<{ max_at: number | null }>();
       if (pending?.max_at) candidate = Math.max(candidate, pending.max_at + MIN_PUBLISH_SPACING_MS);
       // (2) Escalonado entre plataformas del mismo clip en esta
@@ -555,7 +561,7 @@ export async function tryEnqueueClipPublish(
       if (lastCreatedAt) candidate = Math.max(candidate, lastCreatedAt + 15 * 60 * 1000);
     }
     // --- 2. Proyección rolling B3 ---
-    const proj = await projectRollingCandidate(db, tenant, platform, clipLang, candidate, rollingMaxFor(platform, eff), now, "publish");
+    const proj = await projectRollingCandidate(db, tenant, platform, clipLang, candidate, rollingMaxFor(platform, eff), now, "all");
     if (proj.blocked) {
       // P0 (2026-11-27): distinguir posted / proyectado /
       // excluidos en el motivo: los excluidos son programados que
@@ -576,7 +582,7 @@ export async function tryEnqueueClipPublish(
     const maxBase = platformMax(eff, toApiPlatform(platform));
     const max = accountDailyLimit !== null ? Math.min(accountDailyLimit, maxBase) : maxBase;
     const plan = effectiveDailyPlan(platform, settings, accountDailyLimit, accountDailyPlan);
-    const dailyBlock = await projectedDailyBlock(db, tenant, platform, clipLang, candidate, now, max, plan, "publish");
+    const dailyBlock = await projectedDailyBlock(db, tenant, platform, clipLang, candidate, now, max, plan, "all");
     if (dailyBlock) {
       blocked.push(`${platform}: ${dailyBlock}`);
       await logClipEvent(db, clip.id, "publicado", actor, `Publicación frenada en ${platform}: ${dailyBlock}.`, true, tenant);
@@ -593,28 +599,19 @@ export async function tryEnqueueClipPublish(
     refDayKey = santiagoDayKeyMs(candidate);
     // Topes POR plataforma+idioma (0019): solo cuentan las
     // publicaciones de ESE DÍA en este idioma (jobs.language).
-    const publishedToday = await db
-      .prepare(
-        "SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND kind = 'publish' AND state = 'posted' AND posted_day = ?",
-      )
-      .bind(tenant, platform, clipLang, refDayKey)
-      .first<{ n: number }>();
-    const clipToday = await db
-      .prepare(
-        "SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND clip_id = ? AND platform = ? AND state = 'posted' AND posted_day = ?",
-      )
-      .bind(tenant, clip.id, platform, refDayKey)
-      .first<{ n: number }>();
+    const publishedToday = await firstVisiblePosted<{ n: number }>(db,
+      "SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND kind IN ('publish','publish_sabias_que') AND state = 'posted' AND deleted_at IS NULL AND posted_day = ?",
+      [tenant, platform, clipLang, refDayKey]);
+    const clipToday = await firstVisiblePosted<{ n: number }>(db,
+      "SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND clip_id = ? AND platform = ? AND state = 'posted' AND deleted_at IS NULL AND posted_day = ?",
+      [tenant, clip.id, platform, refDayKey]);
     // POSTED-EVER (F1, spec 2026-11-24): el mismo clip ya salió
     // en ESTA plataforma otro día (sin filtro de día): el gate
     // solo miraba posted_day=hoy y por eso el 102 se duplicó en
     // TikTok. El `posted_day` del posted más reciente va al motivo.
-    const clipEver = await db
-      .prepare(
-        "SELECT posted_day FROM jobs WHERE tenant_id = ? AND clip_id = ? AND platform = ? AND state = 'posted' ORDER BY updated_at DESC LIMIT 1",
-      )
-      .bind(tenant, clip.id, platform)
-      .first<{ posted_day: string | null }>();
+    const clipEver = await firstVisiblePosted<{ posted_day: string | null }>(db,
+      "SELECT posted_day FROM jobs WHERE tenant_id = ? AND clip_id = ? AND platform = ? AND state = 'posted' AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 1",
+      [tenant, clip.id, platform]);
     // MISMO CLIP EN OTRA PLATAFORMA (F2b, spec 2026-11-24):
     // `state IN ('posted','processing')`, no solo posted: un
     // hermano en `processing` cuenta como última subida del clip
@@ -690,6 +687,22 @@ export async function tryEnqueueClipPublish(
       }
       continue;
     }
+    // MEZCLA 3+3 (2026-12-11, decisión B): en automático, clips
+    // tiene 3 huecos/día por canal; sobre su mitad solo entra si
+    // «sabías que» no tiene material honesto para la suya
+    // (fallback registrado en checkDailyMix). Manual explícito
+    // no pasa por la mezcla (sigue con tope 6/rolling/espaciado).
+    if (!manual) {
+      const mix = await checkDailyMix(db, tenant, "clips", platform, clipLang, refDayKey, now, eff);
+      if (!mix.allowed && mix.reason) {
+        blocked.push(`${platform}: ${mix.reason}`);
+        await logClipEvent(db, clip.id, "publicado", actor, `Publicación frenada en ${platform}: ${mix.reason}.`, true, tenant);
+        if (opts.logToWorkerEvents) {
+          await logWorkerEvent(db, "mezcla_3_3", `Clip #${clip.id} frenado en ${platform}: ${mix.reason}.`, tenant);
+        }
+        continue;
+      }
+    }
     // P0 (2026-11-27, fallo abierto del juez): el gate pasó pero
     // la calidad NO se midió (pendiente_revision con hard_pasa
     // true). No es un aprobado: queda registrado en warnings (el
@@ -732,7 +745,9 @@ export async function tryEnqueueClipPublish(
       nextRunAt = candidate;
     }
     const blockedOut: string[] = [];
-    jobs.push(...(await enqueuePublishJobs(db, clip, accountIdByPlatform, title, caption, r2Key?.r2_key ?? null, manual, nextRunAt, [platform], opts.republish === true, refDayKey, blockedOut)));
+    const createdJobs = await enqueuePublishJobs(db, clip, accountIdByPlatform, title, caption, r2Key?.r2_key ?? null, manual, nextRunAt, [platform], opts.republish === true, refDayKey, blockedOut);
+    if (createdJobs.length > 0) noteMixJobCreated(db, tenant, platform, clipLang, refDayKey, "clips");
+    jobs.push(...createdJobs);
     // F1.4: un revive negado por tope de reintentos cuenta como
     // bloqueado con el motivo de tope (con el prefijo de la
     // plataforma, como los frenos del gate).
@@ -776,6 +791,7 @@ export async function enqueueSabiasQueJobs(
   platforms: PanelPlatform[],
   dayKey?: string,
   blockedOut?: string[],
+  nextRunAtMs: number | null = null,
 ): Promise<JobRow[]> {
   const created: JobRow[] = [];
   const day = dayKey ?? santiagoDayKey();
@@ -810,7 +826,7 @@ export async function enqueueSabiasQueJobs(
           .prepare(
             "UPDATE jobs SET state = 'scheduled', api_account_id = ?, title = ?, caption = ?, r2_key = ?, retryable = 1, last_error = NULL, next_run_at = ?, updated_at = ?, run_token = ?, slot_day = ?, manual = ? WHERE id = ? AND tenant_id = ?",
           )
-          .bind(accountId || null, resolved.title, resolved.caption, r2Key, null, nowMs(), null, null, 1, existing.id, sq.tenant_id)
+          .bind(accountId || null, resolved.title, resolved.caption, r2Key, nextRunAtMs, nowMs(), null, null, nextRunAtMs === null ? 1 : 0, existing.id, sq.tenant_id)
           .run();
         const row = await db.prepare("SELECT * FROM jobs WHERE id = ? AND tenant_id = ?").bind(existing.id, sq.tenant_id).first<JobRow>();
         if (row) created.push(row);
@@ -822,9 +838,9 @@ export async function enqueueSabiasQueJobs(
     const res = await db
       .prepare(
         "INSERT INTO jobs (tenant_id, kind, clip_id, sabias_que_id, platform, api_account_id, state, idempotency_key, title, caption, r2_key, language, attempts, retryable, next_run_at, created_at, updated_at, manual) " +
-          "VALUES (?, 'publish_sabias_que', NULL, ?, ?, ?, 'scheduled', ?, ?, ?, ?, ?, 0, 1, NULL, ?, ?, 1)",
+          "VALUES (?, 'publish_sabias_que', NULL, ?, ?, ?, 'scheduled', ?, ?, ?, ?, ?, 0, 1, ?, ?, ?, ?)",
       )
-      .bind(sq.tenant_id, sq.id, platform, accountId || null, key, resolved.title, resolved.caption, r2Key, language, nowMs(), nowMs())
+      .bind(sq.tenant_id, sq.id, platform, accountId || null, key, resolved.title, resolved.caption, r2Key, language, nextRunAtMs, nowMs(), nowMs(), nextRunAtMs === null ? 1 : 0)
       .run();
     const row = await db.prepare("SELECT * FROM jobs WHERE id = ? AND tenant_id = ?").bind(res.meta.last_row_id, sq.tenant_id).first<JobRow>();
     if (row) created.push(row);
@@ -909,44 +925,52 @@ export async function tryEnqueueSabiasQuePublish(
   for (const platform of targetPlatforms) {
     const seo = seoForPlatform(clip, platform);
     const lastPosted = await db
-      .prepare("SELECT updated_at FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND kind = 'publish_sabias_que' AND state = 'posted' ORDER BY updated_at DESC LIMIT 1")
+      .prepare("SELECT updated_at FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND kind IN ('publish','publish_sabias_que') AND state = 'posted' ORDER BY updated_at DESC LIMIT 1")
       .bind(tenant, platform, clipLang)
       .first<{ updated_at: number }>();
     const lastPostedAtMs = lastPosted?.updated_at ?? null;
-    // Manual inmediato: C = ahora (como "Publicar ahora" en clips).
-    const candidate = now;
+    // 2026-12-09: total canal 6 (clips+sabías que), espaciado
+    // combinado 90-120. Automático se programa a futuro; manual ahora.
+    let candidate = now;
+    if (opts.auto) {
+      candidate = lastPostedAtMs !== null ? Math.max(now, lastPostedAtMs + randomPublishDelayMs()) : now;
+      candidate = await anchorFirstJobOfDay(db, tenant, candidate, lastPostedAtMs, now, Math.random, "all");
+      const pending = await db.prepare("SELECT MAX(next_run_at) AS max_at FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND kind IN ('publish','publish_sabias_que') AND state = 'scheduled' AND next_run_at IS NOT NULL").bind(tenant, platform, clipLang).first<{ max_at: number | null }>();
+      if (pending?.max_at) candidate = Math.max(candidate, pending.max_at + MIN_PUBLISH_SPACING_MS);
+      const lastCreatedAt = jobs.length > 0 ? jobs[jobs.length - 1]!.next_run_at : null;
+      if (lastCreatedAt) candidate = Math.max(candidate, lastCreatedAt + 15 * 60 * 1000);
+    }
     // --- Proyección rolling B3 (misma que clips) ---
-    const proj = await projectRollingCandidate(db, tenant, platform, clipLang, candidate, sabiasQueRollingMaxFor(platform, eff), now, "publish_sabias_que");
+    const proj = await projectRollingCandidate(db, tenant, platform, clipLang, candidate, sabiasQueRollingMaxFor(platform, eff), now, "all");
     if (proj.blocked) {
       blocked.push(`${platform}: ${proj.blocked}`);
       await log(`Sabías que #${sq.id} frenado en ${platform}: ${proj.blocked}. (proyectado: ${proj.posted} posted + ${proj.scheduled} programados)`);
       continue;
     }
+    candidate = proj.candidate;
+    const candDayKey = santiagoDayKeyMs(candidate);
     // --- Tope diario proyectado B3.6 ---
     const accountDailyLimit = maturityByPlatform[platform]?.limit ?? null;
     const accountDailyPlan = maturityByPlatform[platform]?.plan ?? null;
     const maxBase = platformMax(eff, toApiPlatform(platform));
     const max = accountDailyLimit !== null ? Math.min(accountDailyLimit, maxBase) : maxBase;
     const plan = effectiveDailyPlan(platform, settings, accountDailyLimit, accountDailyPlan);
-    const dailyBlock = await projectedDailyBlock(db, tenant, platform, clipLang, proj.candidate, now, max, plan, "publish_sabias_que");
+    const dailyBlock = await projectedDailyBlock(db, tenant, platform, clipLang, candidate, now, max, plan, "all");
     if (dailyBlock) {
       blocked.push(`${platform}: ${dailyBlock}`);
       await log(`Sabías que #${sq.id} frenado en ${platform}: ${dailyBlock}.`);
       continue;
     }
     // --- Gate, evaluado en C' ---
-    const publishedToday = await db
-      .prepare("SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND kind = 'publish_sabias_que' AND state = 'posted' AND posted_day = ?")
-      .bind(tenant, platform, clipLang, refDayKey)
-      .first<{ n: number }>();
-    const sqToday = await db
-      .prepare("SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND sabias_que_id = ? AND platform = ? AND state = 'posted' AND posted_day = ?")
-      .bind(tenant, sq.id, platform, refDayKey)
-      .first<{ n: number }>();
-    const sqEver = await db
-      .prepare("SELECT posted_day FROM jobs WHERE tenant_id = ? AND sabias_que_id = ? AND platform = ? AND state = 'posted' ORDER BY updated_at DESC LIMIT 1")
-      .bind(tenant, sq.id, platform)
-      .first<{ posted_day: string | null }>();
+    const publishedToday = await firstVisiblePosted<{ n: number }>(db,
+      "SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND platform = ? AND language = ? AND kind IN ('publish','publish_sabias_que') AND state = 'posted' AND deleted_at IS NULL AND posted_day = ?",
+      [tenant, platform, clipLang, candDayKey]);
+    const sqToday = await firstVisiblePosted<{ n: number }>(db,
+      "SELECT COUNT(*) AS n FROM jobs WHERE tenant_id = ? AND sabias_que_id = ? AND platform = ? AND state = 'posted' AND deleted_at IS NULL AND posted_day = ?",
+      [tenant, sq.id, platform, candDayKey]);
+    const sqEver = await firstVisiblePosted<{ posted_day: string | null }>(db,
+      "SELECT posted_day FROM jobs WHERE tenant_id = ? AND sabias_que_id = ? AND platform = ? AND state = 'posted' AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 1",
+      [tenant, sq.id, platform]);
     const sqOther = await db
       .prepare("SELECT updated_at FROM jobs WHERE tenant_id = ? AND sabias_que_id = ? AND platform <> ? AND state IN ('posted','processing') ORDER BY updated_at DESC LIMIT 1")
       .bind(tenant, sq.id, platform)
@@ -973,8 +997,8 @@ export async function tryEnqueueSabiasQuePublish(
       clipLastPublishedOnPlatformDay: sqEver?.posted_day ?? null,
       clipLastPublishedOtherPlatformMs: sqOther?.updated_at ?? null,
       pausedUntilMs: accRow ? accountPausedUntilMs(settings, accRow.id) : null,
-      isRestDay: accRow ? isRestDayEffective(`acc-${accRow.id}`, now, settings, accRow.id, platform) : false,
-      nowMs: now,
+      isRestDay: accRow ? isRestDayEffective(`acc-${accRow.id}`, candidate, settings, accRow.id, platform) : false,
+      nowMs: candidate,
       accountLanguage: accountLanguageByPlatform[platform],
       accountReady: accountReadyByPlatform[platform],
       // auto=true (el ciclo): el día libre SÍ frena, como en el
@@ -986,10 +1010,21 @@ export async function tryEnqueueSabiasQuePublish(
       await log(`Sabías que #${sq.id} frenado en ${platform}: ${gate}.`);
       continue;
     }
+    // MEZCLA 3+3 (2026-12-11): espejo del de clips en automático.
+    if (opts.auto) {
+      const mix = await checkDailyMix(db, tenant, "sabias_que", platform, clipLang, candDayKey, now, eff);
+      if (!mix.allowed && mix.reason) {
+        blocked.push(`${platform}: ${mix.reason}`);
+        await log(`Sabías que #${sq.id} frenado en ${platform}: ${mix.reason}.`);
+        continue;
+      }
+    }
     const title = sq.seo_title || sq.tema;
     const caption = sq.seo_description || sq.seo_title || sq.tema;
     const blockedOut: string[] = [];
-    jobs.push(...(await enqueueSabiasQueJobs(db, sq, accountIdByPlatform, title, caption, sq.video_r2_key, [platform], refDayKey, blockedOut)));
+    const createdSqJobs = await enqueueSabiasQueJobs(db, sq, accountIdByPlatform, title, caption, sq.video_r2_key, [platform], candDayKey, blockedOut, opts.auto ? candidate : null);
+    if (createdSqJobs.length > 0) noteMixJobCreated(db, tenant, platform, clipLang, candDayKey, "sabias_que");
+    jobs.push(...createdSqJobs);
     for (const b of blockedOut) blocked.push(`${platform}: ${b}`);
   }
   const seen = new Set<number>();
