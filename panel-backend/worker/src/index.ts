@@ -585,16 +585,17 @@ export async function dispatchCerebro(env: Env, eventType: string, tenant: Tenan
   // aquí (misma regla que el throttle de 15 min: ver skill
   // d1-write-discipline). Sin guardián vigente (o viejo), se
   // dispara como siempre.
-  // EXENCIÓN panel-live en "restricted" (2026-12-12): el directo
-  // es el suministro — si restricted apaga panel-live, no entran
-  // clips nuevos y el día se queda sin material aunque publicar
-  // siga permitido. panel-live solo se frena en "essential-only"
-  // (>=90%: ahí sí manda la reserva). panel-watchdog sigue
-  // frenado en restricted y essential-only como hasta ahora.
-  if ((eventType === "panel-live" || eventType === "panel-watchdog") && !explicitUrl) {
+  // EXENCIÓN panel-live total (2026-12-12, segunda vuelta): el
+  // directo es el suministro y su coste es 1 token; el tope por
+  // tenant (3.500 escrituras) quedó obsoleto en régimen cuota-6
+  // (medido 4.194 hoy en clips-avc con la cuenta en 4.658/100.000)
+  // y el fallback por eventos empujaba a "essential-only" a media
+  // tarde: la exención solo-restricted de la mañana no bastó y el
+  // dispatch siguió 2,2 h sin salir. panel-live solo lo frena el
+  // circuito 7500 real. panel-watchdog sigue frenado.
+  if (eventType === "panel-watchdog" && !explicitUrl) {
     const guard = currentBudgetGuard();
-    const budgetBlocks = guard !== null && !guard.shouldWrite("dispatch") &&
-      !(eventType === "panel-live" && guard.level === "restricted");
+    const budgetBlocks = guard !== null && !guard.shouldWrite("dispatch");
     if (budgetBlocks) {
       await logDispatchSuppressed(env, tenant, eventType, `presupuesto D1 en nivel ${guard.level} (budget guard)`);
       return false;

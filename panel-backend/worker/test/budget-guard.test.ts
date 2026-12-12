@@ -158,8 +158,8 @@ describe("mapa de bases D1", () => {
     expect(d1DatabaseName("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")).toBe("db:aaaaaaaa");
   });
 
-  test("la base propia del tenant sale del nombre clips-avc-<tenant>", () => {
-    expect(tenantDatabaseId("sebastian")).toBe("ee97f58d-0b56-4617-9976-fcf0022edb54");
+  test("la base viva de sebastian es clips-avc; kaez clips-avc-kaez", () => {
+    expect(tenantDatabaseId("sebastian")).toBe("5cf19675-f905-4e49-b8f2-96ae0810fafd");
     expect(tenantDatabaseId("kaez")).toBe("7ce9af3c-110b-4ffe-8224-29ef0a3d78fa");
     expect(tenantDatabaseId("global")).toBeNull();
   });

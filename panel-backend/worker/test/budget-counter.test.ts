@@ -64,8 +64,8 @@ function graphqlStub(
 describe("fetchDailyWritesFromAnalytics (GraphQL mockeada)", () => {
   test("suma por base, separa el tenant y ordena de mayor a menor", async () => {
     const { fetchFn } = graphqlStub([
-      { databaseId: "ee97f58d-0b56-4617-9976-fcf0022edb54", rowsWritten: 3_000 },
-      { databaseId: "5cf19675-f905-4e49-b8f2-96ae0810fafd", rowsWritten: 500 },
+      { databaseId: "5cf19675-f905-4e49-b8f2-96ae0810fafd", rowsWritten: 3_000 },
+      { databaseId: "ee97f58d-0b56-4617-9976-fcf0022edb54", rowsWritten: 500 },
       { databaseId: "7ce9af3c-110b-4ffe-8224-29ef0a3d78fa", rowsWritten: 200 },
     ]);
     const w = await fetchDailyWritesFromAnalytics(envWithAnalytics(), "sebastian", NOW, fetchFn);
@@ -129,7 +129,7 @@ describe("readDailyWrites — analítica con fallback y caché en memoria", () =
     clearBudgetCounterCache();
     const { d1 } = makeBudgetDb();
     const { fetchFn } = graphqlStub([
-      { databaseId: "ee97f58d-0b56-4617-9976-fcf0022edb54", rowsWritten: 1_000 },
+      { databaseId: "5cf19675-f905-4e49-b8f2-96ae0810fafd", rowsWritten: 1_000 },
     ]);
     const w = await readDailyWrites(envWithAnalytics(), d1, "sebastian", NOW, fetchFn);
     expect(w.source).toBe("analytics");
@@ -165,7 +165,7 @@ describe("readDailyWrites — analítica con fallback y caché en memoria", () =
     clearBudgetCounterCache();
     const { d1 } = makeBudgetDb();
     const stub = graphqlStub([
-      { databaseId: "ee97f58d-0b56-4617-9976-fcf0022edb54", rowsWritten: 100 },
+      { databaseId: "5cf19675-f905-4e49-b8f2-96ae0810fafd", rowsWritten: 100 },
     ]);
     await readDailyWrites(envWithAnalytics(), d1, "sebastian", NOW, stub.fetchFn);
     await readDailyWrites(envWithAnalytics(), d1, "sebastian", NOW + MIN, stub.fetchFn);
@@ -176,7 +176,7 @@ describe("readDailyWrites — analítica con fallback y caché en memoria", () =
     clearBudgetCounterCache();
     const { d1 } = makeBudgetDb();
     const stub = graphqlStub([
-      { databaseId: "ee97f58d-0b56-4617-9976-fcf0022edb54", rowsWritten: 100 },
+      { databaseId: "5cf19675-f905-4e49-b8f2-96ae0810fafd", rowsWritten: 100 },
     ]);
     await readDailyWrites(envWithAnalytics(), d1, "sebastian", NOW, stub.fetchFn);
     await readDailyWrites(envWithAnalytics(), d1, "sebastian", NOW + 6 * MIN, stub.fetchFn);
@@ -205,8 +205,8 @@ describe("createBudgetGuard — nunca levanta (fail-open)", () => {
     clearBudgetCounterCache();
     const { d1 } = makeBudgetDb();
     const stub = graphqlStub([
-      { databaseId: "ee97f58d-0b56-4617-9976-fcf0022edb54", rowsWritten: 1_000 },
-      { databaseId: "5cf19675-f905-4e49-b8f2-96ae0810fafd", rowsWritten: 24_000 },
+      { databaseId: "5cf19675-f905-4e49-b8f2-96ae0810fafd", rowsWritten: 1_000 },
+      { databaseId: "ee97f58d-0b56-4617-9976-fcf0022edb54", rowsWritten: 24_000 },
     ]);
     const g = await createBudgetGuard(envWithAnalytics(), d1, "sebastian", NOW, stub.fetchFn);
     expect(g.level).toBe("notice");

@@ -98,3 +98,6 @@ CLIP_PUBLIC_BASE_URL = "https://pub-5f09f432fcae41dcb9e4d114ce8ff987.r2.dev"
 # (avc/sebastian). Sin esta var, Instagram de kaez fallaba siempre
 # con "video no procesable" (3 contenedores, 2026-11-22).
 WORKER_PUBLIC_URL = "https://avc-kaez.vikingosfoodspa.workers.dev"
+# Cuenta Cloudflare para la analítica D1 del guardián de presupuesto
+# (sin esto el contador caía al fallback de eventos y frenaba el dispatch).
+CLOUDFLARE_ACCOUNT_ID = "27afc37225a02fd92557f901c05dabee"

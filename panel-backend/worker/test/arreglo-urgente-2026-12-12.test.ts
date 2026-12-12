@@ -181,15 +181,17 @@ describe("dispatchCerebro budget/cuota/backoff", () => {
     expect(suppressed[0]?.message).toContain("restricted");
   });
 
-  test("essential-only: panel-live también se frena y deja evento", async () => {
+  test("essential-only: panel-live dispara igual (exención total), watchdog se frena", async () => {
     const { d1, raw } = makeDb();
     const f = mockFetchOk();
     setCurrentBudgetGuard(essentialOnly());
-    expect(await dispatchCerebro(envFor(d1), "panel-live", "sebastian")).toBe(false);
-    expect(f.calls()).toBe(0);
+    expect(await dispatchCerebro(envFor(d1), "panel-live", "sebastian")).toBe(true);
+    expect(f.calls()).toBe(1);
+    expect(await dispatchCerebro(envFor(d1), "panel-watchdog", "sebastian")).toBe(false);
+    expect(f.calls()).toBe(1);
     const suppressed = events(raw).filter((e) => e.message.includes("suprimido"));
     expect(suppressed.length).toBe(1);
-    expect(suppressed[0]?.message).toContain("essential-only");
+    expect(suppressed[0]?.message).toContain("panel-watchdog");
   });
 
   test("cuota 7500: suprimido con evento deduplicado", async () => {
@@ -314,6 +316,16 @@ describe("repairOrphanPublishJobs", () => {
     expect(r3.repaired).toBe(1);
     expect(jobRow(raw, unverified).state).toBe("scheduled");
     expect(jobRow(raw, unverified).api_account_id).toBe(12);
+  });
+
+  test("sin contenido (clip y sabías que nulos): descarte terminal, no huérfano eterno", async () => {
+    const { d1, raw } = makeDb();
+    seedAccount(raw, { id: 10, platform: "youtube", language: "es" });
+    const orphan = seedJob(raw, { clip_id: null, sabias_que_id: null, platform: "youtube_shorts", api_account_id: null, state: "scheduled" });
+    const r = await repairOrphanPublishJobs(d1, "sebastian", NOW);
+    expect(r.discarded).toBe(1);
+    expect(jobRow(raw, orphan).state).toBe("failed");
+    expect(String(jobRow(raw, orphan).last_error)).toContain("sin contenido");
   });
 
   test("ambos tenants: la cuenta de sebastian no repara a kaez; acotado a 10", async () => {

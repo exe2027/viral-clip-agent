@@ -83,8 +83,8 @@ function combinedStub(opts: {
               accounts: [
                 {
                   d1AnalyticsAdaptiveGroups: [
-                    { sum: { rowsWritten: opts.tenantWrites ?? 3_000 }, dimensions: { date: "2026-11-20", databaseId: "ee97f58d-0b56-4617-9976-fcf0022edb54" } },
-                    { sum: { rowsWritten: (opts.globalWrites ?? 36_000) - (opts.tenantWrites ?? 3_000) }, dimensions: { date: "2026-11-20", databaseId: "5cf19675-f905-4e49-b8f2-96ae0810fafd" } },
+                    { sum: { rowsWritten: opts.tenantWrites ?? 3_000 }, dimensions: { date: "2026-11-20", databaseId: "5cf19675-f905-4e49-b8f2-96ae0810fafd" } },
+                    { sum: { rowsWritten: (opts.globalWrites ?? 36_000) - (opts.tenantWrites ?? 3_000) }, dimensions: { date: "2026-11-20", databaseId: "ee97f58d-0b56-4617-9976-fcf0022edb54" } },
                   ],
                 },
               ],
@@ -295,8 +295,8 @@ describe("readDailyPublishStats + buildDailyBudgetReport", () => {
         tenantWrites: 3_000,
         globalWrites: 36_000,
         perDatabase: [
-          { databaseId: "ee97f58d-0b56-4617-9976-fcf0022edb54", rowsWritten: 3_000 },
-          { databaseId: "5cf19675-f905-4e49-b8f2-96ae0810fafd", rowsWritten: 33_000 },
+          { databaseId: "5cf19675-f905-4e49-b8f2-96ae0810fafd", rowsWritten: 3_000 },
+          { databaseId: "ee97f58d-0b56-4617-9976-fcf0022edb54", rowsWritten: 33_000 },
         ],
         source: "analytics",
         fetchedAtMs: REPORT_TIME,
@@ -308,8 +308,8 @@ describe("readDailyPublishStats + buildDailyBudgetReport", () => {
       stats: { postedToday: 2, pending: 3, failedToday: 1 },
       quotaErrors: 0,
     });
-    expect(msg).toContain("clips-avc-sebastian: 3.000");
-    expect(msg).toContain("clips-avc: 33.000");
+    expect(msg).toContain("clips-avc: 3.000");
+    expect(msg).toContain("clips-avc-sebastian: 33.000");
     expect(msg).toContain("INSERT INTO worker_events");
     expect(msg).toContain("Publicadas: 2 · Pendientes: 3 · Fallidas hoy: 1");
     expect(msg).toContain("Errores 7500 hoy: 0.");

@@ -1186,7 +1186,14 @@ export async function repairOrphanPublishJobs(
       };
 
       if (!contentId) {
-        result.blocked++;
+        // Sin contenido (clip_id y sabias_que_id nulos para su kind,
+        // jobs 333/340 del 12-dic): no hay nada que reparar ni que
+        // publicar; saltarlo lo dejaba huérfano para siempre y el
+        // watchdog lo reportaba cada vez. Descarte terminal con motivo.
+        await discard(
+          `job sin contenido (${job.kind} con clip_id=${job.clip_id ?? "NULL"} y ` +
+            `sabias_que_id=${job.sabias_que_id ?? "NULL"} en ${platform}): no hay vídeo que publicar.`,
+        );
         continue;
       }
       // Hermano vivo del mismo contenido+plataforma: el huérfano

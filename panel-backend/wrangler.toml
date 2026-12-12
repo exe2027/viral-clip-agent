@@ -74,3 +74,6 @@ CLIP_PUBLIC_BASE_URL = "https://pub-5f09f432fcae41dcb9e4d114ce8ff987.r2.dev"
 # signVideoUrl firma /api/public-video con SESSION_SECRET propio;
 # la URL debe apuntar a este Worker, no al hardcodeado de r2.ts.
 WORKER_PUBLIC_URL = "https://avc.vikingosfoodspa.workers.dev"
+# Cuenta Cloudflare para la analítica D1 del guardián de presupuesto
+# (sin esto el contador caía al fallback de eventos y frenaba el dispatch).
+CLOUDFLARE_ACCOUNT_ID = "27afc37225a02fd92557f901c05dabee"

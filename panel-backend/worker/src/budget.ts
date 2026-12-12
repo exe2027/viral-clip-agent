@@ -116,7 +116,10 @@ export function d1DatabaseName(databaseId: string): string {
  *  si no está en el mapa: en ese caso el contador del tenant es
  *  desconocido y solo manda el ratio global. */
 export function tenantDatabaseId(tenant: Tenant): string | null {
-  const name = `clips-avc-${tenant}`;
+  // La base viva de sebastian es clips-avc (no clips-avc-sebastian,
+  // que es la copia sin cron): sin esto tenantWrites era null y el
+  // guardián decidía solo por el global o el fallback de eventos.
+  const name = tenant === "sebastian" ? "clips-avc" : `clips-avc-${tenant}`;
   for (const [id, n] of Object.entries(D1_DATABASE_NAMES)) {
     if (n === name) return id;
   }
