@@ -16,9 +16,17 @@
 //   visible; 401/403/404/410 = no visible (privado/borrado).
 // - Instagram/Facebook: fetch de la evidence_url; solo cuentan
 //   como invisible los marcadores inequívocos de «contenido no
-//   disponible» o un 404/410. El muro de login NO es prueba de
-//   invisibilidad (Instagram lo muestra también con vídeos
-//   públicos): eso es «desconocido» y no marca nada.
+//   disponible» o un 404/410 de una URL con shortcode real. Un
+//   200 genérico SIN el shortcode/id del vídeo en el HTML es
+//   «desconocido», no visible (2026-12-12: IG/FB sirven 200 con
+//   la página genérica/login también para contenido caído, y eso
+//   contaba como visible para los 6/día). Y un 404 de la URL
+//   fallback numérica (instagram.com/reel/<media_id numérico>,
+//   construida cuando no se pudo leer el permalink) tampoco es
+//   prueba: esa URL da 404 aunque el reel viva, así que sin
+//   confirmación (marcador de no disponible) es «desconocido» y
+//   nunca marca deleted_at. El muro de login tampoco prueba
+//   nada: «desconocido».
 // - Red caída / 5xx / timeout: desconocido, no marca nada.
 // Nunca se marca por una duda: solo invisible DEFINITIVO.
 //
@@ -77,24 +85,82 @@ export function visibilityProbeUrl(platform: string, evidenceUrl: string): strin
   return evidenceUrl;
 }
 
-/** Clasificación pura de una respuesta HTTP. */
+/** Shortcode/id del vídeo dentro de una evidence_url IG/FB, o
+ *  null si la URL no trae ninguno reconocible. IG: /reel/<code>,
+ *  /reels/<code>, /p/<code>, /tv/<code>. FB: /reel/<id>,
+ *  /videos/<id>, /watch?v=<id>, /share/r/<code>. */
+export function evidenceShortcode(platform: string, evidenceUrl: string): string | null {
+  let u: URL;
+  try {
+    u = new URL(evidenceUrl);
+  } catch {
+    return null;
+  }
+  const parts = u.pathname.split("/").filter(Boolean);
+  if (platform === "instagram_reels") {
+    const i = parts.findIndex((p) => p === "reel" || p === "reels" || p === "p" || p === "tv");
+    return i >= 0 && parts[i + 1] ? (parts[i + 1] as string) : null;
+  }
+  if (platform === "facebook_reels") {
+    const v = u.searchParams.get("v");
+    if (v) return v;
+    const i = parts.findIndex((p) => p === "reel" || p === "videos" || p === "video");
+    if (i >= 0 && parts[i + 1]) return parts[i + 1] as string;
+    const s = parts.findIndex((p) => p === "share");
+    if (s >= 0 && parts[s + 1] === "r" && parts[s + 2]) return parts[s + 2] as string;
+    return null;
+  }
+  return null;
+}
+
+/** ¿Es la URL fallback numérica? El publicador, si no puede leer
+ *  el permalink real, construye instagram.com/reel/<media_id>/
+ *  (id numérico largo, NO el shortcode alfanumérico) y lo mismo
+ *  en FB con el id del vídeo. Esa URL puede dar 404 con el
+ *  contenido vivo: su 404 no confirma nada. */
+export function isNumericFallbackUrl(platform: string, evidenceUrl: string): boolean {
+  const code = evidenceShortcode(platform, evidenceUrl);
+  return code !== null && /^\d+$/.test(code);
+}
+
+/** Clasificación pura de una respuesta HTTP. `evidenceUrl` es la
+ *  URL pública del job: en IG/FB decide si un 200 prueba algo
+ *  (trae el shortcode) y si un 404 confirma (shortcode real) o
+ *  no (fallback numérico). Sin evidenceUrl en IG/FB, un 200 es
+ *  genérico = unknown. */
 export function classifyVisibilityResponse(input: {
   platform: string;
   status: number;
   body: string;
   finalUrl?: string;
+  evidenceUrl?: string;
 }): VisibilityVerdict {
   const { platform, status, body } = input;
-  if (status === 404 || status === 410) return "invisible";
+  const isMeta = platform === "instagram_reels" || platform === "facebook_reels";
+  const lower = (body || "").toLowerCase();
+  const hasUnavailableMarker = UNAVAILABLE_MARKERS.some((m) => lower.includes(m));
+  if (status === 404 || status === 410) {
+    // 404 de fallback numérico sin confirmación: unknown, nunca
+    // deleted. Con marcador inequívoco en el cuerpo, sí confirma.
+    if (isMeta && input.evidenceUrl && isNumericFallbackUrl(platform, input.evidenceUrl) && !hasUnavailableMarker) {
+      return "unknown";
+    }
+    return "invisible";
+  }
   const isOembed = platform === "youtube_shorts" || platform === "tiktok";
   if (isOembed && (status === 401 || status === 403)) return "invisible";
   if (status >= 200 && status < 300) {
-    const lower = (body || "").toLowerCase();
-    if (UNAVAILABLE_MARKERS.some((m) => lower.includes(m))) return "invisible";
+    if (hasUnavailableMarker) return "invisible";
     // Muro de login: no prueba nada (IG/FB lo sirven también
     // para contenido público sin sesión).
     if ((input.finalUrl ?? "").includes("/accounts/login") || lower.includes("log in to instagram")) {
       return "unknown";
+    }
+    if (isMeta) {
+      // 200 genérico sin el shortcode/id en el HTML: unknown.
+      // Solo es visible si el cuerpo trae el código del vídeo.
+      const code = input.evidenceUrl ? evidenceShortcode(platform, input.evidenceUrl) : null;
+      if (!code || !(body || "").includes(code)) return "unknown";
     }
     return "visible";
   }
@@ -121,6 +187,7 @@ export async function probeVisibility(
       status: res.status,
       body,
       finalUrl: (res as { url?: string }).url ?? "",
+      evidenceUrl: url,
     });
     return { verdict, detail: `HTTP ${res.status}` };
   } catch (e) {

@@ -287,9 +287,24 @@ export function noteDispatchFailure(eventType: string, nowMs: number): void {
   }
 }
 
+/** Backoff máximo entre reintentos de dispatch (2026-12-12): tras
+ *  agotar la tabla 1/5/15/60, la espera se topa a 2 h. Antes, al
+ *  3.er fallo el dispatch quedaba muerto el resto del día (un
+ *  fallo transitorio de GitHub a las 09:00 apagaba panel-live
+ *  hasta mañana); ahora reintenta escalonado con techo de 2 h. */
+export const DISPATCH_RETRY_MAX_BACKOFF_MS = 2 * 60 * 60 * 1000;
+
+/** Espera (ms) que exige el freno tras `failures` fallos hoy:
+ *  tabla 1/5/15/60 min y, agotada la tabla, el techo de 2 h. */
+export function dispatchRetryDelayMs(failures: number): number {
+  if (failures < 1) return 0;
+  return Math.min(retryDelayMs(failures) ?? DISPATCH_RETRY_MAX_BACKOFF_MS, DISPATCH_RETRY_MAX_BACKOFF_MS);
+}
+
 /** ¿Se puede volver a intentar un dispatch de este tipo ahora?
- *  Mismo backoff y tope que los jobs: tras 1 fallo espera 1 min,
- *  tras 2 espera 5, tras 3 no se reintenta hoy. Sin fallos hoy,
+ *  Backoff escalonado 1/5/15/60 min con techo de 2 h (2026-12-12):
+ *  tras 3 fallos NO muere el resto del día, espera 15 min; tras 4,
+ *  60; del 5.º en adelante, 2 h entre intentos. Sin fallos hoy,
  *  siempre se puede. (El throttle de token de 15 min del dispatch
  *  ya es más estricto en el camino normal; este freno cubre el
  *  caso en que el fallo no emitió token y el throttle no engancha.) */
@@ -297,9 +312,13 @@ export function dispatchRetryAllowed(eventType: string, nowMs: number): boolean 
   const st = dispatchFailures.get(eventType);
   if (!st) return true;
   if (st.dayKey !== santiagoDayKeyOf(nowMs)) return true;
-  if (st.count >= MAX_RETRIES_PER_DAY) return false;
-  const delay = retryDelayMs(st.count) ?? 0;
-  return nowMs - st.lastMs >= delay;
+  return nowMs - st.lastMs >= dispatchRetryDelayMs(st.count);
+}
+
+/** Un dispatch aceptado limpia el freno: los fallos de antes del
+ *  éxito no deben encarecer el próximo fallo suelto. */
+export function noteDispatchSuccess(eventType: string): void {
+  dispatchFailures.delete(eventType);
 }
 
 /** Solo para tests: vacía el estado en memoria de fallos de dispatch. */

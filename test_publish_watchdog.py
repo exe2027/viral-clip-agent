@@ -277,6 +277,78 @@ def test_gate_hold_spacing():
     assert "a las" in when
 
 
+def _account_ctx(accounts, accounts_known=True):
+    now_ms = santiago_ms_for(DAY, "14:45")
+    rules = resolve_rules(LIVE_SETTINGS)
+    return build_context([], accounts, rules, now_ms, DAY,
+                         accounts_known=accounts_known)
+
+
+def _acct(account_id=10, platform="meta", language="es",
+          verify_ok=1, has_credential=1, tenant="sebastian"):
+    return {"id": account_id, "platform": platform,
+            "language": language, "label": "cuenta",
+            "status": "conectada", "verify_ok": verify_ok,
+            "has_credential": has_credential, "tenant_id": tenant,
+            "first_published_at": None, "published_count": 100,
+            "strikes": 0}
+
+
+def test_gate_hold_cuenta_2026_12_12():
+    """Espejo del barrido reparador: sin_cuenta / sin_credencial /
+    huérfano reparable / desconocido sin datos (antes todo era
+    sin_cuenta)."""
+    job = {"tenant_id": "sebastian", "platform": "instagram_reels",
+           "language": "es", "clip_id": None, "sabias_que_id": 7}
+    # Sin datos de cuentas (fuente panel): desconocido, no afirmar.
+    ctx = _account_ctx([], accounts_known=False)
+    assert gate_hold(dict(job, api_account_id=None), ctx)[0] \
+        == "desconocido_sin_datos"
+    # Id nulo + cuenta meta es verificada: huérfano reparable.
+    ctx = _account_ctx([_acct()])
+    reason, when = gate_hold(dict(job, api_account_id=None), ctx)
+    assert reason == "huerfano_reparable"
+    assert "barrido reparador" in when
+    # Id inexistente: también reparable.
+    assert gate_hold(dict(job, api_account_id=999), ctx)[0] \
+        == "huerfano_reparable"
+    # Id de otra familia/idioma (youtube en): reparable.
+    ctx = _account_ctx([_acct(), _acct(11, "youtube", "en")])
+    assert gate_hold(dict(job, api_account_id=11), ctx)[0] \
+        == "huerfano_reparable"
+    # Cuenta presente pero sin verificar / sin credencial.
+    ctx = _account_ctx([_acct(verify_ok=0)])
+    assert gate_hold(dict(job, api_account_id=None), ctx)[0] \
+        == "sin_credencial"
+    assert gate_hold(dict(job, api_account_id=10), ctx)[0] \
+        == "sin_credencial"
+    ctx = _account_ctx([_acct(has_credential=0)])
+    assert gate_hold(dict(job, api_account_id=10), ctx)[0] \
+        == "sin_credencial"
+    # Sin cuenta meta es (solo youtube): sin_cuenta.
+    ctx = _account_ctx([_acct(11, "youtube", "es")])
+    assert gate_hold(dict(job, api_account_id=None), ctx)[0] \
+        == "sin_cuenta"
+    # La cuenta de otro tenant no cuenta.
+    ctx = _account_ctx([_acct(tenant="kaez")])
+    assert gate_hold(dict(job, api_account_id=None), ctx)[0] \
+        == "sin_cuenta"
+
+
+def test_job_label_sabias_que_id():
+    from clipagent.publish_watchdog import _job_label, Q_ACCOUNTS, \
+        Q_JOBS_TODAY
+    label = _job_label({"id": 5, "clip_id": None,
+                        "sabias_que_id": 7,
+                        "platform": "tiktok",
+                        "tenant_id": "kaez"})
+    assert "sabías que 7" in label
+    assert "sabias_que_id" in Q_JOBS_TODAY
+    # has_credential booleano; la credencial nunca se selecciona.
+    assert "has_credential" in Q_ACCOUNTS
+    assert "credential_enc," not in Q_ACCOUNTS
+
+
 # --- Verificación de URLs --------------------------------------------------
 
 def _fake_http(mapping):

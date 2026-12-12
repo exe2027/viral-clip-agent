@@ -183,7 +183,7 @@ import { maybeRunSabiasQueDiscovery, runSabiasQueDiscovery } from "./discover";
 // Worker (ver self-migrate.ts); se retira la llamada tras verificar
 // en vivo, se conserva solo la lectura de estado en /api/health.
 import { ensureMigration0048, readMigration0046Status, readMigration0047Status, readMigration0048Status } from "./self-migrate";
-import { dispatchRetryAllowed, isD1QuotaError, isQuotaBreakerOpen, noteDispatchFailure, tripQuotaBreaker } from "./retry";
+import { dispatchRetryAllowed, isD1QuotaError, isQuotaBreakerOpen, noteDispatchFailure, noteDispatchSuccess, tripQuotaBreaker } from "./retry";
 import { GOOGLE_SCOPES, META_SCOPES } from "./publish/oauth-scopes";
 import {
   ENGAGEMENT_PLATFORMS,
@@ -499,7 +499,39 @@ export interface SabiasJobPayload {
   language: "es" | "en";
 }
 
-async function dispatchCerebro(env: Env, eventType: string, tenant: Tenant, youtubeUrl?: string, facebookUrl?: string, sabiasJob?: SabiasJobPayload): Promise<boolean> {
+// Evento de dispatch suprimido (2026-12-12): un dispatch frenado
+// por cuota 7500, backoff de reintentos o budget guard dejaba
+// CERO rastro (return false mudo) y el panel no podía explicar por
+// qué no salía panel-live. Ahora deja UN evento con el motivo,
+// deduplicado en memoria (1 intento por tenant+evento+motivo cada
+// 6 h, la misma ventana que la dedupe persistente de
+// logWorkerEvent) para no inundar: el ciclo corre cada minuto y
+// el freno puede durar horas. force=true: el aviso del freno de
+// presupuesto no puede silenciarlo el propio freno. Si D1 está en
+// 7500 la escritura morirá igual (y no consume cuota: la
+// rechazada no cuenta); el freno en memoria evita reintentarla
+// cada minuto. Mensaje ESTABLE (sin minutos restantes ni
+// contadores): la dedupe persistente casa por texto exacto.
+export const DISPATCH_SUPPRESSED_LOG_INTERVAL_MS = 6 * 3600 * 1000;
+const dispatchSuppressedLoggedAt = new Map<string, number>();
+
+/** Solo para tests: vacía la dedupe en memoria de suprimidos. */
+export function resetDispatchSuppressedLogState(): void {
+  dispatchSuppressedLoggedAt.clear();
+}
+
+async function logDispatchSuppressed(env: Env, tenant: Tenant, eventType: string, reason: string): Promise<void> {
+  const key = `${tenant}|${eventType}|${reason}`;
+  const now = Date.now();
+  const last = dispatchSuppressedLoggedAt.get(key);
+  if (last !== undefined && now - last < DISPATCH_SUPPRESSED_LOG_INTERVAL_MS) return;
+  dispatchSuppressedLoggedAt.set(key, now);
+  await logWorkerEvent(env.DB, "github_dispatch",
+    `Dispatch ${eventType} suprimido para ${tenant}: ${reason}.`, tenant, { force: true }).catch(() => {});
+}
+
+// Exportada para tests (M8), como triggerCircleCI.
+export async function dispatchCerebro(env: Env, eventType: string, tenant: Tenant, youtubeUrl?: string, facebookUrl?: string, sabiasJob?: SabiasJobPayload): Promise<boolean> {
   // Un Worker = un tenant: nunca se dispara (ni se emite token del
   // cerebro) para otro tenant. Falla en voz alta: el único llamador
   // de producción es el cron con env.TENANT.
@@ -517,13 +549,18 @@ async function dispatchCerebro(env: Env, eventType: string, tenant: Tenant, yout
   // se dispara: el token es una escritura que moriría con 7500 y
   // la corrida del cerebro no podría registrar nada en D1. Se
   // reanuda solo al liberarse la cuota (el circuito se cierra en
-  // el reset de las 00:00 UTC). Sin escribir el motivo (eso también
-  // es una escritura): el panel lo muestra con la alerta única.
-  if (isQuotaBreakerOpen(Date.now())) return false;
+  // el reset de las 00:00 UTC). 2026-12-12: deja UN evento
+  // deduplicado con el motivo (antes era mudo); si la escritura
+  // muere con el propio 7500, no consume cuota y la dedupe en
+  // memoria impide reintentarla cada minuto.
+  if (isQuotaBreakerOpen(Date.now())) {
+    await logDispatchSuppressed(env, tenant, eventType, "cuota D1 agotada (circuito 7500 abierto, se reanuda al reset 00:00 UTC)");
+    return false;
+  }
   // A4: freno de dispatch fallido (solo automáticos). Un dispatch
   // que falló sin emitir token no engancha el throttle de 15 min
-  // de abajo, así que este freno (backoff 1/5/15 + tope 3/día) es
-  // el que impide reintentarlo cada minuto.
+  // de abajo, así que este freno (backoff 1/5/15/60 con techo de
+  // 2 h, 2026-12-12) es el que impide reintentarlo cada minuto.
   // EXENCIÓN URL EXPLÍCITA (spec 2026-11-24, §3.6; generalizada
   // a Facebook en la spec 2026-11-25, §3.4): un dispatch panel-live
   // con youtube_url o facebook_url es una petición explícita del
@@ -536,18 +573,32 @@ async function dispatchCerebro(env: Env, eventType: string, tenant: Tenant, yout
   // no necesita exención, nace sin freno.
   const explicitUrl = eventType === "panel-live" && (!!youtubeUrl || !!facebookUrl);
   const automatic = eventType === "panel-live" || eventType === "panel-watchdog";
-  if (automatic && !explicitUrl && !dispatchRetryAllowed(eventType, Date.now())) return false;
+  if (automatic && !explicitUrl && !dispatchRetryAllowed(eventType, Date.now())) {
+    await logDispatchSuppressed(env, tenant, eventType, "backoff de reintentos de dispatch (fallos previos; techo 2 h entre intentos)");
+    return false;
+  }
   // Freno de presupuesto (A1, 2026-11-20): con el consumo por
   // encima del 70% del tope operativo, los dispatches
-  // automáticos frecuentes (panel-live, panel-watchdog) no se
-  // emiten: cada dispatch es un token nuevo en D1 + una corrida
-  // que escribe. panel-start (el usuario pulsa Iniciar) y
-  // panel-daily (1/día) NUNCA se frenan aquí (misma regla que el
-  // throttle de 15 min: ver skill d1-write-discipline). Sin
-  // guardián vigente (o viejo), se dispara como siempre.
+  // automáticos frecuentes no se emiten: cada dispatch es un
+  // token nuevo en D1 + una corrida que escribe. panel-start (el
+  // usuario pulsa Iniciar) y panel-daily (1/día) NUNCA se frenan
+  // aquí (misma regla que el throttle de 15 min: ver skill
+  // d1-write-discipline). Sin guardián vigente (o viejo), se
+  // dispara como siempre.
+  // EXENCIÓN panel-live en "restricted" (2026-12-12): el directo
+  // es el suministro — si restricted apaga panel-live, no entran
+  // clips nuevos y el día se queda sin material aunque publicar
+  // siga permitido. panel-live solo se frena en "essential-only"
+  // (>=90%: ahí sí manda la reserva). panel-watchdog sigue
+  // frenado en restricted y essential-only como hasta ahora.
   if ((eventType === "panel-live" || eventType === "panel-watchdog") && !explicitUrl) {
     const guard = currentBudgetGuard();
-    if (guard && !guard.shouldWrite("dispatch")) return false;
+    const budgetBlocks = guard !== null && !guard.shouldWrite("dispatch") &&
+      !(eventType === "panel-live" && guard.level === "restricted");
+    if (budgetBlocks) {
+      await logDispatchSuppressed(env, tenant, eventType, `presupuesto D1 en nivel ${guard.level} (budget guard)`);
+      return false;
+    }
   }
   // Throttle por lectura (2026-11-20, cuota D1): SOLO para los
   // dispatches automáticos frecuentes (panel-live, panel-watchdog).
@@ -622,6 +673,7 @@ async function dispatchCerebro(env: Env, eventType: string, tenant: Tenant, yout
     // enviado: un 4xx/5xx NO marca el día en maybeDispatchDaily
     // (se reintenta en el siguiente ciclo, con el freno).
     if (!res.ok && automatic) noteDispatchFailure(eventType, Date.now());
+    if (res.ok && automatic) noteDispatchSuccess(eventType);
     return res.ok;
   } catch (e) {
     if (automatic) noteDispatchFailure(eventType, Date.now());

@@ -349,7 +349,7 @@ describe("markFailed con el freno A4 (SQLite)", () => {
 });
 
 describe("freno de dispatch fallido", () => {
-  test("tras 1 fallo espera 1 min, tras 2 espera 5, tras 3 no hoy", () => {
+  test("tras 1 fallo espera 1 min, tras 2 espera 5, tras 3 espera 15 (2026-12-12: no muere el día)", () => {
     resetDispatchFailureState();
     const t0 = Date.parse("2026-11-20T12:00:00Z");
     expect(dispatchRetryAllowed("panel-live", t0)).toBe(true);
@@ -361,6 +361,9 @@ describe("freno de dispatch fallido", () => {
     expect(dispatchRetryAllowed("panel-live", t0 + 61_000 + 5 * MIN + 1000)).toBe(true);
     noteDispatchFailure("panel-live", t0 + 61_000 + 5 * MIN + 1000);
     expect(dispatchRetryAllowed("panel-live", t0 + 61_000 + 5 * MIN + 2000)).toBe(false);
+    // 2026-12-12: tras el 3.er fallo espera 15 min y reintenta el
+    // mismo día (antes quedaba muerto hasta mañana).
+    expect(dispatchRetryAllowed("panel-live", t0 + 61_000 + 5 * MIN + 1000 + 16 * MIN)).toBe(true);
     // Al día siguiente vuelve a tocar.
     expect(dispatchRetryAllowed("panel-live", t0 + 24 * 3600_000)).toBe(true);
   });

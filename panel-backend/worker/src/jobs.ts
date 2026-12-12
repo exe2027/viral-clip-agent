@@ -131,6 +131,7 @@ import {
 import {
   linkedPlatforms,
   maybeMarkSabiasQuePublished,
+  repairOrphanPublishJobs,
   tryEnqueueClipPublish,
   tryEnqueueSabiasQuePublish,
 } from "./enqueue";
@@ -141,10 +142,12 @@ export {
   idempotencyKey,
   linkedPlatforms,
   maybeMarkSabiasQuePublished,
+  repairOrphanPublishJobs,
   sabiasQueIdempotencyKey,
   tryEnqueueClipPublish,
   tryEnqueueSabiasQuePublish,
   type EnqueuePublishResult,
+  type OrphanRepairResult,
 } from "./enqueue";
 
 export type JobKind = "vod_check" | "cut" | "subtitle" | "package" | "publish" | "metrics" | "publish_sabias_que";
@@ -1936,6 +1939,16 @@ export async function runWorkerCycle(
   // esencial y no se frena.
   const guard = await createBudgetGuard(env, db, tenant, Date.now());
   setCurrentBudgetGuard(guard);
+  // Barrido reparador de huérfanos (2026-12-12): ANTES del
+  // auto-enqueue, para que el job reparado ya cuente como hermano
+  // vivo y no se encole un duplicado del mismo contenido. Acotado
+  // (10/ciclo, ambos kinds; cada tenant en su Worker y run-once
+  // corre los dos). Es reparación de la vía de publicación, no
+  // creación masiva: corre también en restricted, pero NO con el
+  // circuito 7500 abierto (sus UPDATE morirían con la cuota).
+  if (!isQuotaBreakerOpen(Date.now())) {
+    await repairOrphanPublishJobs(db, tenant, nowMs()).catch(() => undefined);
+  }
   // Auto-enqueue de tops medidos (2026-11-19): DESPUÉS del chequeo
   // isWorkerRunning — es el único punto donde /parar lo detiene —
   // y ANTES de procesar los jobs, para que lo encolado en este

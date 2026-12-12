@@ -4151,15 +4151,19 @@ export async function logClipEvent(
     .run();
 }
 
-export async function logWorkerEvent(db: D1Database, kind: string, message: string, tenant?: Tenant | null, opts?: { budget?: BudgetGuard; nowMsValue?: number }): Promise<void> {
+export async function logWorkerEvent(db: D1Database, kind: string, message: string, tenant?: Tenant | null, opts?: { budget?: BudgetGuard; nowMsValue?: number; force?: boolean }): Promise<void> {
   // Guardián de presupuesto (A1, 2026-11-20): en "restricted" o
   // "essential-only" los logs no se escriben. Sin guardián (o con
   // guardián viejo), se escribe como siempre. El guardián se pasa
   // explícito o se toma el vigente del ciclo (ver budget.ts:
   // setCurrentBudgetGuard): así el freno cubre todos los puntos
   // de log sin pasar el guardián por cada llamada.
+  // force (2026-12-12): SOLO para el evento deduplicado de dispatch
+  // suprimido — si el propio freno de presupuesto silenciara el
+  // aviso de que frenó, el panel no vería el motivo. La dedupe de
+  // 6 h de abajo sigue aplicando: 1 fila por motivo y ventana.
   const guard = opts?.budget ?? currentBudgetGuard();
-  if (guard && !guard.shouldWrite("log")) return;
+  if (!opts?.force && guard && !guard.shouldWrite("log")) return;
   // Defensa: casi todas las llamadas pasan el tenant; un evento
   // global sin dueño se guarda como "global", NUNCA como
   // "sebastian" (2026-11-19: atribuirle eventos sin dueño

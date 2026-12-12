@@ -157,7 +157,17 @@ export async function enqueuePublishJobs(
       fallbackCaption: caption,
       seoTags: clip.seo_tags,
     });
-    const accountId = accountIdByPlatform[platform] ?? 0;
+    // 2026-12-12: NUNCA crear/revivir un job sin cuenta. Antes el
+    // fallback era accountId=0: nacía un job scheduled con
+    // api_account_id NULL y key de cuenta 0 que el ciclo no podía
+    // publicar (huérfano) y que además bloqueaba por key al job
+    // bueno cuando la cuenta aparecía. Sin cuenta verificada, la
+    // plataforma queda bloqueada con motivo y no nace nada.
+    const accountId = accountIdByPlatform[platform];
+    if (!accountId || accountId <= 0) {
+      blockedOut?.push(`sin cuenta verificada en ${language}: no se crea job sin api_account_id`);
+      continue;
+    }
     let key = await idempotencyKey(clip.id, platform, accountId, day);
     let existing = await db
       .prepare("SELECT * FROM jobs WHERE tenant_id = ? AND idempotency_key = ? AND state IN ('scheduled','processing','posted','draft','failed')")
@@ -201,7 +211,7 @@ export async function enqueuePublishJobs(
           .prepare(
             "UPDATE jobs SET state = 'scheduled', api_account_id = ?, title = ?, caption = ?, r2_key = ?, retryable = 1, last_error = NULL, next_run_at = ?, updated_at = ?, run_token = ?, slot_day = ?, manual = ? WHERE id = ? AND tenant_id = ?",
           )
-          .bind(accountId || null, resolved.title, resolved.caption, r2Key, nowMs(), nowMs(), null, null, manual ? 1 : 0, existing.id, clip.tenant_id)
+          .bind(accountId, resolved.title, resolved.caption, r2Key, nowMs(), nowMs(), null, null, manual ? 1 : 0, existing.id, clip.tenant_id)
           .run();
         const row = await db.prepare("SELECT * FROM jobs WHERE id = ? AND tenant_id = ?").bind(existing.id, clip.tenant_id).first<JobRow>();
         if (row) created.push(row);
@@ -223,7 +233,7 @@ export async function enqueuePublishJobs(
         "INSERT INTO jobs (tenant_id, kind, clip_id, platform, api_account_id, state, idempotency_key, title, caption, r2_key, language, attempts, retryable, next_run_at, created_at, updated_at, manual) " +
           "VALUES (?, 'publish', ?, ?, ?, 'scheduled', ?, ?, ?, ?, ?, 0, 1, ?, ?, ?, ?)",
       )
-      .bind(clip.tenant_id, clip.id, platform, accountId || null, key, resolved.title, resolved.caption, r2Key, language, nextRunAtMs, nowMs(), nowMs(), manual ? 1 : 0)
+      .bind(clip.tenant_id, clip.id, platform, accountId, key, resolved.title, resolved.caption, r2Key, language, nextRunAtMs, nowMs(), nowMs(), manual ? 1 : 0)
       .run();
     const row = await db.prepare("SELECT * FROM jobs WHERE id = ? AND tenant_id = ?").bind(res.meta.last_row_id, clip.tenant_id).first<JobRow>();
     if (row) created.push(row);
@@ -807,7 +817,14 @@ export async function enqueueSabiasQueJobs(
       fallbackCaption: caption,
       seoTags: sq.seo_tags,
     });
-    const accountId = accountIdByPlatform[platform] ?? 0;
+    // 2026-12-12: espejo de enqueuePublishJobs — sin cuenta
+    // verificada no nace job (nada de key con cuenta 0 ni
+    // api_account_id NULL); la plataforma queda bloqueada.
+    const accountId = accountIdByPlatform[platform];
+    if (!accountId || accountId <= 0) {
+      blockedOut?.push(`sin cuenta verificada en ${language}: no se crea job sin api_account_id`);
+      continue;
+    }
     let key = await sabiasQueIdempotencyKey(sq.id, platform, accountId, day);
     let existing = await db
       .prepare("SELECT * FROM jobs WHERE tenant_id = ? AND idempotency_key = ? AND state IN ('scheduled','processing','posted','draft','failed')")
@@ -826,7 +843,7 @@ export async function enqueueSabiasQueJobs(
           .prepare(
             "UPDATE jobs SET state = 'scheduled', api_account_id = ?, title = ?, caption = ?, r2_key = ?, retryable = 1, last_error = NULL, next_run_at = ?, updated_at = ?, run_token = ?, slot_day = ?, manual = ? WHERE id = ? AND tenant_id = ?",
           )
-          .bind(accountId || null, resolved.title, resolved.caption, r2Key, nextRunAtMs, nowMs(), null, null, nextRunAtMs === null ? 1 : 0, existing.id, sq.tenant_id)
+          .bind(accountId, resolved.title, resolved.caption, r2Key, nextRunAtMs, nowMs(), null, null, nextRunAtMs === null ? 1 : 0, existing.id, sq.tenant_id)
           .run();
         const row = await db.prepare("SELECT * FROM jobs WHERE id = ? AND tenant_id = ?").bind(existing.id, sq.tenant_id).first<JobRow>();
         if (row) created.push(row);
@@ -840,7 +857,7 @@ export async function enqueueSabiasQueJobs(
         "INSERT INTO jobs (tenant_id, kind, clip_id, sabias_que_id, platform, api_account_id, state, idempotency_key, title, caption, r2_key, language, attempts, retryable, next_run_at, created_at, updated_at, manual) " +
           "VALUES (?, 'publish_sabias_que', NULL, ?, ?, ?, 'scheduled', ?, ?, ?, ?, ?, 0, 1, ?, ?, ?, ?)",
       )
-      .bind(sq.tenant_id, sq.id, platform, accountId || null, key, resolved.title, resolved.caption, r2Key, language, nextRunAtMs, nowMs(), nowMs(), nextRunAtMs === null ? 1 : 0)
+      .bind(sq.tenant_id, sq.id, platform, accountId, key, resolved.title, resolved.caption, r2Key, language, nextRunAtMs, nowMs(), nowMs(), nextRunAtMs === null ? 1 : 0)
       .run();
     const row = await db.prepare("SELECT * FROM jobs WHERE id = ? AND tenant_id = ?").bind(res.meta.last_row_id, sq.tenant_id).first<JobRow>();
     if (row) created.push(row);
@@ -1059,4 +1076,208 @@ export async function maybeMarkSabiasQuePublished(db: D1Database, sabiasQueId: n
   } catch {
     return false;
   }
+}
+
+// ---------------------------------------------------------------------------
+// Barrido reparador de jobs huérfanos (2026-12-12). Un job
+// publish/publish_sabias_que en draft/scheduled cuya cuenta es
+// NULL, ya no existe, o es de otra familia de plataforma u otro
+// idioma nunca puede publicar: el ciclo lo intentaba, rebotaba
+// «sin cuenta» y el hueco del día se perdía en silencio (los
+// huérfanos nacían del fallback cuenta 0 del enqueue, ya cerrado
+// arriba, y de cuentas borradas/revinculadas). Este barrido corre
+// en cada ciclo del Worker (cada tenant en su Worker; run-once
+// corre ambos) y re-resuelve la cuenta por tenant+familia+idioma:
+//
+//   - Cuenta lista (verificada + credencial): el job se repara
+//     (api_account_id nuevo, key de idempotencia recalculada con
+//     la cuenta real y el día de publicación) y se reprograma
+//     escalonado 15 min por plataforma+idioma dentro del ciclo.
+//   - Hermano vivo (scheduled/processing/posted) del mismo
+//     contenido+plataforma, o job ya existente con la key real:
+//     el huérfano es un duplicado y se descarta (failed terminal,
+//     retryable=0, motivo en last_error). Nunca dos vivos.
+//   - Sin cuenta verificada: queda en draft con last_error
+//     PRECISO (qué falta: vincular o verificar) y SIN bucle: si
+//     el motivo ya es ese, no se reescribe nada; cuando la cuenta
+//     aparezca, el siguiente barrido lo repara solo.
+//
+// Acotado: máximo ORPHAN_REPAIR_MAX_PER_CYCLE jobs por ciclo y
+// tenant, los más viejos primero. No toca processing/posted/
+// failed ni attempts (no es un fallo del contenido). Nunca lanza.
+// ---------------------------------------------------------------------------
+
+/** Tope de huérfanos procesados por ciclo y tenant. */
+export const ORPHAN_REPAIR_MAX_PER_CYCLE = 10;
+/** Escalonado entre reparados de la misma plataforma+idioma. */
+export const ORPHAN_REPAIR_STAGGER_MS = 15 * 60 * 1000;
+
+/** Familia de cuenta API de una plataforma de panel (la fila Meta
+ *  sirve a Instagram y Facebook; misma resolución que el enqueue). */
+export function accountFamilyForPlatform(platform: string): string {
+  if (platform === "youtube_shorts") return "youtube";
+  if (platform === "tiktok") return "tiktok";
+  return "meta";
+}
+
+export interface OrphanRepairResult {
+  scanned: number;
+  repaired: number;
+  discarded: number;
+  blocked: number;
+}
+
+export async function repairOrphanPublishJobs(
+  db: D1Database,
+  tenant: Tenant,
+  now: number,
+): Promise<OrphanRepairResult> {
+  const result: OrphanRepairResult = { scanned: 0, repaired: 0, discarded: 0, blocked: 0 };
+  let orphans: JobRow[] = [];
+  try {
+    const res = await db
+      .prepare(
+        "SELECT jobs.* FROM jobs LEFT JOIN api_accounts " +
+          "ON api_accounts.id = jobs.api_account_id AND api_accounts.tenant_id = jobs.tenant_id " +
+          "WHERE jobs.tenant_id = ? AND jobs.kind IN ('publish','publish_sabias_que') " +
+          "AND jobs.state IN ('draft','scheduled') " +
+          "AND jobs.platform IN ('youtube_shorts','tiktok','instagram_reels','facebook_reels') " +
+          "AND (jobs.api_account_id IS NULL OR api_accounts.id IS NULL " +
+          "OR api_accounts.platform <> CASE jobs.platform " +
+          "WHEN 'youtube_shorts' THEN 'youtube' WHEN 'tiktok' THEN 'tiktok' ELSE 'meta' END " +
+          "OR api_accounts.language <> jobs.language) " +
+          "ORDER BY jobs.updated_at ASC, jobs.id ASC LIMIT ?",
+      )
+      .bind(tenant, ORPHAN_REPAIR_MAX_PER_CYCLE)
+      .all<JobRow>();
+    orphans = res.results ?? [];
+  } catch (e) {
+    await logWorkerEvent(db, "reparacion_huerfanos",
+      `Barrido reparador de huérfanos no pudo leer la cola de ${tenant}: ${e instanceof Error ? e.message : String(e)}.`,
+      tenant).catch(() => undefined);
+    return result;
+  }
+  result.scanned = orphans.length;
+  const staggerByChannel = new Map<string, number>();
+  for (const job of orphans) {
+    try {
+      const platform = job.platform as PanelPlatform;
+      const language = job.language === "en" ? "en" : "es";
+      const family = accountFamilyForPlatform(platform);
+      const contentId = job.kind === "publish_sabias_que" ? (job.sabias_que_id ?? null) : job.clip_id;
+      const contentCol = job.kind === "publish_sabias_que" ? "sabias_que_id" : "clip_id";
+      const label = job.kind === "publish_sabias_que" ? `sabías que #${contentId}` : `clip #${contentId}`;
+
+      const discard = async (reason: string): Promise<void> => {
+        const changed = await db
+          .prepare(
+            "UPDATE jobs SET state = 'failed', retryable = 0, next_run_at = NULL, last_error = ?, " +
+              "run_token = NULL, slot_day = NULL, updated_at = ? " +
+              "WHERE id = ? AND tenant_id = ? AND state IN ('draft','scheduled')",
+          )
+          .bind(reason, now, job.id, tenant)
+          .run();
+        if ((changed.meta.changes ?? 0) > 0) {
+          result.discarded++;
+          await logWorkerEvent(db, "reparacion_huerfanos",
+            `Job huérfano #${job.id} (${label}, ${platform} ${language}) descartado: ${reason}`,
+            tenant).catch(() => undefined);
+        }
+      };
+
+      if (!contentId) {
+        result.blocked++;
+        continue;
+      }
+      // Hermano vivo del mismo contenido+plataforma: el huérfano
+      // sobra (publicarlo duplicaría el vídeo en esa red).
+      const sibling = await db
+        .prepare(
+          `SELECT id, state FROM jobs WHERE tenant_id = ? AND kind = ? AND ${contentCol} = ? ` +
+            "AND platform = ? AND id <> ? AND state IN ('scheduled','processing','posted') " +
+            "ORDER BY id ASC LIMIT 1",
+        )
+        .bind(tenant, job.kind, contentId, platform, job.id)
+        .first<{ id: number; state: string }>();
+      if (sibling) {
+        await discard(
+          `hermano vivo job #${sibling.id} (${sibling.state}) del mismo contenido en ${platform}; ` +
+            `el huérfano (api_account_id=${job.api_account_id ?? "NULL"}) no se publica dos veces.`,
+        );
+        continue;
+      }
+
+      const acc = await getApiAccountByPlatform(db, tenant, family, language);
+      const ready = !!acc && acc.verify_ok === 1 && !!(acc.credential_enc || acc.credential);
+      if (!acc || !ready) {
+        // Sin cuenta verificada: draft + motivo preciso, sin
+        // reescribir si ya dice exactamente eso (sin bucle de
+        // escrituras cada ciclo; el barrido lo repara solo en
+        // cuanto la cuenta esté lista).
+        const reason = !acc
+          ? `sin cuenta ${family} en ${language} para ${tenant}: job huérfano en ${platform} ` +
+            `(api_account_id=${job.api_account_id ?? "NULL"}) no reparable hasta vincular una cuenta verificada`
+          : `cuenta ${family} en ${language} sin verificar o sin credencial ` +
+            `(verify_ok=${acc.verify_ok ?? "NULL"}, credencial=${acc.credential_enc || acc.credential ? "sí" : "no"}): ` +
+            `job huérfano en ${platform} (api_account_id=${job.api_account_id ?? "NULL"}) no reparable hasta verificarla`;
+        result.blocked++;
+        if (job.state !== "draft" || job.last_error !== reason) {
+          await db
+            .prepare(
+              "UPDATE jobs SET state = 'draft', retryable = 0, next_run_at = NULL, last_error = ?, " +
+                "run_token = NULL, slot_day = NULL, updated_at = ? " +
+                "WHERE id = ? AND tenant_id = ? AND state IN ('draft','scheduled')",
+            )
+            .bind(reason, now, job.id, tenant)
+            .run();
+        }
+        continue;
+      }
+
+      // Cuenta lista: reprograma escalonado y recalcula la key con
+      // la cuenta real (la vieja era de cuenta 0/otra cuenta: si
+      // se conservara, un enqueue futuro con la cuenta buena
+      // crearía un duplicado con otra key).
+      const channel = `${platform}|${language}`;
+      const idx = staggerByChannel.get(channel) ?? 0;
+      const base = job.next_run_at && job.next_run_at > now ? job.next_run_at : now;
+      const nextRunAt = base + idx * ORPHAN_REPAIR_STAGGER_MS;
+      const dayKey = santiagoDayKeyMs(nextRunAt);
+      const key = job.kind === "publish_sabias_que"
+        ? await sabiasQueIdempotencyKey(contentId, platform, acc.id, dayKey)
+        : await idempotencyKey(contentId, platform, acc.id, dayKey);
+      const keyOwner = await db
+        .prepare("SELECT id, state FROM jobs WHERE tenant_id = ? AND idempotency_key = ? AND id <> ? LIMIT 1")
+        .bind(tenant, key, job.id)
+        .first<{ id: number; state: string }>();
+      if (keyOwner) {
+        await discard(
+          `ya existe el job #${keyOwner.id} (${keyOwner.state}) con la key real de ${platform} ` +
+            `cuenta #${acc.id} día ${dayKey}; el huérfano es un duplicado.`,
+        );
+        continue;
+      }
+      const changed = await db
+        .prepare(
+          "UPDATE jobs SET state = 'scheduled', api_account_id = ?, idempotency_key = ?, retryable = 1, " +
+            "last_error = NULL, next_run_at = ?, run_token = NULL, slot_day = NULL, updated_at = ? " +
+            "WHERE id = ? AND tenant_id = ? AND state IN ('draft','scheduled')",
+        )
+        .bind(acc.id, key, nextRunAt, now, job.id, tenant)
+        .run();
+      if ((changed.meta.changes ?? 0) > 0) {
+        staggerByChannel.set(channel, idx + 1);
+        result.repaired++;
+        await logWorkerEvent(db, "reparacion_huerfanos",
+          `Job huérfano #${job.id} (${label}, ${platform} ${language}) reparado: cuenta ${family} #${acc.id} ` +
+            `re-resuelta por tenant+familia+idioma y reprogramado escalonado.`,
+          tenant).catch(() => undefined);
+      }
+    } catch {
+      // Un huérfano que falla no tumba el barrido ni el ciclo: el
+      // siguiente ciclo lo reintenta (sigue draft/scheduled).
+      result.blocked++;
+    }
+  }
+  return result;
 }

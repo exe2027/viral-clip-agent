@@ -131,6 +131,17 @@ PLATFORM_FAMILY = {
     "facebook_reels": "facebook",
 }
 
+# Plataformas de publicación -> familia de CUENTA API
+# (api_accounts.platform): la fila Meta sirve a Instagram y
+# Facebook. Es la misma resolución tenant+familia+idioma que el
+# barrido reparador del Worker (enqueue.ts, 2026-12-12).
+ACCOUNT_FAMILY = {
+    "youtube_shorts": "youtube",
+    "tiktok": "tiktok",
+    "instagram_reels": "meta",
+    "facebook_reels": "meta",
+}
+
 # Estados de job que el ciclo del Worker toma como vencidos
 # (dueJobs: scheduled/processing con next_run_at vencido o NULL).
 DUE_STATES = ("scheduled", "processing")
@@ -437,6 +448,20 @@ class AccountCtx:
     published_today: int = 0
     posted_24h: int = 0
     last_published_at_ms: object = None
+    # 2026-12-12 (espejo del barrido reparador): idioma y estado
+    # de verificación/credencial para distinguir sin_cuenta /
+    # sin_credencial / huérfano reparable. has_credential None =
+    # la fuente no lo trae (no se afirma que falte); 0 = falta.
+    language: str = "es"
+    verify_ok: object = None
+    has_credential: object = None
+
+    @property
+    def ready(self):
+        """Cuenta lista para publicar: verificada y con
+        credencial (misma definición que el Worker)."""
+        return self.verify_ok == 1 and self.has_credential != 0 \
+            and self.has_credential is not False
 
 
 @dataclass
@@ -447,9 +472,14 @@ class WatchContext:
     worker_running: dict = field(default_factory=dict)
     day_key: str = ""
     now_ms: int = 0
+    # False cuando la fuente no trae cuentas (snapshot por panel):
+    # gate_hold responde desconocido_sin_datos en vez de afirmar
+    # sin_cuenta sin haber visto api_accounts.
+    accounts_known: bool = True
 
 
-def build_context(jobs, accounts, rules, now_ms, day_key):
+def build_context(jobs, accounts, rules, now_ms, day_key,
+                  accounts_known=True):
     """Contadores que el gate necesita, derivados de D1.
 
     jobs: filas de jobs (hoy + abiertos). accounts: filas de
@@ -457,7 +487,8 @@ def build_context(jobs, accounts, rules, now_ms, day_key):
     para el tope diario de SU cuenta y plataforma, para el
     rolling 24 h de SU cuenta y para el mismo-clip de hoy.
     """
-    ctx = WatchContext(rules=rules, day_key=day_key, now_ms=now_ms)
+    ctx = WatchContext(rules=rules, day_key=day_key, now_ms=now_ms,
+                       accounts_known=bool(accounts_known))
     limits = load_limits()
     warmup = (limits.get("warmup") or {})
     new_days = int(warmup.get("new_if_days") or 14)
@@ -478,7 +509,10 @@ def build_context(jobs, accounts, rules, now_ms, day_key):
             account_id=account_id, platform=platform, family=family,
             tenant=tenant, stage=stage, days=days,
             published_count=int(row.get("published_count") or 0),
-            strikes=int(row.get("strikes") or 0))
+            strikes=int(row.get("strikes") or 0),
+            language=(row.get("language") or "es"),
+            verify_ok=row.get("verify_ok"),
+            has_credential=row.get("has_credential"))
     day_start = now_ms - 24 * 3600000
     for job in (jobs or []):
         tenant = job.get("tenant_id")
@@ -489,7 +523,8 @@ def build_context(jobs, accounts, rules, now_ms, day_key):
         acct = ctx.accounts.get(key)
         if job.get("posted_day") == day_key:
             ctx.same_clip_today.add(
-                (tenant, job.get("clip_id"), job.get("platform"),
+                (tenant, job.get("clip_id"),
+                 job.get("sabias_que_id"), job.get("platform"),
                  account_id))
             if acct is not None:
                 acct.published_today += 1
@@ -515,17 +550,67 @@ def gate_hold(job, ctx):
     Espejo de SOLO LECTURA del gate del Worker (gate.ts): el
     Worker es la autoridad y decide al publicar; esto solo evita
     ciclos inútiles y explica el freno en el informe. Orden:
-    calentamiento -> tope diario -> rolling 24 h -> espaciamiento
-    -> mismo clip hoy.
+    cuenta -> calentamiento -> tope diario -> rolling 24 h ->
+    espaciamiento -> mismo clip hoy.
+
+    Cuenta (2026-12-12, espejo del barrido reparador del Worker):
+    antes todo era sin_cuenta. Ahora se distingue:
+      - desconocido_sin_datos: la fuente no trae api_accounts
+        (snapshot por panel): no se afirma nada de la cuenta.
+      - huerfano_reparable: api_account_id nulo/inexistente o de
+        otra familia/idioma, PERO hay cuenta verificada de
+        tenant+familia+idioma: el barrido del Worker lo repara
+        solo en el próximo ciclo.
+      - sin_credencial: hay cuenta de tenant+familia+idioma pero
+        sin verificar o sin credencial.
+      - sin_cuenta: no hay cuenta de tenant+familia+idioma.
     """
     tenant = job.get("tenant_id")
     account_id = job.get("api_account_id")
     platform = job.get("platform") or ""
     family = PLATFORM_FAMILY.get(platform, platform)
-    acct = ctx.accounts.get((tenant, account_id))
-    if acct is None:
+    if not ctx.accounts_known:
+        return ("desconocido_sin_datos",
+                "sin datos de cuentas en esta fuente (panel, sin "
+                "D1): no se puede saber si hay cuenta; decide el "
+                "Worker")
+    language = job.get("language") or "es"
+    account_family = ACCOUNT_FAMILY.get(platform, platform)
+    candidate = None
+    for a in ctx.accounts.values():
+        if a.tenant == tenant and a.platform == account_family \
+                and a.language == language:
+            candidate = a
+            break
+    acct = ctx.accounts.get((tenant, account_id)) \
+        if account_id else None
+    orphan = (
+        not account_id
+        or acct is None
+        or acct.platform != account_family
+        or acct.language != language)
+    if orphan:
+        if candidate is not None and candidate.ready:
+            return ("huerfano_reparable",
+                    f"api_account_id={account_id!r} huérfano, pero "
+                    f"hay cuenta {account_family} en {language} "
+                    f"verificada (#{candidate.account_id}): el "
+                    "barrido reparador del Worker lo re-resuelve "
+                    "en el próximo ciclo")
+        if candidate is not None:
+            return ("sin_credencial",
+                    f"cuenta {account_family} en {language} sin "
+                    "verificar o sin credencial: verificarla en "
+                    "el panel (el job además es huérfano: "
+                    f"api_account_id={account_id!r})")
         return ("sin_cuenta",
-                "sin cuenta API para este job: revisar en el panel")
+                f"sin cuenta {account_family} en {language} "
+                f"vinculada para {tenant}: vincularla en el panel")
+    if not acct.ready:
+        return ("sin_credencial",
+                f"cuenta {account_family} en {language} sin "
+                "verificar o sin credencial: verificarla en el "
+                "panel")
     rules = (ctx.rules.get(tenant) or {}).get(family) or {}
     if not rules:
         return ("sin_reglas",
@@ -558,8 +643,8 @@ def gate_hold(job, ctx):
         return ("espaciamiento",
                 f"a las {_hhmm(nxt)} (mín {rules['spacing_h']} h "
                 "entre subidas en esta plataforma)")
-    if (tenant, job.get("clip_id"), platform, account_id) \
-            in ctx.same_clip_today:
+    if (tenant, job.get("clip_id"), job.get("sabias_que_id"),
+            platform, account_id) in ctx.same_clip_today:
         return ("mismo_clip_hoy",
                 "mañana (el mismo clip no se repite en la misma "
                 "plataforma y cuenta el mismo día)")
@@ -844,7 +929,8 @@ def find_cross_tenant_republish_block(d1, clip, job, jobs):
 
 Q_SETTINGS = "SELECT tenant_id, data FROM settings"
 Q_JOBS_TODAY = (
-    "SELECT id, kind, clip_id, platform, api_account_id, state, "
+    "SELECT id, kind, clip_id, sabias_que_id, platform, "
+    "api_account_id, state, "
     "idempotency_key, evidence_url, title, caption, r2_key, "
     "attempts, last_error, retryable, next_run_at, posted_day, "
     "created_at, updated_at, tenant_id, language, manual, slot_day "
@@ -852,8 +938,13 @@ Q_JOBS_TODAY = (
     "(posted_day = ? OR state IN ('scheduled', 'processing', "
     "'draft', 'failed', 'awaiting_captcha')) ORDER BY updated_at DESC"
 )
+# has_credential es un booleano calculado: la credencial en sí
+# NUNCA sale de D1 hacia el vigilante.
 Q_ACCOUNTS = (
     "SELECT id, platform, language, label, status, verify_ok, "
+    "CASE WHEN (credential_enc IS NOT NULL AND credential_enc <> '') "
+    "OR (credential IS NOT NULL AND credential <> '') "
+    "THEN 1 ELSE 0 END AS has_credential, "
     "tenant_id, first_published_at, published_count, strikes FROM "
     "api_accounts WHERE tenant_id IN ('sebastian', 'kaez')"
 )
@@ -1038,7 +1129,11 @@ class _Outcome:
 
 
 def _job_label(job):
-    return (f"job {job.get('id')} (clip {job.get('clip_id')}, "
+    if job.get("sabias_que_id"):
+        content = f"sabías que {job.get('sabias_que_id')}"
+    else:
+        content = f"clip {job.get('clip_id')}"
+    return (f"job {job.get('id')} ({content}, "
             f"{job.get('platform')}, {job.get('tenant_id')})")
 
 
@@ -1126,7 +1221,10 @@ def run(d1=None, bridge=None, http_get=None, now_ms=None, live=False,
     rules = resolve_rules(settings_rows)
     report["rules_from_d1"] = any(
         (rules.get(t) or {}).get("from_d1") for t in TENANTS)
-    ctx = build_context(jobs, accounts, rules, now, day_key)
+    # Solo la fuente D1 trae api_accounts: por panel, la cuenta es
+    # desconocido_sin_datos, no sin_cuenta (2026-12-12).
+    ctx = build_context(jobs, accounts, rules, now, day_key,
+                        accounts_known=source.startswith("D1"))
     ctx.worker_running = worker_running
 
     # 1. Clasificar todos los jobs.
@@ -1452,6 +1550,7 @@ def _build_simulate_clients(now_ms, day_key, down=True):
     def job(job_id, clip, platform, account, state, **kw):
         base = {
             "id": job_id, "kind": "publish", "clip_id": clip,
+            "sabias_que_id": None,
             "platform": platform, "api_account_id": account,
             "state": state, "idempotency_key": f"sim{job_id}",
             "evidence_url": "", "title": f"clip {clip}",
@@ -1521,11 +1620,13 @@ def _build_simulate_clients(now_ms, day_key, down=True):
     accounts = [
         {"id": 2, "platform": "youtube", "language": "es",
          "label": "YouTube", "status": "conectada", "verify_ok": 1,
+         "has_credential": 1,
          "tenant_id": "sebastian",
          "first_published_at": now_ms - 2 * 86400000,
          "published_count": 5, "strikes": 0},
         {"id": 5, "platform": "tiktok", "language": "es",
          "label": "TikTok ES", "status": "conectada", "verify_ok": 1,
+         "has_credential": 1,
          "tenant_id": "sebastian",
          "first_published_at": now_ms - 2 * 86400000,
          "published_count": 5, "strikes": 0},
