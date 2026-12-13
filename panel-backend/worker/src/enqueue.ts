@@ -876,7 +876,11 @@ export async function tryEnqueueSabiasQuePublish(
   const log = async (msg: string) => {
     await logWorkerEvent(db, "sabias_que", msg, tenant).catch(() => undefined);
   };
-  if (sq.estado !== "listo") {
+  // `listo` entra; `en_cola` completa las plataformas que le
+  // faltan (2026-12-13: el auto-enqueue lo reintenta con solo las
+  // plataformas sin job vigente; el botón Encolar sigue exigiendo
+  // listo en index.ts). Otro estado nunca encola.
+  if (sq.estado !== "listo" && sq.estado !== "en_cola") {
     const reason = `el sabías que no está listo (estado ${sq.estado}): apruébalo antes de encolar.`;
     await log(`Sabías que #${sq.id} frenado: ${reason}.`);
     return { jobs: [], blocked: [reason], warnings: [] };

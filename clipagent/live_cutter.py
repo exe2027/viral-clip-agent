@@ -532,13 +532,17 @@ def _definitive_package(n, peak_ts, score, detail, median_score,
     from .ingest import sample_messages
     from .moment_card import build_moment_card
     d = detail or {}
+    # Juego REAL de la categoría verificada (2026-12-13): antes
+    # todo el camino live etiquetaba GTA 6 y un directo de
+    # Fortnite Infinite salía con título/tags de GTA.
+    game = supported_game(category) or "GTA VI"
     transcript_text = _transcript_text_from_sub(sub)
     try:
         card = build_moment_card(
             clip_path=None, chat_path=chat_path,
             srt_path=(sub or {}).get("srt"),
             transcript_path=(sub or {}).get("transcript"),
-            streamer=streamer or "", game="GTA 6",
+            streamer=streamer or "", game=game,
             game_source="categoría verificada (live)",
             language=lang if lang in ("es", "en") else "es",
             peak_ts_vod=peak_ts, clip_start_vod=rec_start,
@@ -551,7 +555,7 @@ def _definitive_package(n, peak_ts, score, detail, median_score,
     except Exception as e:  # noqa: BLE001 - ficha mínima, no tumba
         print(f"[paquete] ficha del momento falló ({e})",
               flush=True)
-        card = {"game": "GTA 6", "streamer": streamer or "",
+        card = {"game": game, "streamer": streamer or "",
                 "language": lang, "transcript_text": transcript_text,
                 "risas": d.get("risas", 0), "hype": d.get("hype", 0)}
     if not (card.get("transcript_text") or "").strip() \
@@ -572,7 +576,7 @@ def _definitive_package(n, peak_ts, score, detail, median_score,
             risas=d.get("risas", 0), hype=d.get("hype", 0),
             median_score=median_score, all_scores=[],
             lang=lang, examples=examples, moment_card=card,
-            game="GTA 6", streamer=streamer, vod_id=vod_id,
+            game=game, streamer=streamer, vod_id=vod_id,
             register=True, visible=visible, layout=layout,
             recent_titles=recent_titles,
             dedupe_verified=dedupe_verified,
@@ -621,7 +625,8 @@ def _publication_package(reviewed, detector, peak_ts, score, multiple,
         pub_pkg_full, _pub_seo = pre_corte_package(
             chat_path, peak_ts, score, multiple, detail,
             median_score=median_score, all_scores=[],
-            lang=lang, game="GTA 6", streamer=streamer,
+            lang=lang, game=supported_game(category) or "GTA VI",
+            streamer=streamer,
             clip_start=rec_start, duration=CLIP_DURATION_S,
             category=category, visible=visible)
         return {
@@ -1163,9 +1168,10 @@ class LiveCutterSession(LiveSession):
         # categoría actual; en replay, el capítulo del VOD.
         ok, category, source = self.gate.check(
             peak_ts, chat_path=getattr(self.gate, "chat_path", None))
-        if not ok:
+        game = supported_game(category)
+        if not ok or not game:
             reason = (f"categoría {category!r} ({source}): no es "
-                      f"GTA VI, no se corta")
+                      f"GTA VI ni Fortnite Infinite, no se corta")
             self.skipped.append(
                 {"ts": peak_ts, "reason": reason,
                  "category": category, "source": source,
@@ -1243,20 +1249,21 @@ class LiveCutterSession(LiveSession):
                 _other_bridge = None
                 try:
                     _my_cap = TenantCapacity(
-                        self.bridge.get_counters())
+                        self.bridge.publish_health())
                 except Exception:  # noqa: BLE001 - fail-open
                     pass
                 try:
                     _other_bridge, _ = other_tenant_bridge()
                     if _other_bridge is not None:
                         _other_cap = TenantCapacity(
-                            _other_bridge.get_counters())
+                            _other_bridge.publish_health())
                 except Exception:  # noqa: BLE001 - fail-open
                     pass
                 _decision, _why = decide_moment(
                     _key, "clips", _my_tenant, _my_cap,
                     other_capacity=_other_cap,
-                    in_other_queue=False, in_my_queue=False)
+                    in_other_queue=False, in_my_queue=False,
+                    language=self.lang)
                 if _decision in ("del_otro", "sin_cupo"):
                     self.skipped.append(
                         {"ts": peak_ts,
@@ -1293,7 +1300,7 @@ class LiveCutterSession(LiveSession):
             chat_path = _chat_json_path(self.detector.messages)
             reviewed = review_peak(
                 window_path, detail, multiple, chat_path, peak_ts,
-                score, game="GTA 6", lang=self.lang,
+                score, game=game, lang=self.lang,
                 streamer=self.streamer, cfg=self.cfg)
             reviewed["peak_ts"] = peak_ts
             self._reviewed_peaks.append(reviewed)
@@ -1572,7 +1579,7 @@ class LiveCutterSession(LiveSession):
         if platform_packages:
             package["platform_packages"] = platform_packages
         package["category"] = category
-        package["game"] = "GTA 6"
+        package["game"] = game
         package["category_source"] = source
         package["origin"] = "live"
         package["peak_ts"] = peak_ts
@@ -1618,7 +1625,7 @@ class LiveCutterSession(LiveSession):
             "duration_s": clip_duration,
             "plantilla": plantilla,
             "category": category, "category_source": source,
-            "game": "GTA 6", "origin": "live",
+            "game": game, "origin": "live",
             "score": score, "multiple": multiple,
             "viral_total": viral_total,
             "viral_auto": viral_auto,
@@ -1935,7 +1942,10 @@ class LiveCutterSession(LiveSession):
                 pkg_tags = pkg.get("tags") or []
             except (OSError, ValueError):
                 yt_priority = None
-            _reason = (f"LIVE GTA VI ({record['category']}, "
+            _game = (supported_game(record.get("category"))
+                     or supported_game(record.get("game")))
+            _reason = (f"LIVE {_game or 'sin juego verificado'} "
+                       f"({record['category']}, "
                        f"{record['category_source']}) — hype "
                        f"{record.get('hype_score')} — viralidad "
                        f"{record.get('viral_total')}")
@@ -1981,7 +1991,7 @@ class LiveCutterSession(LiveSession):
                 # llevaba idioma y el panel lo dejaba en "es" por
                 # defecto, así que los clips EN iban a la cola ES.
                 "language": self.lang,
-                "game": supported_game(record.get("category")) or "GTA VI",
+                "game": _game or "Unknown",
                 "reason": _reason,
             }
             # 2026-11-19: el texto de miniatura viaja al panel

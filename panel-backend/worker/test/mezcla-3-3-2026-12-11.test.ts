@@ -48,11 +48,17 @@ function makeDb(): { d1: D1Database; raw: Database } {
       evidence_url TEXT, deleted_at INTEGER, last_error TEXT, created_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE clips (id INTEGER PRIMARY KEY, tenant_id TEXT NOT NULL, language TEXT NOT NULL DEFAULT 'es', archived INTEGER NOT NULL DEFAULT 0,
       status TEXT NOT NULL DEFAULT 'aprobado', video_r2_key TEXT NOT NULL DEFAULT 'clips/x.mp4', publish_blocked INTEGER NOT NULL DEFAULT 0,
-      score INTEGER NOT NULL DEFAULT 90, influencer_id INTEGER, created_at INTEGER NOT NULL DEFAULT 0);
+      score INTEGER NOT NULL DEFAULT 90, influencer_id INTEGER, created_at INTEGER NOT NULL DEFAULT 0,
+      start_sec INTEGER NOT NULL DEFAULT 0, end_sec INTEGER NOT NULL DEFAULT 30, game TEXT NOT NULL DEFAULT 'GTA VI',
+      preview_seen INTEGER NOT NULL DEFAULT 1, subtitles_complete INTEGER NOT NULL DEFAULT 1, seo_overrides TEXT NOT NULL DEFAULT '[]',
+      viral TEXT NOT NULL DEFAULT '{"seo_scores":{"tiktok":90,"youtube_shorts":90,"instagram_reels":90,"facebook_reels":90},"quality_gate":{"decision":"aprobado","pasa":true,"gate_version":2,"contenido_principal":"gameplay","gameplay_verificado":true,"influencer_visible":true,"caption_verificado":true}}');
     CREATE TABLE influencers (id INTEGER PRIMARY KEY, tenant_id TEXT NOT NULL, permission INTEGER, active INTEGER);
     CREATE TABLE sabias_que (id INTEGER PRIMARY KEY, tenant_id TEXT NOT NULL, idioma TEXT NOT NULL DEFAULT 'es', estado TEXT NOT NULL DEFAULT 'listo',
       video_r2_key TEXT NOT NULL DEFAULT 'sq/x.mp4', verificacion TEXT NOT NULL DEFAULT 'plano a plano ok', platforms TEXT NOT NULL DEFAULT '[]',
-      seo_score INTEGER, score INTEGER NOT NULL DEFAULT 90);
+      seo_score INTEGER, score INTEGER NOT NULL DEFAULT 90, tema TEXT NOT NULL DEFAULT 'GTA 6 dato', seo_title TEXT NOT NULL DEFAULT 'GTA 6 dato',
+      seo_description TEXT NOT NULL DEFAULT 'desc', seo_tags TEXT NOT NULL DEFAULT '#GTA6', tipo TEXT NOT NULL DEFAULT 'dato_curioso',
+      fuente_autor TEXT NOT NULL DEFAULT 'autor', fuente_url TEXT NOT NULL DEFAULT 'https://example.com/x', fuente_credito TEXT NOT NULL DEFAULT 'Fuente',
+      guion TEXT NOT NULL DEFAULT 'guion', voz TEXT NOT NULL DEFAULT 'nandez', created_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE api_accounts (id INTEGER PRIMARY KEY, tenant_id TEXT NOT NULL, platform TEXT NOT NULL, language TEXT NOT NULL DEFAULT 'es',
       label TEXT NOT NULL DEFAULT 'cuenta', credential TEXT NOT NULL DEFAULT '', credential_enc TEXT NOT NULL DEFAULT 'v1:x',
       extra TEXT NOT NULL DEFAULT '', extra_enc TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'ok', note TEXT NOT NULL DEFAULT '',

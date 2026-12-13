@@ -40,7 +40,7 @@ export {
 // local (re-export no es import): refreshAccountMaturity lo usa
 // como tipo, así que hace falta este import local (fix tsc
 // TS2304 preexistente del merge v5.8.2).
-import { effectiveSettings, type EffectiveSettings } from "./settings";
+import { effectiveSettings, supportedGame, type EffectiveSettings } from "./settings";
 export {
   DAILY_FLOOR_PER_PLATFORM,
   DEFAULT_PANEL_SETTINGS,
@@ -2450,6 +2450,21 @@ export function sabiasQueViral(sq: SabiasQueRow): ViralData {
   return sq.viral ?? {};
 }
 
+/** Juego real de un «sabías que» (2026-12-13): la estampa del
+ *  descubridor (`juego=...` en verificacion) manda; si no hay
+ *  estampa, el tema/tags que nombran Fortnite; en último término
+ *  GTA VI (el banco histórico). Antes el adaptador hardcodeaba
+ *  "GTA VI" y un «sabías que» de Fortnite Infinite entraba al
+ *  gate etiquetado GTA 6. */
+export function sabiasQueGame(sq: Pick<SabiasQueRow, "tema" | "seo_title" | "seo_tags" | "verificacion">): string {
+  const m = /(?:^|\s)juego=([^;\n]+)/.exec(sq.verificacion ?? "");
+  const stamped = m ? supportedGame(m[1]!.trim()) : null;
+  if (stamped) return stamped;
+  const text = `${sq.tema ?? ""} ${sq.seo_title ?? ""} ${sq.seo_tags ?? ""}`;
+  if (/fortnite|barrier\s*bay/i.test(text)) return "Fortnite Infinite";
+  return "GTA VI";
+}
+
 export function sabiasQueToClipRow(sq: SabiasQueRow): ClipRow {
   const seoScores: Record<string, number> = {};
   if (sq.seo_score !== null && sq.seo_score !== undefined) {
@@ -2497,7 +2512,7 @@ export function sabiasQueToClipRow(sq: SabiasQueRow): ClipRow {
     needs_human_transcription: 0,
     subtitles_complete: 1,
     video_r2_key: sq.video_r2_key,
-    game: "GTA VI",
+    game: sabiasQueGame(sq),
     language: sq.idioma,
     source_key: sq.fuente_url,
   };

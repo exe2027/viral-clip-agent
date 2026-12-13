@@ -27,6 +27,7 @@ import type { D1Database, Env } from "./cloudflare";
 import type { Tenant } from "./auth";
 import {
   getSettings,
+  sabiasQueToClipRow,
   getTelegramLinkByTenant,
   hasRecentWorkerEvent,
   logWorkerEvent,
@@ -35,9 +36,12 @@ import {
   saveSettings,
   santiagoDayKeyMs,
   santiagoWallToUtcMs,
+  type ClipRow,
   type EffectiveSettings,
   type PanelPlatform,
+  type SabiasQueRow,
 } from "./db";
+import { publishGate, seoForPlatform } from "./gate";
 import { botConfigured, santiagoParts, sendTelegram, TELEGRAM_MAX_CHARS } from "./telegram";
 
 export const DAILY_MIX_TOTAL = 6;
@@ -147,10 +151,47 @@ export async function channelMixCounts(
 }
 
 /** Material honesto de una cola para este canal, sin job vigente
- *  ni posted visible en él. Acotado (LIMIT 10: solo importa si
- *  llega a completar la mitad). Si el auto-publicar de esa cola
- *  está apagado, su material no va a salir solo: cuenta 0 y la
- *  otra cola completa por fallback. */
+ *  ni posted visible en él. Solo importa si llega a completar la
+ *  mitad (3): lectura acotada de 300 filas prefiltradas hasta
+ *  encontrar 3 publicables o agotar la cola — antes una sola
+ *  página de 50 con la cabeza podrida afirmaba «sin material» (o
+ *  al revés, contaba como publicable lo que el gate frena).
+ *
+ *  PUBLICABLE = pasa el publishGate REAL (2026-12-13): antes los
+ *  clips se contaban con score+vídeo y un «rechazado» de calidad,
+ *  así un clip sin subtítulos/sin veredicto v2/SEO<80/sin
+ *  categoría/permiso contaba como material de su mitad y la otra
+ *  cola no completaba por fallback: el día cerraba bajo 6 con
+ *  «material» fantasma. Los «sabías que» tampoco miraban su score
+ *  (viralidad propia 45): uno con score 10 contaba igual. Se
+ *  evalúa el MATERIAL, no la cuenta (cuota/espaciamiento/
+ *  credencial van aparte, como en publish-health): contadores a
+ *  0 y cuenta lista, para que «hay material pero la cuenta está
+ *  caída» no se confunda con «no hay material».
+ *  Si el auto-publicar de esa cola está apagado, su material no
+ *  va a salir solo: cuenta 0 y la otra cola completa. */
+
+async function busyOnChannel(
+  db: D1Database,
+  tenant: Tenant,
+  kind: string,
+  idColumn: "clip_id" | "sabias_que_id",
+  id: number,
+  platform: PanelPlatform,
+): Promise<boolean> {
+  const busy = await db
+    .prepare(
+      `SELECT id, state, deleted_at FROM jobs WHERE tenant_id = ? AND kind = ? ` +
+        `AND ${idColumn} = ? AND platform = ? AND state IN ('scheduled','processing','awaiting_captcha','posted') LIMIT 5`,
+    )
+    .bind(tenant, kind, id, platform)
+    .all<{ id: number; state: string; deleted_at: number | null }>()
+    .catch(() => ({ results: [] as Array<{ id: number; state: string; deleted_at: number | null }> }));
+  return (busy.results ?? []).some(
+    (j) => j.state !== "posted" || j.deleted_at === null || j.deleted_at === undefined,
+  );
+}
+
 export async function queuePublishableForChannel(
   db: D1Database,
   tenant: Tenant,
@@ -160,17 +201,23 @@ export async function queuePublishableForChannel(
   eff: EffectiveSettings,
 ): Promise<number> {
   try {
+    const settings = eff as unknown as Record<string, unknown>;
+    const accountLanguage = language === "en" ? "en" : "es";
     if (queue === "sabias_que") {
       if (!eff.sabias_que_auto_publish) return 0;
-      let rows: Array<{ id: number; platforms: string; seo_score: number | null; video_r2_key: string; verificacion: string }>;
+      let rows: SabiasQueRow[];
       try {
+        // Una lectura acotada (300) prefiltrada por estado/vídeo;
+        // la evaluación para en cuanto hay 3 publicables.
         const res = await db
           .prepare(
-            "SELECT id, platforms, seo_score, video_r2_key, verificacion FROM sabias_que " +
-              "WHERE tenant_id = ? AND idioma = ? AND estado = 'listo' ORDER BY score DESC LIMIT 50",
+            "SELECT * FROM sabias_que " +
+              "WHERE tenant_id = ? AND idioma = ? AND estado IN ('listo','en_cola') " +
+              "AND video_r2_key <> '' " +
+              "ORDER BY score DESC, created_at DESC, id DESC LIMIT 300",
           )
           .bind(tenant, language)
-          .all<{ id: number; platforms: string; seo_score: number | null; video_r2_key: string; verificacion: string }>();
+          .all<SabiasQueRow>();
         rows = res.results ?? [];
       } catch (e) {
         // Módulo sin instalar: no hay material «sabías que».
@@ -179,59 +226,80 @@ export async function queuePublishableForChannel(
       }
       let n = 0;
       for (const r of rows) {
-        if (!r.video_r2_key || !(r.verificacion ?? "").trim()) continue;
-        if (r.seo_score !== null && r.seo_score !== undefined && r.seo_score < eff.sabias_que_min_seo) continue;
+        if (n >= DAILY_MIX_PER_QUEUE) break;
+        if (!(r.verificacion ?? "").trim()) continue;
+        // Score propio (viralidad sabías-que, default 45): el
+        // mismo freno de tryEnqueueSabiasQuePublish. Sin score
+        // medido (null) no frena, como en el enqueue.
+        if (r.score !== null && r.score !== undefined && r.score < eff.sabias_que_min_virality) continue;
         let platforms: string[] = [];
         try {
           const parsed = JSON.parse(r.platforms || "[]") as unknown;
           if (Array.isArray(parsed)) platforms = parsed.filter((x): x is string => typeof x === "string");
         } catch { platforms = []; }
         if (platforms.length > 0 && !platforms.includes(platform)) continue;
-        const busy = await db
-          .prepare(
-            "SELECT id, state, deleted_at FROM jobs WHERE tenant_id = ? AND kind = 'publish_sabias_que' " +
-              "AND sabias_que_id = ? AND platform = ? AND state IN ('scheduled','processing','posted') LIMIT 5",
-          )
-          .bind(tenant, r.id, platform)
-          .all<{ id: number; state: string; deleted_at: number | null }>()
-          .catch(() => ({ results: [] as Array<{ id: number; state: string; deleted_at: number | null }> }));
-        const isBusy = (busy.results ?? []).some(
-          (j) => j.state !== "posted" || j.deleted_at === null || j.deleted_at === undefined,
-        );
-        if (!isBusy) n++;
-        if (n >= DAILY_MIX_PER_QUEUE) break;
+        const clip = sabiasQueToClipRow(r);
+        const seo = seoForPlatform(clip, platform);
+        const reason = publishGate(platform, {
+          clip,
+          seoScore: seo.score,
+          seoOverride: seo.override,
+          queue: "sabias_que",
+          publishedToday: 0,
+          publishedLast24h: 0,
+          lastPublishedAtMs: null,
+          streamerAllowed: true,
+          settings,
+          accountLanguage,
+          accountReady: true,
+        });
+        if (reason !== null) continue;
+        if (!(await busyOnChannel(db, tenant, "publish_sabias_que", "sabias_que_id", r.id, platform))) n++;
       }
       return n;
     }
     if (!eff.auto_publish_top) return 0;
     const res = await db
       .prepare(
-        "SELECT id, score, video_r2_key, viral FROM clips WHERE tenant_id = ? AND language = ? AND archived = 0 " +
-          "AND status IN ('en_carpeta','aprobado','programado') AND publish_blocked = 0 ORDER BY score DESC LIMIT 50",
+        "SELECT * FROM clips " +
+          "WHERE tenant_id = ? AND language = ? AND archived = 0 " +
+          "AND status IN ('en_carpeta','aprobado','programado') AND publish_blocked = 0 " +
+          "AND video_r2_key <> '' " +
+          "ORDER BY score DESC, created_at DESC, id DESC LIMIT 300",
       )
       .bind(tenant, language)
-      .all<{ id: number; score: number; video_r2_key: string; viral: string }>();
+      .all<ClipRow>();
     let n = 0;
-    for (const r of res.results ?? []) {
-      if (!r.video_r2_key || (r.score ?? 0) < (eff.min_virality ?? 45)) continue;
-      // Rechazado duro de calidad no es material honesto.
-      try {
-        const viral = JSON.parse(r.viral || "{}") as { quality_gate?: { decision?: string } };
-        if (viral.quality_gate?.decision === "rechazado") continue;
-      } catch { /* viral ilegible: el gate decide al encolar */ }
-      const busy = await db
-        .prepare(
-          "SELECT id, state, deleted_at FROM jobs WHERE tenant_id = ? AND kind = 'publish' " +
-            "AND clip_id = ? AND platform = ? AND state IN ('scheduled','processing','posted') LIMIT 5",
-        )
-        .bind(tenant, r.id, platform)
-        .all<{ id: number; state: string; deleted_at: number | null }>()
-        .catch(() => ({ results: [] as Array<{ id: number; state: string; deleted_at: number | null }> }));
-      const isBusy = (busy.results ?? []).some(
-        (j) => j.state !== "posted" || j.deleted_at === null || j.deleted_at === undefined,
-      );
-      if (!isBusy) n++;
+    for (const clip of res.results ?? []) {
       if (n >= DAILY_MIX_PER_QUEUE) break;
+      if ((clip.score ?? 0) < (eff.min_virality ?? 45)) continue;
+      // Permiso del streamer: solo se consulta si el clip tiene
+      // influencer (sin JOIN: la lectura queda simple y acotada).
+      let streamerAllowed = clip.influencer_id == null;
+      if (!streamerAllowed) {
+        const inf = await db
+          .prepare("SELECT permission, active FROM influencers WHERE id = ? AND tenant_id = ?")
+          .bind(clip.influencer_id, tenant)
+          .first<{ permission: number | null; active: number | null }>()
+          .catch(() => null);
+        streamerAllowed = inf?.permission === 1 && inf?.active === 1;
+      }
+      const seo = seoForPlatform(clip, platform);
+      const reason = publishGate(platform, {
+        clip,
+        seoScore: seo.score,
+        seoOverride: seo.override,
+        queue: "clips",
+        publishedToday: 0,
+        publishedLast24h: 0,
+        lastPublishedAtMs: null,
+        streamerAllowed,
+        settings,
+        accountLanguage,
+        accountReady: true,
+      });
+      if (reason !== null) continue;
+      if (!(await busyOnChannel(db, tenant, "publish", "clip_id", clip.id, platform))) n++;
     }
     return n;
   } catch {
@@ -243,12 +311,15 @@ export async function queuePublishableForChannel(
   }
 }
 
-// Cache corta por base (WeakMap: los tests con FakeD1 distintos
-// no se contaminan): dentro de un ciclo, varios clips preguntan
-// por el mismo canal; 30 s basta y el job creado incrementa el
-// conteo cacheado (noteMixJobCreated).
-const mixCache = new WeakMap<D1Database, Map<string, { at: number; counts: ChannelMixCounts }>>();
-const MIX_CACHE_TTL_MS = 30 * 1000;
+/** Caché corta de conteos por canal/día dentro del isolate: el
+ *  ciclo encola varios jobs seguidos y cada uno consultaba la
+ *  mezcla; noteMixJobCreated mantiene el conteo al día entre
+ *  lecturas (TTL corto: un job de otro isolate se ve al vencer). */
+const MIX_CACHE_TTL_MS = 60 * 1000;
+const mixCache = new WeakMap<
+  D1Database,
+  Map<string, { at: number; counts: ChannelMixCounts }>
+>();
 
 export function noteMixJobCreated(
   db: D1Database,

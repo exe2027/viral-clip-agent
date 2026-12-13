@@ -532,6 +532,27 @@ class PanelBridge:
         self._ensure_login()
         return self._request("POST", f"/api/sabias-que/{item_id}/aprobar", body={})
 
+    def claim_sabias_generation(self):
+        """POST /api/sabias-que/generation-claim (claim atómico
+        anti-duplicado de la matrix live, 2026-12-13). Devuelve
+        el dict {claimed, claim_id, expires_at}."""
+        self._ensure_login()
+        return self._request(
+            "POST", "/api/sabias-que/generation-claim",
+            body={"action": "claim"})
+
+    def release_sabias_generation(self, claim_id):
+        self._ensure_login()
+        return self._request(
+            "POST", "/api/sabias-que/generation-claim",
+            body={"action": "release", "claim_id": claim_id})
+
+    def reject_sabias_que(self, item_id):
+        """POST /api/sabias-que/:id/rechazar (borrador inútil)."""
+        self._ensure_login()
+        return self._request(
+            "POST", f"/api/sabias-que/{item_id}/rechazar", body={})
+
     def list_sabias_que(self):
         """GET /api/sabias-que (lista del tenant, para el dedup
         entre tenants: la misma fuente no puede ser "sabías que"

@@ -10,7 +10,7 @@
 // mínimo para las consultas que tocan estas rutas) + tiempo
 // congelado con withFrozenDate (copia de analytics-auto.test.ts):
 // 2026-11-19T16:00Z = 13:00 en Santiago.
-import { describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import type { Env } from "../src/cloudflare";
 import {
   createSabiasQue,
@@ -27,8 +27,16 @@ import { qualityGateForClip } from "../src/quality-gate";
 import {
   autoEnqueueSabiasQue,
   maybeMarkSabiasQuePublished,
+  resetAutoEnqueueStateForTests,
   tryEnqueueSabiasQuePublish,
 } from "../src/jobs";
+
+// El freno A4 de sabías-que (2026-12-13) vive en memoria del
+// isolate: sin reset, un test que frena el #1 aparcaba el #1 de
+// los tests siguientes (mismo día congelado).
+beforeEach(() => {
+  resetAutoEnqueueStateForTests();
+});
 import {
   classifySabiasQueCandidate,
   detectLanguage,
@@ -758,10 +766,10 @@ describe("descubridor", () => {
     expect(detectLanguage("GTA 6 flying car glitch", "en")).toBe("en");
   });
   test("settings del descubridor: encendido por defecto, intervalo 6 h (2026-12-11 cuota D1)", () => {
-    expect(discoverySettingsFrom({})).toEqual({ enabled: true, intervalH: 6, lastRun: null });
+    expect(discoverySettingsFrom({})).toEqual({ enabled: true, intervalH: 6, lastRun: null, queryCursor: 0 });
     expect(discoverySettingsFrom({ sabias_que_discovery_enabled: false }).enabled).toBe(false);
     // 2026-12-11 cuota D1: mínimo 6 h manda sobre el valor guardado.
-    expect(discoverySettingsFrom({ sabias_que_discovery_enabled: true, sabias_que_discovery_interval_h: 1, sabias_que_discovery_last_run: 123 })).toEqual({ enabled: true, intervalH: 6, lastRun: 123 });
+    expect(discoverySettingsFrom({ sabias_que_discovery_enabled: true, sabias_que_discovery_interval_h: 1, sabias_que_discovery_last_run: 123 })).toEqual({ enabled: true, intervalH: 6, lastRun: 123, queryCursor: 0 });
   });
   test("dedup por fuente_url: el mismo video no crea dos candidatos", async () => {
     const db = new FakeD1();

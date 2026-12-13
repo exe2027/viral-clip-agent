@@ -1323,20 +1323,21 @@ def burn_and_enqueue(bridge, streamer, vod_id, out_dir, clip, cfg=None,
         _my_cap = TenantCapacity()
         _other_cap = None
         try:
-            _my_cap = TenantCapacity(bridge.get_counters())
+            _my_cap = TenantCapacity(bridge.publish_health())
         except Exception:  # noqa: BLE001 - fail-open
             pass
         try:
             _other_bridge, _ = other_tenant_bridge()
             if _other_bridge is not None:
                 _other_cap = TenantCapacity(
-                    _other_bridge.get_counters())
+                    _other_bridge.publish_health())
         except Exception:  # noqa: BLE001 - fail-open
             pass
         _decision, _why = decide_moment(
             _key, "clips", _my_tenant, _my_cap,
             other_capacity=_other_cap,
-            in_other_queue=False, in_my_queue=False)
+            in_other_queue=False, in_my_queue=False,
+            language=lang)
         if _decision in ("del_otro", "sin_cupo"):
             return None, f"cola compartida: {_why}"
         SharedPool().claim(_key, "clips", _my_tenant)

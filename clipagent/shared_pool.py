@@ -24,12 +24,19 @@ del cerebro calculan igual, no una tabla nueva en una D1:
    alguna vez. El sorteo del DUEÑO (`draw_owner`) sigue aparte:
    50/50 entre los tenants con cupo, sin mirar el puntaje. Dos
    sorteos distintos: el ORDEN mira el puntaje, el DUEÑO no.
-2. CUPO: el sorteo es SOLO entre los tenants con cupo de verdad
-   hoy (GET /api/counters del panel: remaining_to_cap_efectivo
-   > 0 en algún canal de esa cola; calentamiento, día libre y
-   credencial sin verificar ya vienen descontados ahí). Sin cupo,
-   el tenant no entra en el sorteo y el momento lo toma el otro
-   si él sí tiene: no se pierde, cambia de dueño.
+2. CUPO = DÉFICIT DE COLCHÓN (2026-12-13, antes cupo diario):
+   el sorteo es SOLO entre los tenants cuyo colchón de esa cola
+   (GET /api/publish-health: buffer[idioma:cola].deficit > 0,
+   objetivo 3/día × 2 días) aún necesita inventario. Con el cupo
+   de HOY lleno pero el colchón vacío, el momento SÍ se toma: va
+   a la Cola para mañana, no se descarta por el tope diario.
+   Sin déficit, el tenant no entra en el sorteo y el momento lo
+   toma el otro si él sí tiene déficit: no se pierde, cambia de
+   dueño. Y sin bridge del otro tenant VERIFICABLE (sin
+   credenciales o sin respuesta) NO se sortea ni se descarta:
+   el momento lo toma esta corrida, porque el otro puede no
+   correr nunca y el pico en vivo se perdería (antes el otro
+   contaba como elegible y el sorteo descartaba la mitad).
 3. REGISTRO: la cola compartida SE LEE de los paneles (la unión
    de las dos colas, vía el dedup entre tenants que ya existe) y
    SE ESCRIBE en el estado local del cerebro
@@ -162,49 +169,99 @@ def key_str(key):
     return "|".join(str(part) for part in key)
 
 
-class TenantCapacity:
-    """Cupo real de un tenant HOY para una cola, leído del panel.
+BUFFER_TARGET = 6  # 3/día × 2 días por idioma×formato
 
-    Se construye desde GET /api/counters (PanelBridge.
-    get_counters): `totals[cola].remaining_to_cap_efectivo` ya
-    descuenta calentamiento, día libre y credencial sin verificar
-    (cap_efectivo 0 en esos canales). Sin contadores (panel sin
-    respuesta) la capacidad es DESCONOCIDA y nunca bloquea: el
-    reparto sigue solo por turno (fail-open, como el dedup).
+
+class TenantCapacity:
+    """¿Necesita este tenant inventario de una cola? (colchón)
+
+    Se construye desde GET /api/publish-health: `buffer` trae
+    por idioma×formato el inventario futuro (publicable +
+    programado, máximo entre canales) y su déficit contra el
+    objetivo de 2 días. Capacidad = déficit > 0. NO es el cupo
+    diario (2026-12-13): un tenant que ya publicó 6 hoy pero
+    tiene el colchón vacío sigue necesitando momentos para
+    mañana, y descartarlos por `remaining_to_cap_efectivo`
+    dejaba la cola en cero al día siguiente.
+
+    Compatibilidad: un payload de /api/counters (sin `buffer`)
+    se interpreta como antes solo si trae
+    remaining_to_cap_efectivo — los llamadores actuales ya piden
+    publish-health. Sin datos (panel sin respuesta) la capacidad
+    es DESCONOCIDA: `known=False` y `has_capacity` fail-open
+    para el PROPIO tenant; para el OTRO, decide_moment no sortea
+    sin verificación (ver ahí).
     """
 
-    def __init__(self, counters=None):
-        self.known = counters is not None
-        self._remaining = {}
+    def __init__(self, health=None):
+        self.known = False
+        self._deficit = {}
         self._blocked = {}
-        if not counters:
+        if not health or not isinstance(health, dict):
             return
-        totals = counters.get("totals") or {}
-        for kind in ("clips", "sabias_que"):
-            row = totals.get(kind) or {}
-            self._remaining[kind] = int(
-                row.get("remaining_to_cap_efectivo")
-                if row.get("remaining_to_cap_efectivo") is not None
-                else row.get("remaining_to_cap", 0)
-            )
-        for ch in counters.get("channels") or []:
-            for kind in ("clips", "sabias_que"):
-                row = (ch.get("queues") or {}).get(kind) or {}
-                rem = int(row.get("remaining_to_cap_efectivo", 0))
-                self._remaining[kind] = max(self._remaining.get(kind, 0), rem)
+        buffer = health.get("buffer")
+        if isinstance(buffer, dict) and buffer:
+            self.known = True
+            for key, row in buffer.items():
+                if not isinstance(row, dict):
+                    continue
+                try:
+                    deficit = int(row.get("deficit") or 0)
+                except (TypeError, ValueError):
+                    deficit = 0
+                self._deficit[str(key)] = deficit
+            for ch in health.get("channels") or []:
                 if ch.get("bloqueo"):
-                    self._blocked.setdefault(kind, []).append(
-                        ch.get("bloqueo")
-                    )
+                    for kind in ("clips", "sabias_que"):
+                        self._blocked.setdefault(kind, []).append(
+                            ch.get("bloqueo"))
+            return
+        # Payload viejo de contadores: cupo diario como respaldo.
+        totals = health.get("totals") or {}
+        if totals:
+            self.known = True
+            for kind in ("clips", "sabias_que"):
+                row = totals.get(kind) or {}
+                rem = row.get("remaining_to_cap_efectivo")
+                if rem is None:
+                    rem = row.get("remaining_to_cap", 0)
+                try:
+                    self._deficit[kind] = int(rem or 0)
+                except (TypeError, ValueError):
+                    self._deficit[kind] = 0
+            for ch in health.get("channels") or []:
+                for kind in ("clips", "sabias_que"):
+                    row = (ch.get("queues") or {}).get(kind) or {}
+                    try:
+                        rem = int(row.get(
+                            "remaining_to_cap_efectivo", 0) or 0)
+                    except (TypeError, ValueError):
+                        rem = 0
+                    self._deficit[kind] = max(
+                        self._deficit.get(kind, 0), rem)
+                    if ch.get("bloqueo"):
+                        self._blocked.setdefault(kind, []).append(
+                            ch.get("bloqueo"))
 
-    def has_capacity(self, kind):
-        """¿Puede este tenant tomar un momento de esta cola hoy?"""
+    def deficit(self, kind, language=None):
+        """Déficit de colchón de la cola (por idioma si se sabe;
+        sin idioma, el máximo entre idiomas)."""
+        if language:
+            key = f"{language}:{kind}"
+            if key in self._deficit:
+                return self._deficit[key]
+        values = [v for k, v in self._deficit.items()
+                  if k == kind or k.endswith(f":{kind}")]
+        return max(values) if values else 0
+
+    def has_capacity(self, kind, language=None):
+        """¿Puede este tenant tomar un momento de esta cola?"""
         if not self.known:
-            return True  # fail-open: sin contador no se frena
-        return self._remaining.get(kind, 0) > 0
+            return True  # fail-open propio: sin dato no se frena
+        return self.deficit(kind, language) > 0
 
-    def remaining(self, kind):
-        return self._remaining.get(kind, 0)
+    def remaining(self, kind, language=None):
+        return self.deficit(kind, language)
 
     def bloqueos(self, kind):
         return list(self._blocked.get(kind, []))
@@ -220,33 +277,38 @@ def decide_moment(
     in_my_queue=False,
     day=None,
     rng=None,
+    language=None,
 ):
     """¿Qué hace ESTA corrida con este momento?
 
-    El dueño se SORTEA entre los tenants que tienen cupo hoy
-    (draw_owner): si los dos tienen cupo es cara o cruz; si solo
-    uno tiene cupo, lo toma él; si ninguno, nadie lo toma.
+    El dueño se SORTEA entre los tenants con déficit de colchón
+    (draw_owner): si los dos necesitan inventario es cara o
+    cruz; si solo uno, lo toma él; si ninguno, nadie lo toma.
+    SIN bridge del otro tenant verificable (other_capacity None
+    o desconocida) NO hay sorteo ni descarte (2026-12-13): lo
+    toma esta corrida — el otro puede no tener credenciales ni
+    correr, y descartar el pico en vivo por un sorteo contra un
+    fantasma lo pierde para los dos. El dedup entre tenants
+    (check_moment_other_tenant) ya frenó el duplicado real.
     Devuelve (decisión, motivo). Decisiones:
-      "mio"        — el sorteo me tocó a mí y tengo cupo: lo tomo.
-                     Si soy el único con cupo, el sorteo es entre
-                     uno y también lo tomo yo (el momento no se
-                     pierde porque el otro no tenga cupo).
+      "mio"        — lo tomo yo (sorteo, único con déficit, o
+                     el otro no es verificable).
       "del_otro"   — el sorteo le tocó al otro (o ya está en su
                      cola): no lo toco.
-      "sin_cupo"   — ninguno de los dos tiene cupo hoy: nadie lo
-                     toma, queda en la cola compartida para mañana.
+      "sin_cupo"   — ningún tenant tiene déficit de colchón:
+                     nadie lo toma, queda para cuando haya.
       "ya_en_cola" — ya está en mi cola: no se duplica.
     """
     if in_my_queue:
         return "ya_en_cola", "el momento ya está en mi cola"
     if in_other_queue:
         return "del_otro", "el momento ya está en la cola del otro tenant"
-    my_cap = my_capacity.has_capacity(kind)
-    other_cap = (
-        other_capacity.has_capacity(kind)
-        if other_capacity is not None
-        else True
-    )
+    if other_capacity is None or not getattr(
+            other_capacity, "known", False):
+        return "mio", ("sin bridge del otro tenant verificable: "
+                       "no se sortea ni se descarta, lo tomo yo")
+    my_cap = my_capacity.has_capacity(kind, language)
+    other_cap = other_capacity.has_capacity(kind, language)
     eligible = [
         t
         for t, cap in (
@@ -256,14 +318,15 @@ def decide_moment(
         if cap
     ]
     if not eligible:
-        return "sin_cupo", "ningún tenant tiene cupo hoy para esta cola"
+        return "sin_cupo", ("ningún tenant tiene déficit de "
+                            "colchón para esta cola")
     owner = draw_owner(key, eligible, day=day, rng=rng)
     if owner == my_tenant:
         if len(eligible) == 1:
-            return "mio", "sorteo entre uno: soy el único con cupo"
+            return "mio", "único con déficit de colchón: lo tomo yo"
         return "mio", "el sorteo me tocó a mí"
     if len(eligible) == 1:
-        return "del_otro", "el sorteo le tocó al otro, único con cupo"
+        return "del_otro", "el otro es el único con déficit de colchón"
     return "del_otro", "el sorteo le tocó al otro tenant"
 
 

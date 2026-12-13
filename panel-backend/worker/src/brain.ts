@@ -5,7 +5,7 @@
 // toca GitHub: no hay secretos por tenant ni environments por
 // tenant. El cerebro obtiene lo que necesita DEL PANEL:
 //   1. El Worker emite un token de un solo uso (tabla brain_tokens,
-//      migración 0032) con alcance a UN tenant y 30 min de vida, y
+//      migración 0032) con alcance a UN tenant y 90 min de vida, y
 //      lo mete en el client_payload del repository_dispatch a GitHub
 //      (dispatchCerebro, en index.ts).
 //   2. El cerebro lo canjea UNA vez en POST /api/brain/session por
@@ -28,10 +28,12 @@ import { isTenant, tokenFingerprint, type Tenant } from "./auth";
 import { decryptCredential } from "./crypto";
 import { listApiAccounts } from "./db";
 
-/** Vida del token de un solo uso: 30 min (el run arranca minutos
- *  después del dispatch; si caduca, el Worker vuelve a disparar
- *  en el siguiente ciclo). */
-export const BRAIN_TOKEN_TTL_MS = 30 * 60 * 1000;
+/** Vida del token de un solo uso: 90 min (2026-12-13: con 30 min
+ *  la cola de GitHub + matrix live dejaba runs que arrancaban con
+ *  el token ya caducado y el cerebro moría sin sesión; 90 min
+ *  cubre la espera sin abrir una ventana larga para un token de
+ *  un solo uso). */
+export const BRAIN_TOKEN_TTL_MS = 90 * 60 * 1000;
 
 /** Vida de la sesión del cerebro: 12 h (cubre la corrida diaria
  *  más larga y las colas de GitHub; la sesión de usuario sigue

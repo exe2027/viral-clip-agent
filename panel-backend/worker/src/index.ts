@@ -182,7 +182,8 @@ import { maybeRunSabiasQueDiscovery, runSabiasQueDiscovery } from "./discover";
 // TEMPORAL 2026-11-30: aplicar la migración 0046 desde dentro del
 // Worker (ver self-migrate.ts); se retira la llamada tras verificar
 // en vivo, se conserva solo la lectura de estado en /api/health.
-import { ensureMigration0048, readMigration0046Status, readMigration0047Status, readMigration0048Status } from "./self-migrate";
+import { ensureMigration0048, ensureMigration0049, readMigration0046Status, readMigration0047Status, readMigration0048Status, readMigration0049Status } from "./self-migrate";
+import { claimSabiasGeneration, releaseSabiasGeneration } from "./generation-claim";
 import { dispatchRetryAllowed, isD1QuotaError, isQuotaBreakerOpen, noteDispatchFailure, noteDispatchSuccess, tripQuotaBreaker } from "./retry";
 import { GOOGLE_SCOPES, META_SCOPES } from "./publish/oauth-scopes";
 import {
@@ -2320,7 +2321,8 @@ async function handleFetch(req: Request, env: Env, _ctx: ExecutionContext): Prom
       // Estado de la 0048 (solo lecturas, ver self-migrate.ts):
       // índices D1 2026-12-10, aplicados desde scheduled().
       const migration48 = await readMigration0048Status(env.DB).catch(() => null);
-      return json({ ok: true, app: "avc", tenant, worker_running: running, time: new Date().toISOString(), ...(migration ? { migration_0046: migration } : {}), ...(migration47 ? { migration_0047: migration47 } : {}), ...(migration48 ? { migration_0048: migration48 } : {}) });
+      const migration49 = await readMigration0049Status(env.DB).catch(() => null);
+      return json({ ok: true, app: "avc", tenant, worker_running: running, time: new Date().toISOString(), ...(migration ? { migration_0046: migration } : {}), ...(migration47 ? { migration_0047: migration47 } : {}), ...(migration48 ? { migration_0048: migration48 } : {}), ...(migration49 ? { migration_0049: migration49 } : {}) });
     }
 
     // --- Vídeo por URL firmada (sin sesión; la firma manda) ---
@@ -2511,7 +2513,7 @@ async function handleFetch(req: Request, env: Env, _ctx: ExecutionContext): Prom
     // vez por una sesión body.sig (sub "cerebro", 12 h). Sin sesión
     // de usuario y sin secretos en GitHub: el token es el único
     // secreto que viaja al runner, muere al canjearse y caduca a
-    // los 30 min. Un segundo canje del mismo token da 401.
+    // los 90 min. Un segundo canje del mismo token da 401.
     if (path === "/api/brain/session" && method === "POST") {
       const body = await readJson(req);
       const raw = typeof body.token === "string" ? body.token : "";
@@ -3762,12 +3764,35 @@ async function handleFetch(req: Request, env: Env, _ctx: ExecutionContext): Prom
       // antes de crear el borrador.
       const sameSource = await findSabiasQueBySource(
         env.DB, tenant, parsed.fuente_url, parsed.idioma).catch(() => null);
-      if (sameSource) {
+      // Excepción de segmento (2026-12-13): dos temas del banco
+      // pueden usar tramos DISTINTOS del mismo gameplay real
+      // (verificacion segmento_fuente=N); eso no es duplicado.
+      const segOf = (v: string) => /segmento_fuente=(\d+)/.exec(v ?? "")?.[1] ?? null;
+      const sameSegment = !sameSource ||
+        segOf(parsed.verificacion) === null ||
+        segOf(parsed.verificacion) === segOf(sameSource.verificacion);
+      if (sameSource && sameSegment) {
         return err(`Fuente ya usada en otro sabías que: el #${sameSource.id} («${(sameSource.tema ?? "").slice(0, 60)}», ${sameSource.idioma}) tiene la misma fuente_url.`, 409);
       }
       const row = await createSabiasQue(env.DB, tenant, parsed);
       await logWorkerEvent(env.DB, "sabias_que", `Sabías que #${row.id} creado en borrador («${row.tema.slice(0, 60)}», ${row.tipo}, ${row.idioma}).`, tenant);
       return json({ ok: true, item: sabiasQueOut(row) }, 201);
+    }
+    // Claim atómico de generación (2026-12-13): el piggyback del
+    // cerebro (worker/vod/live --cut matrix) lo toma antes de
+    // generar; solo un corredor por tenant genera a la vez y los
+    // demás jobs de la matrix se saltan sin duplicar tema.
+    // POST {action:"claim"} -> {claimed, claim_id, expires_at};
+    // POST {action:"release", claim_id} -> {released}.
+    if (path === "/api/sabias-que/generation-claim" && method === "POST") {
+      const body = await readJson(req).catch(() => ({} as Record<string, unknown>));
+      if (body.action === "release") {
+        const released = await releaseSabiasGeneration(
+          env.DB, tenant, typeof body.claim_id === "string" ? body.claim_id : "");
+        return json({ ok: true, released });
+      }
+      const claim = await claimSabiasGeneration(env.DB, tenant);
+      return json({ ok: true, claimed: claim.claimed, claim_id: claim.claimId, expires_at: claim.expiresAt });
     }
     // Descubridor: pasada manual (sin esperar al throttle del cron).
     // La pasada del cron (scheduled) usa maybeRunSabiasQueDiscovery
@@ -4919,6 +4944,7 @@ export function isAllowedPanelOrigin(origin: string | null): boolean {
 // nunca lanza. Tras verificar en vivo en ambas D1 se retira la
 // llamada, como se hizo con la 0046/0047.
 let migration0048Ensured = false;
+let migration0049Ensured = false;
 
 export default {
   async fetch(req: Request, env: Env, _ctx: ExecutionContext): Promise<Response> {
@@ -5023,6 +5049,10 @@ export default {
         if (!migration0048Ensured) {
           migration0048Ensured = true;
           await ensureMigration0048(env.DB).catch(() => {});
+        }
+        if (!migration0049Ensured) {
+          migration0049Ensured = true;
+          await ensureMigration0049(env.DB).catch(() => {});
         }
         await maybeAlertWorkerStopped(env, tenant, event.scheduledTime);
         // Monitoreo del presupuesto D1 (A6, 2026-11-20): chequeo
@@ -5139,7 +5169,13 @@ export default {
               Object.entries(buf).some(([k, b]) => k.endsWith(":sabias_que") && b.deficit > 0);
             if (clipsPublishable) await autoEnqueueTopClips(env, tenant).catch(() => {});
             if (sabiasPublishable) await autoEnqueueSabiasQue(env, tenant).catch(() => {});
-            if (clipsNeed || (sabiasNeed && !sabiasPublishable)) {
+            // 2026-12-13: déficit sabías-que (día o colchón)
+            // dispara generación AUNQUE haya algo publicable:
+            // antes, con 2/6 de colchón publicables no se
+            // despachaba nada y el colchón nunca se rellenaba
+            // hasta llegar a cero. El piggyback corre también en
+            // el camino live --cut (con claim anti-matrix).
+            if (clipsNeed || sabiasNeed) {
               // Generación dentro del proyecto. panel-live corre
               // el cerebro (clips ES/EN + piggyback «sabías que»)
               // sin login manual; throttles internos mandan.

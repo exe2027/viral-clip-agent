@@ -1086,8 +1086,12 @@ describe("F4: el presupuesto de evaluación no lo consumen los saltos", () => {
     expect(jobsForClip(db, 11).filter((j) => j.state === "scheduled")).toHaveLength(4);
   });
 
-  test("tope de escaneados 60: con 59 saltados el válido en la posición 60 se encola; con 60 saltados el de la 61 no se visita", async () => {
-    for (const [skipped, shouldEnqueue] of [[59, true], [60, false]] as const) {
+  // 2026-12-13 (P0-5): los need=[] (clip completo en todas las
+  // plataformas) ya NO consumen el escaneo de 60 — antes 60 clips
+  // completos en cabeza aparcaban el ciclo entero. El techo que
+  // queda es de visitados con lectura D1: 300 por ciclo.
+  test("need=[] no consume escaneo: con 60 completos el válido se encola; techo de visitados 300", async () => {
+    for (const [skipped, shouldEnqueue] of [[60, true], [299, true], [300, false]] as const) {
       const db = new FakeD1();
       await seedAllAccounts(db);
       seedRunning(db);

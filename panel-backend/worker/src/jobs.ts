@@ -40,6 +40,7 @@ import {
   listPublishedClips,
   listQueueClips,
   listSabiasQue,
+  parsePlatforms,
   boostBonusByClip,
   sabiasQuePlatformsForLanguage,
   sabiasQueToClipRow,
@@ -598,6 +599,14 @@ export interface AutoEnqueueSabiasQueResult {
  *  min después, encola el resto), solo retrasa el llenado. */
 const AUTO_ENQUEUE_MAX_SABIAS_QUE_PER_CYCLE = 6;
 
+/** Clave A4 de un «sabías que» en auto_enqueue_attempts: la tabla
+ *  es (tenant, clip_id, day) sin FK; los sabías-que usan el id en
+ *  NEGATIVO como centinela para compartir el mismo freno A4
+ *  (memoria + D1) sin colisionar con un clip del mismo id. */
+export function sabiasQueA4Key(sabiasQueId: number): number {
+  return -Math.abs(sabiasQueId);
+}
+
 export async function autoEnqueueSabiasQue(env: Env, tenant: Tenant): Promise<AutoEnqueueSabiasQueResult> {
   const none: AutoEnqueueSabiasQueResult = { enabled: false, considered: 0, enqueued: 0, blocked: 0 };
   try {
@@ -609,31 +618,66 @@ export async function autoEnqueueSabiasQue(env: Env, tenant: Tenant): Promise<Au
     if (await checkQuotaBreaker(env.DB, tenant, Date.now())) {
       return { enabled: true, considered: 0, enqueued: 0, blocked: 0 };
     }
-    // Solo `listo`, ordenados por score propio DESC (listSabiasQue
-    // ya ordena así: el mejor primero, sin medir al final).
+    // `listo` + `en_cola` (2026-12-13, completar): un sabías-que
+    // encolado a medias (una plataforma frenó el día que entró)
+    // quedaba en_cola para siempre sin que nadie completara las
+    // plataformas que le faltan — el mismo vídeo no salía en todas
+    // las redes. Orden por score propio DESC, como la lista.
     let ready: SabiasQueRow[];
     try {
-      ready = await listSabiasQue(env.DB, tenant, { estado: "listo" });
+      const [listos, enCola] = await Promise.all([
+        listSabiasQue(env.DB, tenant, { estado: "listo" }),
+        listSabiasQue(env.DB, tenant, { estado: "en_cola" }),
+      ]);
+      ready = [...listos, ...enCola].sort(
+        (a, b) => (b.score ?? -1) - (a.score ?? -1) || b.id - a.id,
+      );
     } catch (e) {
       // Módulo sin instalar (migración 0046 sin aplicar): la tabla
       // no existe y la auto-publicación simplemente no está activa.
-      // Sin evento: un fallo aquí escribiría en cada ciclo y
-      // rompería el silencio del ciclo (la revisión periódica solo
-      // escribe su marca; ver cycle-gate.test.ts).
       if (e instanceof Error && /no such table: sabias_que/i.test(e.message)) return none;
       throw e;
     }
+    const today = santiagoDayKey();
     let considered = 0;
     let enqueued = 0;
     let blocked = 0;
+    let scanned = 0;
     for (const sq of ready) {
       if (considered >= AUTO_ENQUEUE_MAX_SABIAS_QUE_PER_CYCLE) break;
-      // GUARDA DE VERIFICACIÓN (orden 2026-11-30 13:02): solo
-      // `listo` CON verificación plano por plano aprobada se
-      // encola solo. Aprobar a `listo` ya exige guion y
-      // verificación no vacíos, pero aquí se comprueba de nuevo
-      // (fail-closed): un `listo` sin verificación nunca sale
-      // solo, venga de donde venga la fila.
+      if (scanned >= AUTO_ENQUEUE_MAX_SCANNED_PER_CYCLE) break;
+      scanned++;
+      // Plataformas que aún necesitan trabajo (completar en_cola
+      // sin duplicar scheduled/posted de otro día): need=[] no
+      // consume considered ni A4.
+      const lang = sq.idioma === "en" ? "en" : "es";
+      const wanted = parsePlatforms(sq.platforms).filter((pl) =>
+        sabiasQuePlatformsForLanguage(lang).includes(pl));
+      const vigente = await env.DB
+        .prepare(
+          "SELECT platform, state, deleted_at FROM jobs WHERE tenant_id = ? AND kind = 'publish_sabias_que' AND sabias_que_id = ?",
+        )
+        .bind(tenant, sq.id)
+        .all<{ platform: string; state: string; deleted_at: number | null }>()
+        .catch(() => ({ results: [] as Array<{ platform: string; state: string; deleted_at: number | null }> }));
+      const need = wanted.filter((pl) =>
+        !(vigente.results ?? []).some((j) =>
+          j.platform === pl &&
+          (j.state === "scheduled" || j.state === "processing" || j.state === "awaiting_captcha" ||
+            (j.state === "posted" && (j.deleted_at === null || j.deleted_at === undefined)))));
+      if (need.length === 0) continue;
+      // Freno A4 por sabías-que (2026-12-13): antes los 6 primeros
+      // `listo` frenados por un motivo duro consumían el ciclo en
+      // cada pasada y el resto de la cola nunca se intentaba.
+      const a4Key = sabiasQueA4Key(sq.id);
+      await seedAutoEnqueueStateFromReads(env.DB, tenant, a4Key, today, Date.now());
+      const verdict = autoEnqueueAllowed(
+        getAutoEnqueueState(a4Key, today) ?? { attemptsToday: 0, lastAttemptMs: null },
+        Date.now(),
+      );
+      if (!verdict.allowed) continue;
+      // GUARDA DE VERIFICACIÓN (orden 2026-11-30 13:02): solo con
+      // verificación plano por plano aprobada se encola solo.
       if (!sq.verificacion || !sq.verificacion.trim()) {
         await logWorkerEvent(
           env.DB,
@@ -641,17 +685,17 @@ export async function autoEnqueueSabiasQue(env: Env, tenant: Tenant): Promise<Au
           `Auto-enqueue: sabías que #${sq.id} frenado: está listo pero sin verificación plano por plano aprobada.`,
           tenant,
         ).catch(() => {});
+        await recordAutoEnqueueAttempt(env.DB, tenant, a4Key, Date.now(), today);
         continue;
       }
       considered++;
-      const r = await tryEnqueueSabiasQuePublish(env, tenant, sq, { actor: "worker", auto: true });
+      const r = await tryEnqueueSabiasQuePublish(env, tenant, sq, { actor: "worker", auto: true, platforms: need });
       blocked += r.blocked.length;
       if (r.jobs.length > 0) {
-        // El estado pasa a `en_cola` como en el botón Encolar:
-        // sin esto, maybeMarkSabiasQuePublished nunca lo marcaría
-        // `publicado` (exige en_cola) y el ciclo siguiente lo
-        // volvería a encolar (la idempotencia lo frenaría, pero
-        // el estado quedaría mal).
+        clearAutoEnqueueState(a4Key);
+        await clearAutoEnqueueAttemptPersisted(env.DB, tenant, a4Key, today);
+        // El estado pasa a `en_cola` como en el botón Encolar (si
+        // ya estaba en_cola, completar lo deja en_cola).
         await setSabiasQueEstado(env.DB, sq.id, tenant, "en_cola").catch(() => undefined);
         enqueued += r.jobs.length;
         await logWorkerEvent(
@@ -660,6 +704,8 @@ export async function autoEnqueueSabiasQue(env: Env, tenant: Tenant): Promise<Au
           `Auto-enqueue: sabías que #${sq.id} encolado en ${r.jobs.map((j) => j.platform).join(", ")} (listo + verificado).`,
           tenant,
         ).catch(() => {});
+      } else if (hasHardBlock(r.blocked)) {
+        await recordAutoEnqueueAttempt(env.DB, tenant, a4Key, Date.now(), today);
       }
     }
     return { enabled: true, considered, enqueued, blocked };
@@ -792,6 +838,11 @@ const MAX_MOMENTS_PER_INFLUENCER_PER_DAY = 2;
  *  A4; acota las lecturas D1 por ciclo aunque los saltos sean
  *  gratis (no consuman `evaluated`). */
 const AUTO_ENQUEUE_MAX_SCANNED_PER_CYCLE = 60;
+
+/** Techo de clips visitados con cálculo de `need` por ciclo
+ *  (2026-12-13): los need=[] no consumen el escaneo de 60, pero
+ *  cada visita es 1 lectura D1; 300 acota ese coste por ciclo. */
+const AUTO_ENQUEUE_MAX_VISITED_PER_CYCLE = 300;
 
 /** Máx. clips evaluados por ciclo (10): el freno A4 deja SALTAR
  *  clips frenados sin consumir el tope de 3 intentos, así que el
@@ -1074,32 +1125,32 @@ export async function autoEnqueueTopClips(env: Env, tenant: Tenant): Promise<Aut
       clip: ClipRow,
       countEvaluated: boolean,
       diversityMode: "normal" | "failOpen" | "exempt" = "normal",
-    ): Promise<boolean> => {
+    ): Promise<"enqueued" | "need_empty" | "skipped"> => {
       // B4.1 (spec 2026-11-27): un clip con veredicto rechazado
       // FIRME no se evalúa: ni considered/evaluated, ni intento
       // A4, ni evento de freno. El salto va ANTES de la siembra
       // A4, del chequeo A4 y del cálculo de `need`.
-      if (qualityGateForClip(clip).hard === true) return false;
+      if (qualityGateForClip(clip).hard === true) return "skipped";
       // Retenido para revisión humana (publish_blocked): el gate lo
       // frena en TODAS las plataformas hasta desbloquearlo en el
       // Editor; evaluarlo consume el presupuesto del ciclo y deja
       // sin hueco a clips viables (seba 2026-12-02: los retenidos
       // top de la Cola aparcaban el auto-enqueue entero).
-      if (clip.publish_blocked === 1) return false;
+      if (clip.publish_blocked === 1) return "skipped";
       // Cupo de diversidad: sobre el cupo se salta sin gastar
       // presupuesto; queda anotado para el fail-open de fin de
       // ciclo si no hubo ninguna alternativa que encolara.
       const wasOverCap = overDiversityCap(clip);
       if (wasOverCap && diversityMode === "normal") {
         noteSkippedOverCap(clip);
-        return false;
+        return "skipped";
       }
       const linked = await linkedFor(clip);
       const need = await platformsNeedingWork(env.DB, tenant, clip, linked);
-      if (need.length === 0) return false;
+      if (need.length === 0) return "need_empty";
       const clipLang = clipLanguage(clip);
       const needOpen = need.filter((p) => !waitingShortLived.has(`${p}|${clipLang}`));
-      if (needOpen.length === 0) return false;
+      if (needOpen.length === 0) return "skipped";
       // Freno A4 por clip (memoria + siembra por lectura): un clip
       // que ya falló hoy no se reintenta cada minuto. Sin escribir
       // nada: el salto no deja evento (el motivo ya quedó en
@@ -1109,7 +1160,7 @@ export async function autoEnqueueTopClips(env: Env, tenant: Tenant): Promise<Aut
         getAutoEnqueueState(clip.id, today) ?? { attemptsToday: 0, lastAttemptMs: null },
         Date.now(),
       );
-      if (!verdict.allowed) return false;
+      if (!verdict.allowed) return "skipped";
       // F4: solo los clips que llegan a tryEnqueueClipPublish
       // consumen presupuesto de evaluación (los saltos por
       // hasVigente y por A4 son gratis).
@@ -1140,7 +1191,7 @@ export async function autoEnqueueTopClips(env: Env, tenant: Tenant): Promise<Aut
           `Auto-enqueue: clip #${clip.id} encolado en ${r.jobs.map((j) => j.platform).join(", ")} (top de la Cola con boost).${wasOverCap && diversityMode === "failOpen" ? " Cupo de diversidad: pasó por fail-open (sin alternativa en el ciclo)." : ""}`,
           tenant,
         ).catch(() => {});
-        return true;
+        return "enqueued";
       }
       // F3: 0 jobs = todas las plataformas frenaron: intento
       // fallido A4 SOLO si al menos un motivo es duro (los
@@ -1148,18 +1199,24 @@ export async function autoEnqueueTopClips(env: Env, tenant: Tenant): Promise<Aut
       // de franja — no aparcan el clip: se re-evalúa en el
       // siguiente ciclo).
       if (hasHardBlock(r.blocked)) await recordAutoEnqueueAttempt(env.DB, tenant, clip.id, Date.now(), today);
-      return false;
+      return "skipped";
     };
+    // Techo de visitados con lectura D1 (need) por ciclo: los
+    // need=[] no consumen `scanned`, pero tampoco se recorre una
+    // Cola infinita de clips completos quemando lecturas.
+    let visited = 0;
     for (const clip of queue) {
       if (considered >= AUTO_ENQUEUE_MAX_CLIPS_PER_CYCLE || evaluated >= AUTO_ENQUEUE_MAX_EVALUATED_PER_CYCLE || scanned >= AUTO_ENQUEUE_MAX_SCANNED_PER_CYCLE) break;
+      if (visited >= AUTO_ENQUEUE_MAX_VISITED_PER_CYCLE) break;
       // Saltos en memoria (calidad dura / retenido): no leen D1, no
       // consumen el presupuesto de escaneo. Sin esto, 60 clips
       // viejos sin veredicto al tope de la Cola agotan el ciclo y
       // los viables validados de más abajo nunca se evalúan
       // (seba 2026-12-02: TT/FB/EN sin jobs con cuota libre).
       if (qualityGateForClip(clip).hard === true || clip.publish_blocked === 1) continue;
-      scanned++;
-      await attemptClip(clip, true);
+      visited++;
+      const outcome = await attemptClip(clip, true);
+      if (outcome !== "need_empty") scanned++;
     }
     // F1b.2 (spec 2026-11-24): clips sellados como `publicado`
     // con plataformas que les faltan (seba 15, 173; kaez 4).
@@ -1174,7 +1231,7 @@ export async function autoEnqueueTopClips(env: Env, tenant: Tenant): Promise<Aut
         if (considered >= AUTO_ENQUEUE_MAX_CLIPS_PER_CYCLE || sealedDone >= 2) break;
         // Sellado = momento ya publicado: completar plataformas
         // no es un momento nuevo, exento del cupo de diversidad.
-        if (await attemptClip(clip, false, "exempt")) sealedDone++;
+        if ((await attemptClip(clip, false, "exempt")) === "enqueued") sealedDone++;
       }
     }
     // PASE DEL PISO 3/DÍA (SPEC piso-3-por-dia v2 §2): después del
@@ -1265,6 +1322,11 @@ export async function autoEnqueueTopClips(env: Env, tenant: Tenant): Promise<Aut
         return (a.language === "es" ? 0 : 1) - (b.language === "es" ? 0 : 1);
       });
       const needCache = new Map<number, PanelPlatform[]>();
+      // Techo de lecturas `need` del pase (2026-12-13): los
+      // need=[] no consumen escaneo, pero cada cálculo es 1
+      // lectura D1; sin techo una Cola larga de completos se
+      // recorría entera en cada ciclo.
+      let floorNeedReads = 0;
       // Clausura gemela de attemptClip, con platforms=[canal] y
       // la cota de no-derrame. Comparte los contadores del ciclo
       // y el freno A4.
@@ -1284,8 +1346,12 @@ export async function autoEnqueueTopClips(env: Env, tenant: Tenant): Promise<Aut
         ch.tried.add(clip.id);
         let need = needCache.get(clip.id);
         if (need === undefined) {
-          scanned++;
+          if (floorNeedReads >= AUTO_ENQUEUE_MAX_VISITED_PER_CYCLE) return false;
+          floorNeedReads++;
           need = await platformsNeedingWork(env.DB, tenant, clip);
+          // need=[] no consume escaneo (2026-12-13, como el bucle
+          // principal): un clip completo no aparcaba el pase.
+          if (need.length > 0) scanned++;
           needCache.set(clip.id, need);
         }
         if (!need.includes(ch.platform)) return false;

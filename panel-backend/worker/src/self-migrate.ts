@@ -408,3 +408,49 @@ export async function ensureMigration0048(
     };
   }
 }
+
+// --- Migración 0049: claim de generación «sabías que» (2026-12-13) ---
+//
+// Tabla del claim atómico anti-duplicado de la matrix live
+// (generation-claim.ts). Mismo patrón que 0046-0048: DDL
+// idempotente desde dentro del Worker en AMBOS tenants; el propio
+// claim también asegura la tabla, esto solo la deja creada desde
+// el primer cron tras el deploy.
+
+export const MIGRATION_0049_DDL: string[] = [
+  "CREATE TABLE IF NOT EXISTS sabias_que_generation_claims (tenant_id TEXT PRIMARY KEY, claim_id TEXT NOT NULL, claimed_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)",
+];
+
+export interface Migration0049Status {
+  ok: boolean;
+  sabias_que_generation_claims: boolean;
+  applied: boolean;
+  error?: string;
+}
+
+export async function readMigration0049Status(
+  db: D1Database,
+): Promise<Omit<Migration0049Status, "applied" | "error">> {
+  const names = await tableNames(db);
+  return { ok: true, sabias_que_generation_claims: names.has("sabias_que_generation_claims") };
+}
+
+export async function ensureMigration0049(db: D1Database): Promise<Migration0049Status> {
+  try {
+    const before = await readMigration0049Status(db);
+    let applied = false;
+    if (!before.sabias_que_generation_claims) {
+      for (const sql of MIGRATION_0049_DDL) await db.prepare(sql).run();
+      applied = true;
+    }
+    const after = await readMigration0049Status(db);
+    return { ...after, applied };
+  } catch (e) {
+    return {
+      ok: false,
+      sabias_que_generation_claims: false,
+      applied: false,
+      error: e instanceof Error ? e.message : String(e),
+    };
+  }
+}

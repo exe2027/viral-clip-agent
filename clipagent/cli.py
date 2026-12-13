@@ -406,6 +406,21 @@ def main(argv=None):
             print(f"Descartados: {len(result['skipped'])}")
             for skip in result["skipped"]:
                 print(f"  - {skip.get('ts')}: {skip.get('reason')}")
+            # Generación «sabías que» en el camino live --cut
+            # (2026-12-13): era el único camino sin piggyback; con
+            # streamers en vivo el cerebro nunca pasaba por
+            # worker/vod y la cola sabías-que se quedaba en cero.
+            # Va DESPUÉS del corte (no roba ventana en vivo ni
+            # timeout al clip, que ya quedó encolado en el panel).
+            # La matrix corre hasta 4 jobs por tenant: el claim
+            # atómico del panel deja generar a uno solo.
+            try:
+                from .sabias_que_gen import run_piggyback as _gen
+                print("sabías que gen (piggyback live): "
+                      + json.dumps(_gen(bridge=bridge),
+                                   ensure_ascii=False))
+            except Exception as exc:  # noqa: BLE001
+                print(f"sabías que gen (piggyback live) falló: {exc}")
             return 0
         from .config import load_config
         from .live import (KickPusherClient, LiveLimits, LiveSession,

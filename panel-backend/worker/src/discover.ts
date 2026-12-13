@@ -39,6 +39,7 @@ import {
   createSabiasQue,
   getSettings,
   saveSettings,
+  setSabiasQueEstado,
   validateSabiasQueInput,
   type SabiasQueTipo,
 } from "./db";
@@ -65,6 +66,11 @@ export interface DiscoveryHit {
   /** Idioma detectado del video ("es" | "en"). */
   language: "es" | "en";
   provider: string;
+  /** Juego de la consulta que lo encontró (2026-12-13): se
+   *  estampa en la fila (verificacion `juego=...`) porque el
+   *  título no siempre nombra el juego y sin estampa el
+   *  generador no puede atribuirlo (o lo atribuye a GTA 6). */
+  game?: string;
 }
 
 export interface DiscoveryRunResult {
@@ -73,6 +79,11 @@ export interface DiscoveryRunResult {
   found: number;
   inserted: number;
   skippedDup: number;
+  /** Candidatos inútiles marcados `rechazado` en la pasada
+   *  (tráiler/concepto/rumor/reacción: nunca serán un «sabías
+   *  que» verificable; quedan registrados para que el dedup no
+   *  los re-inserte como borrador en cada pasada). */
+  rejected?: number;
   /** Motivo por el que no corrió (desactivado, throttle, sin clave). */
   skippedReason?: string;
   error?: string;
@@ -83,31 +94,31 @@ export interface DiscoveryRunResult {
 // puede salir en varias consultas; el dedup por fuente_url evita
 // duplicados. Las consultas en inglés solo alimentan candidatos EN.
 // ---------------------------------------------------------------------------
-export const DISCOVERY_QUERIES: Array<{ tipo: SabiasQueTipo; idioma: "es" | "en"; query: string }> = [
-  { tipo: "bug_glitch", idioma: "es", query: "GTA 6 glitch truco" },
-  { tipo: "bug_glitch", idioma: "en", query: "GTA 6 glitch" },
-  { tipo: "easter_egg", idioma: "es", query: "GTA 6 easter egg secreto" },
-  { tipo: "easter_egg", idioma: "en", query: "GTA 6 easter egg" },
-  { tipo: "dato_curioso", idioma: "es", query: "GTA 6 dato curioso" },
-  { tipo: "dato_curioso", idioma: "en", query: "GTA 6 interesting fact" },
-  { tipo: "secreto", idioma: "es", query: "GTA 6 secreto escondido" },
-  { tipo: "secreto", idioma: "en", query: "GTA 6 secret hidden" },
-  { tipo: "truco", idioma: "es", query: "GTA 6 truco secreto" },
-  { tipo: "truco", idioma: "en", query: "GTA 6 trick tip" },
-  { tipo: "tutorial", idioma: "es", query: "GTA 6 tutorial como hacer" },
-  { tipo: "tutorial", idioma: "en", query: "GTA 6 tutorial how to" },
-  { tipo: "actualizacion", idioma: "es", query: "GTA 6 actualización parche novedades" },
-  { tipo: "actualizacion", idioma: "en", query: "GTA 6 update patch news" },
-  { tipo: "bug_glitch", idioma: "es", query: "Fortnite Infinite glitch truco" },
-  { tipo: "bug_glitch", idioma: "en", query: "Fortnite Infinite glitch" },
-  { tipo: "easter_egg", idioma: "es", query: "Fortnite Infinite easter egg secreto" },
-  { tipo: "easter_egg", idioma: "en", query: "Fortnite Infinite easter egg" },
-  { tipo: "secreto", idioma: "es", query: "Fortnite Infinite secreto Barrier Bay" },
-  { tipo: "secreto", idioma: "en", query: "Fortnite Infinite secret Barrier Bay" },
-  { tipo: "truco", idioma: "es", query: "Fortnite Infinite truco primera persona" },
-  { tipo: "truco", idioma: "en", query: "Fortnite Infinite trick first person" },
-  { tipo: "actualizacion", idioma: "es", query: "Fortnite Infinite novedades temporada" },
-  { tipo: "actualizacion", idioma: "en", query: "Fortnite Infinite update new season" },
+export const DISCOVERY_QUERIES: Array<{ tipo: SabiasQueTipo; idioma: "es" | "en"; query: string; game: string }> = [
+  { tipo: "bug_glitch", idioma: "es", query: "GTA 6 glitch truco" , game: "GTA VI" },
+  { tipo: "bug_glitch", idioma: "en", query: "GTA 6 glitch" , game: "GTA VI" },
+  { tipo: "easter_egg", idioma: "es", query: "GTA 6 easter egg secreto" , game: "GTA VI" },
+  { tipo: "easter_egg", idioma: "en", query: "GTA 6 easter egg" , game: "GTA VI" },
+  { tipo: "dato_curioso", idioma: "es", query: "GTA 6 dato curioso" , game: "GTA VI" },
+  { tipo: "dato_curioso", idioma: "en", query: "GTA 6 interesting fact" , game: "GTA VI" },
+  { tipo: "secreto", idioma: "es", query: "GTA 6 secreto escondido" , game: "GTA VI" },
+  { tipo: "secreto", idioma: "en", query: "GTA 6 secret hidden" , game: "GTA VI" },
+  { tipo: "truco", idioma: "es", query: "GTA 6 truco secreto" , game: "GTA VI" },
+  { tipo: "truco", idioma: "en", query: "GTA 6 trick tip" , game: "GTA VI" },
+  { tipo: "tutorial", idioma: "es", query: "GTA 6 tutorial como hacer" , game: "GTA VI" },
+  { tipo: "tutorial", idioma: "en", query: "GTA 6 tutorial how to" , game: "GTA VI" },
+  { tipo: "actualizacion", idioma: "es", query: "GTA 6 actualización parche novedades" , game: "GTA VI" },
+  { tipo: "actualizacion", idioma: "en", query: "GTA 6 update patch news" , game: "GTA VI" },
+  { tipo: "bug_glitch", idioma: "es", query: "Fortnite Infinite glitch truco" , game: "Fortnite Infinite" },
+  { tipo: "bug_glitch", idioma: "en", query: "Fortnite Infinite glitch" , game: "Fortnite Infinite" },
+  { tipo: "easter_egg", idioma: "es", query: "Fortnite Infinite easter egg secreto" , game: "Fortnite Infinite" },
+  { tipo: "easter_egg", idioma: "en", query: "Fortnite Infinite easter egg" , game: "Fortnite Infinite" },
+  { tipo: "secreto", idioma: "es", query: "Fortnite Infinite secreto Barrier Bay" , game: "Fortnite Infinite" },
+  { tipo: "secreto", idioma: "en", query: "Fortnite Infinite secret Barrier Bay" , game: "Fortnite Infinite" },
+  { tipo: "truco", idioma: "es", query: "Fortnite Infinite truco primera persona" , game: "Fortnite Infinite" },
+  { tipo: "truco", idioma: "en", query: "Fortnite Infinite trick first person" , game: "Fortnite Infinite" },
+  { tipo: "actualizacion", idioma: "es", query: "Fortnite Infinite novedades temporada" , game: "Fortnite Infinite" },
+  { tipo: "actualizacion", idioma: "en", query: "Fortnite Infinite update new season" , game: "Fortnite Infinite" },
 ];
 
 // ---------------------------------------------------------------------------
@@ -151,6 +162,26 @@ export function classifySabiasQueCandidate(
 export function detectLanguage(text: string, fallback: "es" | "en"): "es" | "en" {
   if (/\b(el|la|los|las|un|una|de|en|que|con|para|por|como|cómo|este|esta|hay|son|del)\b/i.test(text)) return "es";
   return fallback;
+}
+
+/** Candidato inútil para el formato (2026-12-13): tráiler,
+ *  concepto/fan-made, rumor/predicción o reacción. Nunca será un
+ *  «sabías que» con footage real verificable plano por plano, así
+ *  que nace marcado `rechazado` en vez de pudrirse en `borrador`
+ *  (el generador lo saltaba en cada corrida y el dedup impedía
+ *  limpiarlo). Mismo criterio que _REJECT_DRAFT del generador. */
+export const USELESS_CANDIDATE_RE =
+  /trailer|tr[aá]iler|concept|fan ?made|predicci|rumou?r|reaction|reacci[oó]n|gameplay reveal|official trailer/i;
+
+export function isUselessDiscoveryCandidate(title: string, description = ""): boolean {
+  return USELESS_CANDIDATE_RE.test(`${title} ${description}`);
+}
+
+/** Juego estampado en una fila sabias_que (verificacion
+ *  `juego=<juego>`), o null si la fila es anterior a la estampa. */
+export function stampedGame(verificacion: string | null | undefined): string | null {
+  const m = /(?:^|\s)juego=([^;\n]+)/.exec(verificacion ?? "");
+  return m ? m[1]!.trim() : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -348,6 +379,12 @@ export interface DiscoverySettings {
   enabled: boolean;
   intervalH: number;
   lastRun: number | null;
+  /** Cursor de rotación de consultas (2026-12-13): índice de la
+   *  próxima consulta en DISCOVERY_QUERIES, persistido en
+   *  settings. Antes la ventana salía de la hora (floor(now/3h)*4)
+   *  y con el throttle de 6 h solo se visitaban 12 de las 24
+   *  consultas: las otras 12 estaban muertas para siempre. */
+  queryCursor: number;
 }
 
 export function discoverySettingsFrom(raw: Record<string, unknown>): DiscoverySettings {
@@ -356,10 +393,15 @@ export function discoverySettingsFrom(raw: Record<string, unknown>): DiscoverySe
     typeof intervalRaw === "number" && Number.isFinite(intervalRaw)
       ? Math.max(DISCOVERY_MIN_INTERVAL_H, Math.floor(intervalRaw))
       : DISCOVERY_DEFAULT_INTERVAL_H;
+  const cursorRaw = raw.sabias_que_discovery_query_cursor;
   return {
     enabled: raw.sabias_que_discovery_enabled !== false && raw.sabias_que_discovery_enabled !== 0,
     intervalH,
     lastRun: typeof raw.sabias_que_discovery_last_run === "number" ? raw.sabias_que_discovery_last_run : null,
+    queryCursor:
+      typeof cursorRaw === "number" && Number.isFinite(cursorRaw)
+        ? ((Math.floor(cursorRaw) % DISCOVERY_QUERIES.length) + DISCOVERY_QUERIES.length) % DISCOVERY_QUERIES.length
+        : 0,
   };
 }
 
@@ -382,22 +424,31 @@ async function logDiscoveryRun(
 }
 
 /** Inserta UN hallazgo como candidato borrador (con dedup por
- *  fuente_url + tenant). Devuelve "inserted" | "dup". La fuente
- *  (autor + URL) es obligatoria: sin URL no hay candidato (el
- *  crédito de fuente es parte del formato). */
+ *  fuente_url + idioma + tenant: la misma fuente en el otro
+ *  idioma es OTRA cola y sí vale, 2026-12-13; antes el dedup solo
+ *  por fuente mataba la versión EN de una fuente ya vista en ES).
+ *  Devuelve "inserted" | "dup" | "rejected". La fuente (autor +
+ *  URL) es obligatoria: sin URL no hay candidato (el crédito de
+ *  fuente es parte del formato). El juego de la consulta se
+ *  estampa en verificacion (`juego=...`): el título no siempre lo
+ *  nombra y el generador lo necesita para no atribuirlo a GTA 6.
+ *  Un candidato inútil (tráiler/concepto/rumor/reacción) se
+ *  inserta y se marca `rechazado` en el acto: queda registrado
+ *  para el dedup y no se pudre en borrador. */
 export async function insertDiscoveryCandidate(
   db: D1Database,
   tenant: Tenant,
   hit: DiscoveryHit,
   tipo: SabiasQueTipo,
-): Promise<"inserted" | "dup"> {
+): Promise<"inserted" | "dup" | "rejected"> {
   if (!hit.url) return "dup";
   const existing = await db
-    .prepare("SELECT id FROM sabias_que WHERE tenant_id = ? AND fuente_url = ? LIMIT 1")
-    .bind(tenant, hit.url)
+    .prepare("SELECT id FROM sabias_que WHERE tenant_id = ? AND fuente_url = ? AND idioma = ? LIMIT 1")
+    .bind(tenant, hit.url, hit.language)
     .first<{ id: number }>()
     .catch(() => null);
   if (existing) return "dup";
+  const game = (hit.game ?? "").trim();
   const parsed = validateSabiasQueInput({
     tema: hit.title.slice(0, 200),
     tipo,
@@ -409,10 +460,15 @@ export async function insertDiscoveryCandidate(
     // 2026-12-07: la descripción viaja en verificacion para que
     // el cerebro convierta el borrador en producción atribuida
     // (antes se perdía y el borrador nunca se usaba).
-    verificacion: (hit.description || "").slice(0, 500),
+    // 2026-12-13: + estampa de juego de la consulta.
+    verificacion: `${game ? `juego=${game}; ` : ""}${(hit.description || "").slice(0, 500)}`.slice(0, 500),
   });
   if (typeof parsed === "string") return "dup";
-  await createSabiasQue(db, tenant, parsed);
+  const row = await createSabiasQue(db, tenant, parsed);
+  if (isUselessDiscoveryCandidate(hit.title, hit.description)) {
+    await setSabiasQueEstado(db, row.id, tenant, "rechazado").catch(() => undefined);
+    return "rejected";
+  }
   return "inserted";
 }
 
@@ -431,13 +487,23 @@ export async function runSabiasQueDiscovery(
   let found = 0;
   let inserted = 0;
   let skippedDup = 0;
+  let rejected = 0;
   const errors: string[] = [];
   const usedProviders: string[] = [];
   // Rotación: 4 consultas por pasada (antes las 14 por proveedor:
   // cuota Data API y 14 páginas públicas por pasada). La ventana
-  // avanza cada 3 h y cubre todas las consultas en ~11 h.
-  const start = (Math.floor(Date.now() / (3 * 3600 * 1000)) * 4) % DISCOVERY_QUERIES.length;
-  const queries = Array.from({ length: 4 }, (_, i) => DISCOVERY_QUERIES[(start + i) % DISCOVERY_QUERIES.length]);
+  // sale del CURSOR PERSISTIDO en settings (2026-12-13), no de la
+  // hora: con ventana por hora (floor(now/3h)*4) y throttle de
+  // 6 h, el inicio solo tomaba 0/8/16 y 12 de las 24 consultas
+  // nunca corrían. El cursor avanza 4 por pasada y cubre las 24
+  // en 6 pasadas sea cual sea la cadencia real.
+  const settings = await getSettings(db, tenant).catch(() => ({} as Record<string, unknown>));
+  const start = discoverySettingsFrom(settings).queryCursor;
+  const queries = Array.from({ length: 4 }, (_, i) => DISCOVERY_QUERIES[(start + i) % DISCOVERY_QUERIES.length]!);
+  await saveSettings(db, tenant, {
+    ...settings,
+    sabias_que_discovery_query_cursor: (start + queries.length) % DISCOVERY_QUERIES.length,
+  }).catch(() => undefined);
   for (const provider of providers) {
     for (const q of queries) {
       if (inserted >= maxPerRun) break;
@@ -454,8 +520,9 @@ export async function runSabiasQueDiscovery(
       for (const hit of hits) {
         if (inserted >= maxPerRun) break;
         const { tipo, idioma } = classifySabiasQueCandidate(hit.title, hit.description, q.tipo, q.idioma);
-        const res = await insertDiscoveryCandidate(db, tenant, { ...hit, language: idioma }, tipo).catch(() => "dup" as const);
+        const res = await insertDiscoveryCandidate(db, tenant, { ...hit, language: idioma, game: hit.game ?? q.game }, tipo).catch(() => "dup" as const);
         if (res === "inserted") inserted++;
+        else if (res === "rejected") rejected++;
         else skippedDup++;
       }
     }
@@ -465,9 +532,9 @@ export async function runSabiasQueDiscovery(
   const error = errors.join(" · ");
   await logDiscoveryRun(db, tenant, providerLabel, found, inserted, skippedDup, error);
   if (usedProviders.length === 0) {
-    return { ran: true, provider: providerLabel, found, inserted, skippedDup, error: error || "sin proveedor disponible (búsqueda pública de YouTube sin resultados; TikTok/Instagram sin API de búsqueda)" };
+    return { ran: true, provider: providerLabel, found, inserted, skippedDup, rejected, error: error || "sin proveedor disponible (búsqueda pública de YouTube sin resultados; TikTok/Instagram sin API de búsqueda)" };
   }
-  return { ran: true, provider: providerLabel, found, inserted, skippedDup, error: error || undefined };
+  return { ran: true, provider: providerLabel, found, inserted, skippedDup, rejected, error: error || undefined };
 }
 
 /** Pasada con throttle (la que llama el cron): solo corre si el
@@ -489,7 +556,11 @@ export async function maybeRunSabiasQueDiscovery(
     return { ran: false, provider: "ninguno", found: 0, inserted: 0, skippedDup: 0, skippedReason: `throttle: última pasada hace ${Math.round((nowMsValue - cfg.lastRun) / 60000)} min (intervalo ${cfg.intervalH} h)` };
   }
   const result = await runSabiasQueDiscovery(env, tenant);
-  const next = { ...settings, sabias_que_discovery_last_run: nowMsValue };
+  // Releer settings: la pasada avanzó el cursor de consultas
+  // (2026-12-13) y guardar el objeto viejo lo revertiría,
+  // dejando la rotación clavada en las mismas 4 consultas.
+  const fresh = await getSettings(env.DB, tenant).catch(() => settings);
+  const next = { ...fresh, sabias_que_discovery_last_run: nowMsValue };
   await saveSettings(env.DB, tenant, next).catch(() => undefined);
   return result;
 }

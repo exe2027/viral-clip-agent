@@ -111,10 +111,13 @@ class FakeD1 {
       });
     }
     if (up.startsWith("SELECT C.*, I.PERMISSION")) {
-      const [tenant, language] = params as [string, string];
+      const [tenant, language, limit, offset] = params as [string, string, number, number];
       return this.tables.clips
         .filter((r) => r.tenant_id === tenant && r.language === language && r.archived === 0 &&
+          r.publish_blocked === 0 &&
           ["en_carpeta", "aprobado", "programado"].includes(String(r.status)) && r.video_r2_key !== "")
+        .sort((a, b) => Number(b.score ?? 0) - Number(a.score ?? 0))
+        .slice(offset ?? 0, (offset ?? 0) + (limit ?? 150))
         .map((r) => ({ influencer_permission: 1, influencer_active: 1, ...r }));
     }
     if (up.startsWith("SELECT DISTINCT CLIP_ID, PLATFORM FROM JOBS")) {
@@ -124,11 +127,12 @@ class FakeD1 {
           ["posted", "scheduled", "processing", "awaiting_captcha"].includes(String(r.state)) && r.clip_id != null)
         .map((r) => ({ clip_id: r.clip_id, platform: r.platform }));
     }
-    if (up.startsWith("SELECT ID, IDIOMA, PLATFORMS, SEO_SCORE FROM SABIAS_QUE")) {
+    if (up.startsWith("SELECT * FROM SABIAS_QUE")) {
+      const [tenant, limit, offset] = params as [string, number, number];
       return this.tables.sabias_que
-        .filter((r) => r.tenant_id === params[0] && r.estado === "listo" &&
+        .filter((r) => r.tenant_id === tenant && ["listo", "en_cola"].includes(String(r.estado)) &&
           r.video_r2_key !== "" && String(r.verificacion ?? "").trim() !== "")
-        .map((r) => ({ id: r.id, idioma: r.idioma, platforms: r.platforms, seo_score: r.seo_score }));
+        .slice(offset ?? 0, (offset ?? 0) + (limit ?? 150));
     }
     if (up.startsWith("SELECT DISTINCT SABIAS_QUE_ID, PLATFORM FROM JOBS")) {
       return this.tables.jobs

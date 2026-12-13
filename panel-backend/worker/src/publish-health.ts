@@ -38,6 +38,7 @@ import { computeDailyCounters, type ChannelCounter, type CounterQueueKind, type 
 import {
   allVisiblePosted,
   effectiveSettings,
+  sabiasQueToClipRow,
   getSettings,
   logWorkerEvent,
   saveSettings,
@@ -45,6 +46,7 @@ import {
   santiagoWallToUtcMs,
   type ClipRow,
   type PanelPlatform,
+  type SabiasQueRow,
 } from "./db";
 import {
   maybeAlertProjectedBelowSix,
@@ -88,6 +90,14 @@ export function gateReasonBucket(reason: string): string {
 /** Candidatos a evaluar por idioma al contar cola publicable.
  *  Acotado para D1; la Cola real es de cientos, no miles. */
 const CLIP_CANDIDATE_LIMIT = 150; // 2026-12-11 cuota D1: antes 500 filas/idioma por corrida
+/** Tope de escaneo paginado (2026-12-13): se pagina hasta que
+ *  cada canal satura su conteo publicable o se agota la cola,
+ *  con techo de filas escaneadas por idioma para la cuota D1. */
+const CANDIDATE_MAX_SCANNED = 600;
+/** Conteo publicable saturado por canal: por encima de 2× el
+ *  colchón (6) el número exacto no cambia ninguna decisión
+ *  (buffer, proyección y destrabado saturan antes). */
+const PUBLISHABLE_COUNT_CAP = 12;
 
 export type PublishHealthStatus = "ok" | "alerta" | "bloqueado" | "cuota_llena";
 
@@ -219,10 +229,19 @@ interface ClipCandidate extends ClipRow {
 /** Cola publicable de clips por canal: candidatos con vídeo, sin
  *  job vigente/publicado en ESE canal, evaluados con el MISMO
  *  publishGate del enqueue (calidad v2, subtítulos, duración, GTA
- *  VI, SEO por plataforma, permiso del streamer). Se evalúa el
- *  material, no la cuenta: credencial/cuota/espaciamiento van
- *  aparte (bloqueo y contadores), así «hay material pero la
- *  credencial está caída» se distingue de «no hay material». */
+ *  VI/Fortnite, SEO por plataforma, permiso del streamer). Se
+ *  evalúa el material, no la cuenta: credencial/cuota/
+ *  espaciamiento van aparte (bloqueo y contadores), así «hay
+ *  material pero la credencial está caída» se distingue de «no
+ *  hay material».
+ *
+ *  2026-12-13: PREFILTRO publish_blocked=0 en SQL + PAGINACIÓN.
+ *  Antes la única página de 150 por score incluía los retenidos
+ *  (publish_blocked=1, que el gate frena siempre): con 150
+ *  retenidos en cabeza el verificador afirmaba «0 publicables»
+ *  habiendo material viable debajo, y el destrabado generaba en
+ *  vez de encolar. Ahora se pagina hasta saturar el conteo por
+ *  canal o agotar la cola (techo CANDIDATE_MAX_SCANNED). */
 async function publishableClipsByChannel(
   db: D1Database,
   tenant: Tenant,
@@ -235,20 +254,9 @@ async function publishableClipsByChannel(
   const funnel: PublishHealth["funnel"] = {};
   const languages = [...new Set(channels.map((c) => c.language))];
   for (const language of languages) {
-    const rows = await db
-      .prepare(
-        "SELECT c.*, i.permission AS influencer_permission, i.active AS influencer_active " +
-          "FROM clips c LEFT JOIN influencers i ON i.id = c.influencer_id AND i.tenant_id = c.tenant_id " +
-          "WHERE c.tenant_id = ? AND c.archived = 0 AND c.language = ? " +
-          "AND c.status IN ('en_carpeta','aprobado','programado') AND c.video_r2_key <> '' " +
-          "ORDER BY c.score DESC, c.created_at DESC LIMIT ?",
-      )
-      .bind(tenant, language, CLIP_CANDIDATE_LIMIT)
-      .all<ClipCandidate>()
-      .catch(() => { degraded.value = true; return { results: [] as ClipCandidate[] }; });
-    const candidates = rows.results ?? [];
-    funnel[language] = { candidatos: candidates.length, publicables: 0, rechazos: {} };
-    if (candidates.length === 0) continue;
+    const langChannels = channels.filter((c) => c.language === language);
+    for (const ch of langChannels) out.set(`${ch.platform}|${language}`, 0);
+    funnel[language] = { candidatos: 0, publicables: 0, rechazos: {} };
     // Clips que ya tienen job publicado/programado en algún canal:
     // no son cola disponible para ese canal (mismo clip, misma
     // cuenta, no se repite).
@@ -261,48 +269,69 @@ async function publishableClipsByChannel(
       .all<{ clip_id: number; platform: string }>()
       .catch(() => { degraded.value = true; return { results: [] as Array<{ clip_id: number; platform: string }> }; });
     const busySet = new Set((busy.results ?? []).map((r) => `${r.clip_id}|${r.platform}`));
-    let funnelCounted = false;
-    for (const ch of channels.filter((c) => c.language === language)) {
-      let n = 0;
-      for (const clip of candidates) {
-        if (busySet.has(`${clip.id}|${ch.platform}`)) continue;
-        const seo = seoForPlatform(clip, ch.platform);
-        const reason = publishGate(ch.platform, {
-          clip,
-          seoScore: seo.score,
-          seoOverride: seo.override,
-          queue: "clips",
-          publishedToday: 0,
-          publishedLast24h: 0,
-          lastPublishedAtMs: null,
-          streamerAllowed:
-            clip.influencer_id == null ||
-            (clip.influencer_permission === 1 && clip.influencer_active === 1),
-          settings,
-          accountLanguage: language,
-          accountReady: true,
-          nowMs,
-        });
-        if (reason === null) n++;
-        if (!funnelCounted) {
-          if (reason === null) funnel[language].publicables++;
-          else {
-            const b = gateReasonBucket(reason);
-            funnel[language].rechazos[b] = (funnel[language].rechazos[b] ?? 0) + 1;
+    let funnelChannel: string | null = null;
+    for (let offset = 0; offset < CANDIDATE_MAX_SCANNED; offset += CLIP_CANDIDATE_LIMIT) {
+      if (langChannels.every((ch) => (out.get(`${ch.platform}|${language}`) ?? 0) >= PUBLISHABLE_COUNT_CAP)) break;
+      const rows = await db
+        .prepare(
+          "SELECT c.*, i.permission AS influencer_permission, i.active AS influencer_active " +
+            "FROM clips c LEFT JOIN influencers i ON i.id = c.influencer_id AND i.tenant_id = c.tenant_id " +
+            "WHERE c.tenant_id = ? AND c.archived = 0 AND c.language = ? AND c.publish_blocked = 0 " +
+            "AND c.status IN ('en_carpeta','aprobado','programado') AND c.video_r2_key <> '' " +
+            "ORDER BY c.score DESC, c.created_at DESC, c.id DESC LIMIT ? OFFSET ?",
+        )
+        .bind(tenant, language, CLIP_CANDIDATE_LIMIT, offset)
+        .all<ClipCandidate>()
+        .catch(() => { degraded.value = true; return { results: [] as ClipCandidate[] }; });
+      const candidates = rows.results ?? [];
+      if (candidates.length === 0) break;
+      funnel[language].candidatos += candidates.length;
+      for (const ch of langChannels) {
+        const key = `${ch.platform}|${language}`;
+        let n = out.get(key) ?? 0;
+        if (funnelChannel === null) funnelChannel = key;
+        for (const clip of candidates) {
+          if (busySet.has(`${clip.id}|${ch.platform}`)) continue;
+          const seo = seoForPlatform(clip, ch.platform);
+          const reason = publishGate(ch.platform, {
+            clip,
+            seoScore: seo.score,
+            seoOverride: seo.override,
+            queue: "clips",
+            publishedToday: 0,
+            publishedLast24h: 0,
+            lastPublishedAtMs: null,
+            streamerAllowed:
+              clip.influencer_id == null ||
+              (clip.influencer_permission === 1 && clip.influencer_active === 1),
+            settings,
+            accountLanguage: language,
+            accountReady: true,
+            nowMs,
+          });
+          if (reason === null && n < PUBLISHABLE_COUNT_CAP) n++;
+          if (funnelChannel === key) {
+            if (reason === null) funnel[language].publicables++;
+            else {
+              const b = gateReasonBucket(reason);
+              funnel[language].rechazos[b] = (funnel[language].rechazos[b] ?? 0) + 1;
+            }
           }
         }
+        out.set(key, n);
       }
-      funnelCounted = true;
-      out.set(`${ch.platform}|${language}`, n);
+      if (candidates.length < CLIP_CANDIDATE_LIMIT) break;
     }
   }
   return { counts: out, funnel };
 }
 
-/** Cola publicable de «sabías que» por canal: filas `listo` con
- *  verificación plano por plano y vídeo (el mismo criterio del
- *  auto-enqueue), sin job vigente/publicado en ese canal, con SEO
- *  sobre la puerta de su cola si viene medido. */
+/** Cola publicable de «sabías que» por canal: filas `listo` (y
+ *  `en_cola` a las que les falta ESTE canal: completarlas es
+ *  material publicable, 2026-12-13) con verificación plano por
+ *  plano y vídeo, sin job vigente/publicado en ese canal, con
+ *  score sobre la viralidad propia (45) y pasando el publishGate
+ *  real de su cola (SEO 80 incluido). Paginado como clips. */
 async function publishableSabiasQueByChannel(
   db: D1Database,
   tenant: Tenant,
@@ -311,19 +340,8 @@ async function publishableSabiasQueByChannel(
   degraded: { value: boolean },
 ): Promise<Map<string, number>> {
   const out = new Map<string, number>();
-  const minSeo = effectiveSettings(settings).sabias_que_min_seo;
-  const rows = await db
-    .prepare(
-      "SELECT id, idioma, platforms, seo_score FROM sabias_que " +
-        "WHERE tenant_id = ? AND estado = 'listo' AND video_r2_key <> '' AND TRIM(verificacion) <> '' LIMIT ?",
-    )
-    .bind(tenant, CLIP_CANDIDATE_LIMIT)
-    .all<{ id: number; idioma: string; platforms: string; seo_score: number | null }>()
-    .catch(() => { degraded.value = true; return { results: [] as Array<{ id: number; idioma: string; platforms: string; seo_score: number | null }> }; });
-  const ready = (rows.results ?? []).filter(
-    (r) => r.seo_score === null || r.seo_score === undefined || r.seo_score >= minSeo,
-  );
-  if (ready.length === 0) return out;
+  for (const ch of channels) out.set(`${ch.platform}|${ch.language}`, 0);
+  const eff = effectiveSettings(settings);
   const busy = await db
     .prepare(
       "SELECT DISTINCT sabias_que_id, platform FROM jobs WHERE tenant_id = ? AND kind = 'publish_sabias_que' " +
@@ -333,22 +351,59 @@ async function publishableSabiasQueByChannel(
     .all<{ sabias_que_id: number; platform: string }>()
     .catch(() => { degraded.value = true; return { results: [] as Array<{ sabias_que_id: number; platform: string }> }; });
   const busySet = new Set((busy.results ?? []).map((r) => `${r.sabias_que_id}|${r.platform}`));
-  for (const ch of channels) {
-    let n = 0;
-    for (const sq of ready) {
-      if ((sq.idioma === "en" ? "en" : "es") !== ch.language) continue;
-      if (busySet.has(`${sq.id}|${ch.platform}`)) continue;
-      let platforms: string[] = [];
-      try {
-        const parsed = JSON.parse(sq.platforms || "[]") as unknown;
-        if (Array.isArray(parsed)) platforms = parsed.filter((p): p is string => typeof p === "string");
-      } catch {
-        platforms = [];
+  for (let offset = 0; offset < CANDIDATE_MAX_SCANNED; offset += CLIP_CANDIDATE_LIMIT) {
+    if (channels.every((ch) => (out.get(`${ch.platform}|${ch.language}`) ?? 0) >= PUBLISHABLE_COUNT_CAP)) break;
+    const rows = await db
+      .prepare(
+        "SELECT * FROM sabias_que " +
+          "WHERE tenant_id = ? AND estado IN ('listo','en_cola') AND video_r2_key <> '' AND TRIM(verificacion) <> '' " +
+          "ORDER BY COALESCE(score, -1) DESC, id DESC LIMIT ? OFFSET ?",
+      )
+      .bind(tenant, CLIP_CANDIDATE_LIMIT, offset)
+      .all<SabiasQueRow>()
+      .catch((e: unknown) => {
+        // Módulo sin instalar no es degradación: no hay cola.
+        if (!(e instanceof Error && /no such table: sabias_que/i.test(e.message))) degraded.value = true;
+        return { results: [] as SabiasQueRow[] };
+      });
+    const ready = rows.results ?? [];
+    if (ready.length === 0) break;
+    for (const ch of channels) {
+      const key = `${ch.platform}|${ch.language}`;
+      let n = out.get(key) ?? 0;
+      for (const sq of ready) {
+        if (n >= PUBLISHABLE_COUNT_CAP) break;
+        if ((sq.idioma === "en" ? "en" : "es") !== ch.language) continue;
+        if (busySet.has(`${sq.id}|${ch.platform}`)) continue;
+        if (sq.score !== null && sq.score !== undefined && sq.score < eff.sabias_que_min_virality) continue;
+        let platforms: string[] = [];
+        try {
+          const parsed = JSON.parse(sq.platforms || "[]") as unknown;
+          if (Array.isArray(parsed)) platforms = parsed.filter((p): p is string => typeof p === "string");
+        } catch {
+          platforms = [];
+        }
+        if (platforms.length > 0 && !platforms.includes(ch.platform)) continue;
+        const clip = sabiasQueToClipRow(sq);
+        const seo = seoForPlatform(clip, ch.platform);
+        const reason = publishGate(ch.platform, {
+          clip,
+          seoScore: seo.score,
+          seoOverride: seo.override,
+          queue: "sabias_que",
+          publishedToday: 0,
+          publishedLast24h: 0,
+          lastPublishedAtMs: null,
+          streamerAllowed: true,
+          settings,
+          accountLanguage: ch.language,
+          accountReady: true,
+        });
+        if (reason === null) n++;
       }
-      if (platforms.length > 0 && !platforms.includes(ch.platform)) continue;
-      n++;
+      out.set(key, n);
     }
-    out.set(`${ch.platform}|${ch.language}`, n);
+    if (ready.length < CLIP_CANDIDATE_LIMIT) break;
   }
   return out;
 }

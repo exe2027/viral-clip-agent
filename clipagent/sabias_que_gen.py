@@ -161,14 +161,50 @@ _GTA_RE = re.compile(r"gta|grand theft|vice city|leonida|luc[ií]a|jason", re.I)
 _FORTNITE_RE = re.compile(r"fortnite|barrier bay|infinite royale", re.I)
 
 
+def stamped_game(d):
+    """Juego estampado por el descubridor en verificacion
+    (`juego=...`, 2026-12-13) o None en filas anteriores."""
+    m = re.search(r"(?:^|\s)juego=([^;\n]+)",
+                  str((d or {}).get("verificacion") or ""))
+    if not m:
+        return None
+    raw = m.group(1).strip()
+    if _FORTNITE_RE.search(raw):
+        return "Fortnite Infinite"
+    if _GTA_RE.search(raw):
+        return "GTA 6"
+    return raw or None
+
+
+def draft_game(d):
+    """Juego real de un borrador: estampa del descubridor manda;
+    si no hay, el tema que lo nombra; None si no se sabe."""
+    tema = str((d or {}).get("tema") or "")
+    return (stamped_game(d)
+            or ("Fortnite Infinite" if _FORTNITE_RE.search(tema)
+                else "GTA 6" if _GTA_RE.search(tema) else None))
+
+
+def is_useless_draft(d):
+    """Borrador que nunca será un «sabías que» verificable:
+    tráiler/concepto/rumor/reacción, o sin juego atribuible
+    (ni estampa ni tema que lo nombre). Se marca rechazado para
+    que no se pudra en borrador ni bloquee el dedup."""
+    tema = str((d or {}).get("tema") or "").strip()
+    if not tema or _REJECT_DRAFT.search(tema):
+        return True
+    return draft_game(d) is None
+
+
 def draft_script(d, lang):
     """Guion honesto desde un borrador del descubridor: atribuye
     el hallazgo a su autor y narra solo el título/descripción de
-    la fuente. None si el tema no es de GTA 6 o es tráiler/
-    concepto/rumor (eso no es un «sabías que» verificable)."""
+    la fuente. None si el tema no es de un juego soportado o es
+    tráiler/concepto/rumor (eso no es un «sabías que»
+    verificable). El juego sale de la estampa del descubridor
+    cuando el título no lo nombra (2026-12-13)."""
     tema = re.sub(r"\s+", " ", str(d.get("tema") or "")).strip()
-    game_label = ("Fortnite Infinite" if _FORTNITE_RE.search(tema)
-                  else "GTA 6" if _GTA_RE.search(tema) else None)
+    game_label = draft_game(d)
     if not tema or not game_label or _REJECT_DRAFT.search(tema):
         return None
     desc = re.sub(r"\s+", " ", str(d.get("verificacion") or "")).strip()
@@ -274,6 +310,7 @@ def pick_topic(lang, existing_temas, drafts, existing_fuentes=None):
             if not script:
                 continue
             return {"tema": d.get("tema") or "", "tipo": d.get("tipo") or "dato_curioso",
+                    "game": draft_game(d),
                     "fuente_url": d["fuente_url"], "start_sec": 0,
                     "duration_s": 40, "banner": {lang: (d.get("tema") or "")[:40]},
                     "script": {lang: script},
@@ -369,6 +406,10 @@ def generate_one(bridge, lang, topic, workdir):
          "-filter_complex", f"[0:v]{vf}[v]", "-map", "[v]", "-map", "1:a",
          "-t", str(dur), "-c:v", "libx264", "-c:a", "aac", out],
         check=True, capture_output=True, timeout=900)
+    topic_game = (topic.get("game")
+                  or ("Fortnite Infinite"
+                      if _FORTNITE_RE.search(topic["tema"])
+                      else "GTA 6"))
     payload = {
         "tema": topic["tema"], "tipo": topic["tipo"], "idioma": lang,
         "voz": "adrian" if lang == "en" else "nandez",
@@ -376,11 +417,12 @@ def generate_one(bridge, lang, topic, workdir):
         "guion": topic["script"][lang],
         "verificacion": "B-roll real de la fuente indicada; guion del "
                         "banco verificado/borrador del panel. "
+                        f"juego={topic_game}; "
                         f"segmento_fuente={topic.get('start_sec', 0)}",
         "seo_title": topic["seo_title"].get(lang) or topic["tema"],
         "seo_description": topic["script"][lang],
         "seo_tags": ("#FortniteInfinite #Fortnite #FortniteClips #BarrierBay #Shorts"
-                     if _FORTNITE_RE.search(topic["tema"] + " " + topic["script"][lang])
+                     if topic_game == "Fortnite Infinite"
                      else "#GTA6 #GTAVI #GTA6Shorts #RockstarGames #Shorts"),
         "platforms": ["youtube_shorts", "tiktok"] if lang == "en"
         else ["youtube_shorts", "tiktok", "instagram_reels", "facebook_reels"],
@@ -405,6 +447,8 @@ def run_piggyback(bridge=None, other_bridge="auto"):
     tema no frena los demás."""
     if os.environ.get("AVC_SABIAS_GEN_PIGGYBACK") == "0":
         return {"skipped": "opt-out"}
+    _claim_id = None
+    _claim_bridge = None
     try:
         if bridge is None:
             from .panel_bridge import PanelBridge
@@ -416,10 +460,50 @@ def run_piggyback(bridge=None, other_bridge="auto"):
         funnel = {"deficits": buffer_deficits(health),
                   "generados": 0, "errores": 0, "sin_tema": 0,
                   "dedup_cruzada_excluidos": 0,
-                  "dedup_cruzada_verificado": False}
+                  "dedup_cruzada_verificado": False,
+                  "rechazados_inutiles": 0, "claim": "sin_claim"}
         if not counts:
             return {"needed": [], "funnel": funnel}
+        # Claim atómico anti-duplicado (2026-12-13): la matrix
+        # live --cut corre hasta 4 jobs por tenant en paralelo;
+        # solo el que gana el claim genera, los demás se saltan.
+        # Sin endpoint (Worker viejo) se sigue fail-open y queda
+        # registrado en el funnel.
+        claim_fn = getattr(bridge, "claim_sabias_generation", None)
+        if claim_fn is not None:
+            try:
+                claim = claim_fn() or {}
+                if not claim.get("claimed"):
+                    funnel["claim"] = "ocupado"
+                    return {"needed": list(counts), "counts": counts,
+                            "skipped": "generación ya en curso "
+                                       "(claim de otro corredor)",
+                            "funnel": funnel}
+                _claim_id = claim.get("claim_id")
+                _claim_bridge = bridge
+                funnel["claim"] = "tomado"
+            except Exception as exc:  # noqa: BLE001 - fail-open
+                funnel["claim"] = f"error: {exc}"
         drafts = bridge.list_sabias_que() or []
+        # Borradores inútiles fuera (2026-12-13): tráiler/
+        # concepto/rumor o sin juego atribuible se marcan
+        # rechazados en vez de pudrirse en borrador bloqueando
+        # el dedup y el escaneo de cada corrida.
+        reject_fn = getattr(bridge, "reject_sabias_que", None)
+        if reject_fn is not None:
+            kept = []
+            for d in drafts:
+                if (d.get("estado") in (None, "borrador")
+                        and is_useless_draft(d)
+                        and funnel["rechazados_inutiles"] < 20):
+                    try:
+                        reject_fn(d.get("id"))
+                        funnel["rechazados_inutiles"] += 1
+                        continue
+                    except Exception:  # noqa: BLE001
+                        pass
+                kept.append(d)
+            drafts = kept
         # Dedup cruzada seba↔kaez CONECTADA (Fase 1): temas y
         # fuentes ya usados por el otro tenant se excluyen de la
         # elección. Fail-open registrado si no se puede leer.
@@ -481,7 +565,17 @@ def run_piggyback(bridge=None, other_bridge="auto"):
                     funnel["errores"] += 1
                     made.append({"tema": topic["tema"], "error": str(exc)})
             results[lang] = made
+        if _claim_id and _claim_bridge is not None:
+            try:
+                _claim_bridge.release_sabias_generation(_claim_id)
+            except Exception:  # noqa: BLE001 - caduca solo
+                pass
         return {"needed": list(counts), "counts": counts,
                 "results": results, "funnel": funnel}
     except Exception as exc:  # noqa: BLE001 - piggyback nunca tumba
+        if _claim_id and _claim_bridge is not None:
+            try:
+                _claim_bridge.release_sabias_generation(_claim_id)
+            except Exception:  # noqa: BLE001 - caduca solo
+                pass
         return {"error": str(exc)}
